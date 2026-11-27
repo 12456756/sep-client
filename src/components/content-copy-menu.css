@@ -7,4 +7,7 @@
 .ent-content-copy-menu button[data-danger=true]:not(:disabled) { color: var(--ent-danger); }
 .ent-content-copy-menu button[data-danger=true]:not(:disabled):is(:hover,:focus-visible) { background: var(--ent-danger-bg); }
 .ent-content-menu-hint { max-width: 165px; margin: 4px 8px; color: var(--ent-ink-3); font-size: 12px; line-height: 1.5; }
+.ent-content-menu-label { display: grid; gap: 1px; }
+.ent-content-menu-label small { color: var(--ent-ink-2); font-size: var(--ent-fs-note, 12px); }
+.ent-content-menu-badge { margin-inline-start: auto; padding: 1px 5px; border-radius: 4px; background: var(--ent-brand-soft); color: var(--ent-brand-ink); font-size: var(--ent-fs-note, 12px); }
 .ent-copyable-preview-image:focus-visible { outline: 2px solid var(--ent-brand, currentColor); outline-offset: -2px; }

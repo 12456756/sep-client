@@ -10,6 +10,13 @@
 .result-file-name { flex: 1 1 120px; min-width: 0; color: var(--color-text-primary, #373737); font-size: 14px; overflow-wrap: anywhere; }
 .result-file-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .result-file-actions .ent-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.result-file-actions .result-file-reveal:not(:hover) { border-color: var(--ent-line); color: var(--ent-ink-2); }
+.result-file-open-split { display: inline-flex; align-items: stretch; }
+.result-file-actions .result-file-open-split > .ent-btn:first-child { border-start-end-radius: 0; border-end-end-radius: 0; }
+.result-file-actions .result-file-open-split > .result-file-open-trigger { min-inline-size: 30px; margin-inline-start: -1px; padding-inline: 6px; border-start-start-radius: 0; border-end-start-radius: 0; }
+.result-file-open-split > .ent-btn:focus-visible { position: relative; z-index: 1; }
+.result-file-actions .result-file-open-trigger:is([aria-expanded="true"], [aria-busy="true"]) { background: var(--ent-brand-softer); }
+.result-file-open-trigger[aria-busy="true"] { cursor: wait; }
 .result-file-error { margin: 0; padding: 0 16px 14px; color: var(--color-danger, #a33b3b); font-size: 12px; overflow-wrap: anywhere; }
 .result-image-dialog { box-sizing: border-box; width: fit-content; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); margin: auto; padding: 12px; border: 1px solid var(--color-border, #e2e5e9); border-radius: 8px; background: var(--color-surface, #fff); color: var(--color-text-primary, #373737); overflow: auto; }
 .result-image-dialog::backdrop { background: rgb(0 0 0 / 60%); }

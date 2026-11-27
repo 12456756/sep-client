@@ -20,6 +20,8 @@ import { IMAGE_MISSING_TARGET_MESSAGE } from '../../shared/media-failure';
 import * as mediaRetry from '../../shared/media-retry';
 import { ArrangementMediaPanel } from '../../components/workspace/ArrangementMediaPanel';
 import { DocumentPreviewButton } from '../../components/workspace/DocumentPreviewButton';
+import { ResultFileOpenMenu } from '../../components/workspace/ResultFileOpenMenu';
+import { supportsDocumentPreview } from '../../shared/document-preview';
 import { SaveWordCopyButton } from '../../components/workspace/SaveWordCopyButton';
 import { useResultFilePreview } from '../../features/enterprise/use-result-file-preview';
 import * as contentCopy from '../../components/ContentCopyMenu';
@@ -47,6 +49,7 @@ const cardSource = ts.transpileModule(readFileSync(cardFilename, 'utf8'), { comp
 const cardModule = { exports: {} };
 const cardDependencies: Record<string, unknown> = { react: React, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons,
   '../../features/enterprise/use-result-file-preview': { useResultFilePreview }, './DocumentPreviewButton': { DocumentPreviewButton },
+  './ResultFileOpenMenu': { ResultFileOpenMenu }, '../../shared/document-preview': { supportsDocumentPreview },
   './SaveWordCopyButton': { SaveWordCopyButton }, '../ContentCopyMenu': contentCopy,
   '../feedback/FeedbackProvider': { useFeedback },
   './file-menu-actions': fileMenuActions,

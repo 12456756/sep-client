@@ -2,10 +2,12 @@ import { Copy, Eye, FileText, Film, FolderOpen, Image, LoaderCircle, RefreshCw, 
 import { useEffect, useRef, useState } from 'react'
 import type { WorkDeliverable } from '../../features/enterprise/types'
 import { useResultFilePreview, type ResultFilePreviewSource } from '../../features/enterprise/use-result-file-preview'
+import { supportsDocumentPreview } from '../../shared/document-preview'
 import { resultFileReleaseSchema, type ResultArchiveStatus, type ResultFileRequest } from '../../shared/result-files'
 import { imageCopyHandlers, useContentCopy, useImagePreviewCopy, type ContentMenuCommand, type CopyMenuHandler } from '../ContentCopyMenu'
 import { useFeedback } from '../feedback/FeedbackProvider'
 import { DocumentPreviewButton } from './DocumentPreviewButton'
+import { ResultFileOpenMenu } from './ResultFileOpenMenu'
 import { SaveWordCopyButton } from './SaveWordCopyButton'
 import { useFileMenuCommands } from './file-menu-actions'
 
@@ -93,6 +95,9 @@ export function ResultFileCard({ taskId, file, visible = true, conversation = fa
   const [previewExpanded, setPreviewExpanded] = useState(false)
   const Icon = detectedKind === 'image' ? Image : detectedKind === 'video' ? Film : FileText
   const format = (file.format || (file.name.includes('.') ? file.name.split('.').at(-1) : '') || '').replace(/^\./, '').toUpperCase()
+  const documentRequest = !mediaRequest && !kind && request && ('nodeId' in request || 'fileId' in request) ? request : null
+  const hasDocumentPreview = documentRequest && supportsDocumentPreview(format)
+  const listMediaPreview = Boolean(list && kind && request)
   const fileType = format === 'MD' || format === 'MARKDOWN' ? 'Markdown 文档' : [format, detectedKind === 'image' ? '图片' : detectedKind === 'video' ? '视频' : '文件'].filter(Boolean).join(' ')
   const commands = useFileMenuCommands(request, file.name)
   const feedback = useFeedback()
@@ -176,10 +181,14 @@ export function ResultFileCard({ taskId, file, visible = true, conversation = fa
       {list ? <div className="result-list-file-label"><strong className="result-file-name" title={file.name}>{file.name}</strong><small>{fileType}</small></div>
         : <strong className="result-file-name" title={file.name}>{file.name}</strong>}
       <div className="result-file-actions">
-        {list && kind && request && <button type="button" className="ent-btn sm result-list-preview-toggle" aria-expanded={previewExpanded} aria-label={`${previewExpanded ? '收起' : '预览'}${kind === 'image' ? '图片' : '视频'}：${file.name}`} onClick={() => setPreviewExpanded(value => !value)}>
-          <Eye size={14} aria-hidden /><span>{previewExpanded ? '收起预览' : '预览'}</span>
-        </button>}
-        {!mediaRequest && !kind && file.format && request && ('nodeId' in request || 'fileId' in request) ? <DocumentPreviewButton {...request} name={file.name} format={file.format} version={file.previewVersion} /> : null}
+        {listMediaPreview && request ? <ResultFileOpenMenu key={requestKey} file={request} name={file.name} preview={() => setPreviewExpanded(true)}>
+          <button type="button" className="ent-btn sm result-list-preview-toggle" aria-expanded={previewExpanded} aria-label={`${previewExpanded ? '收起' : '预览'}${kind === 'image' ? '图片' : '视频'}：${file.name}`} onClick={() => setPreviewExpanded(value => !value)}>
+            <Eye size={14} aria-hidden /><span>{previewExpanded ? '收起预览' : '预览'}</span>
+          </button>
+        </ResultFileOpenMenu> : null}
+        {hasDocumentPreview && documentRequest ? <DocumentPreviewButton {...documentRequest} name={file.name} format={format} version={file.previewVersion}
+          wrapTrigger={(trigger, show) => <ResultFileOpenMenu key={requestKey} file={documentRequest} name={file.name} preview={show}>{trigger}</ResultFileOpenMenu>} /> : null}
+        {!listMediaPreview && !hasDocumentPreview && request ? <ResultFileOpenMenu key={requestKey} file={request} name={file.name} /> : null}
         {!mediaRequest && !kind && /^\.?docx?$/i.test(file.format ?? '') && request && ('nodeId' in request || 'fileId' in request) ? <SaveWordCopyButton request={request} name={file.name} /> : null}
         <button type="button" className="ent-btn sm result-file-reveal" aria-busy={opening} disabled={opening || !request} onClick={() => void reveal()} title="打开文件所在目录" aria-label={`打开 ${file.name} 所在文件夹`}>
           {opening ? <LoaderCircle size={14} className="animate-spin" /> : <FolderOpen size={14} />}<span>打开所在文件夹</span>

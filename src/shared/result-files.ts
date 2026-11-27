@@ -18,7 +18,7 @@ export const resultFileRequestSchema = z.union([
 ])
 export type ResultFileRequest = z.infer<typeof resultFileRequestSchema>
 export const resultFileActionSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.enum(['open', 'copy-path', 'save-as', 'retry-archive']), file: resultFileRequestSchema }).strict(),
+  z.object({ action: z.enum(['open', 'open-with', 'copy-path', 'save-as', 'retry-archive']), file: resultFileRequestSchema }).strict(),
   z.object({ action: z.literal('retry-archive-elsewhere'), file: resultFileRequestSchema, confirmation: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   z.object({ action: z.literal('attach'), file: resultFileRequestSchema, sessionId: localId }).strict(),
 ])

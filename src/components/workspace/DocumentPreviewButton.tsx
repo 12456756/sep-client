@@ -5,7 +5,7 @@ import { operationFailure } from '../../shared/arrangement-feedback'
 import { supportsDocumentPreview, type DocumentPreviewRequest } from '../../shared/document-preview'
 import type { DocumentPreviewDialogProps } from './DocumentPreviewDialog'
 
-type Props = DocumentPreviewRequest & { name: string; format: string; version?: string }
+type Props = DocumentPreviewRequest & { name: string; format: string; version?: string; wrapTrigger?: (trigger: ReactNode, show: () => void) => ReactNode }
 
 class PreviewBoundary extends Component<{ children: ReactNode; onClose(): void; onFailure(): void }, { failed: boolean }> {
   state = { failed: false }
@@ -41,10 +41,13 @@ export function DocumentPreviewButton(props: Props) {
     } catch { if (notice.isCurrent()) { setError(true); notice.show(operationFailure('documentPreview')) } }
     finally { if (notice.isCurrent()) setLoading(false) }
   }
-  return <>
-    <button ref={trigger} type="button" className="ent-btn sm" title={error ? '预览加载失败，点击重试' : '预览文档'} aria-label={`预览文档：${props.name}`} disabled={loading} onClick={() => void show()}>
+  const openPreview = () => { if (!loading) void show() }
+  const button = <button ref={trigger} type="button" className="ent-btn sm" title={error ? '预览加载失败，点击重试' : '预览文档'} aria-label={`预览文档：${props.name}`} disabled={loading} onClick={openPreview}>
       {loading ? <LoaderCircle size={14} className="animate-spin" /> : <Eye size={14} />}<span>{error ? '重试' : '预览'}</span>
     </button>
-    {Dialog && open ? <PreviewBoundary onFailure={() => capture().show(operationFailure('documentPreview'))} onClose={close}><Dialog {...props} onClose={close} /></PreviewBoundary> : null}
+  const { wrapTrigger, ...dialogProps } = props
+  return <>
+    {wrapTrigger ? wrapTrigger(button, openPreview) : button}
+    {Dialog && open ? <PreviewBoundary onFailure={() => capture().show(operationFailure('documentPreview'))} onClose={close}><Dialog {...dialogProps} onClose={close} /></PreviewBoundary> : null}
   </>
 }
