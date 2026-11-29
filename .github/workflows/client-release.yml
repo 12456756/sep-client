@@ -33,7 +33,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
   NODE_VERSION: '22'
   ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
   electron_config_cache: ${{ github.workspace }}/.cache/electron
@@ -92,6 +91,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check download server SSH access
         env:
+          SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
           SEP_UPLOAD_HOST: ${{ secrets.SEP_UPLOAD_HOST || '121.37.128.126' }}
           SEP_UPLOAD_USER: ${{ secrets.SEP_UPLOAD_USER || 'root' }}
           SEP_UPLOAD_ROOT: ${{ secrets.SEP_UPLOAD_ROOT || '/www/sep/downloads/sep-client/stable' }}
@@ -304,6 +304,7 @@ jobs:
       actions: read
     timeout-minutes: 60
     env:
+      SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
       SEP_RELEASE_TRANSFER: ${{ inputs.transfer || 'server-pull' }}
     needs: [validate, preflight, build-mac, build-win]
     if: >-
