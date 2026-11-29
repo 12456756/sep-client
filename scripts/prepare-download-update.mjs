@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import yaml from 'js-yaml'
 import { UPDATE_FEEDS } from './generate-builder-config.mjs'
 import { readVersionReleaseNotes } from './generate-release-notes.mjs'
-import { CLIENT_RELEASE_NAME, createClientRelease, RELEASE_POINTER_NAMES } from './client-release-manifest.mjs'
+import { CLIENT_RELEASE_NAME, createClientRelease, rebuildReleaseDirectory, RELEASE_POINTER_NAMES } from './client-release-manifest.mjs'
 import { MANIFEST_NAMES, MAX_MANIFEST_BYTES, parseManifest, validateArtifactPath, validateManifestSet, verifyUpdateDirectory } from './verify-update-manifest.mjs'
 
 const MODE = 'unsigned-download-update'
@@ -52,11 +52,11 @@ function versionedPath(version, value) {
   return `${version}/${path}`
 }
 
-function rewriteManifest(manifest, name, releaseNotes) {
+function rewriteManifest(manifest, name, releaseNotes, directory) {
   const rewritten = structuredClone(manifest)
   rewritten.releaseNotes = releaseNotes
-  rewritten.files = rewritten.files.map(file => ({ ...file, url: versionedPath(manifest.version, file.url) }))
-  if (typeof rewritten.path === 'string') rewritten.path = versionedPath(manifest.version, rewritten.path)
+  rewritten.files = rewritten.files.map(file => ({ ...file, url: versionedPath(directory, file.url) }))
+  if (typeof rewritten.path === 'string') rewritten.path = versionedPath(directory, rewritten.path)
   const text = yaml.dump(rewritten, { lineWidth: -1, noRefs: true, sortKeys: false })
   return { name, manifest: parseManifest(text, name), text }
 }
@@ -90,7 +90,7 @@ async function hashArtifact(path, expectedSize) {
   }
 }
 
-async function artifactPlan(source, version, feed) {
+async function artifactPlan(source, version, feed, directory) {
   const required = artifactNames(version)
   const entries = new Map((await readdir(source, { withFileTypes: true })).map(entry => [entry.name, entry]))
   const artifacts = []
@@ -98,14 +98,14 @@ async function artifactPlan(source, version, feed) {
     requireValue(entries.get(name)?.isFile(), `required local package artifact is missing or unsafe: ${name}`)
     const metadata = await stat(join(source, name))
     requireValue(metadata.size > 0, `required local package artifact is empty: ${name}`)
-    const destination = `${version}/${name}`
+    const destination = `${directory}/${name}`
     const sha256 = await hashArtifact(join(source, name), metadata.size)
     artifacts.push({ name, size: metadata.size, sha256, destination, url: new URL(destination, feed).href })
   }
   return artifacts
 }
 
-export async function prepareDownloadUpdate({ source, output, channel, releaseNotesDir = 'release-notes' }) {
+export async function prepareDownloadUpdate({ source, output, channel, releaseNotesDir = 'release-notes', env = process.env }) {
   requireValue(channel === 'beta' || channel === 'stable', 'channel must be beta or stable')
   requireValue(typeof source === 'string' && source.length > 0, 'source directory is required')
   const root = await realpath(resolve(source))
@@ -121,16 +121,19 @@ export async function prepareDownloadUpdate({ source, output, channel, releaseNo
   }
   validateManifestSet(parsed, { requireAllPlatforms: true })
   const version = parsed[0].manifest.version
+  const releaseDirectory = rebuildReleaseDirectory(version, env)
+  requireValue(!releaseDirectory || channel === 'stable', 'same-version rebuild requires the stable channel')
+  const directory = releaseDirectory ?? version
   const releaseNotes = await readVersionReleaseNotes(version, releaseNotesDir)
   await verifyUpdateDirectory(root, { requireAllPlatforms: true })
   for (const name of MANIFEST_NAMES) {
     requireValue((await readManifest(root, name)).equals(originalBytes.get(name)), 'source manifests changed during verification')
   }
 
-  const rewritten = parsed.map(({ name, manifest }) => rewriteManifest(manifest, name, releaseNotes))
+  const rewritten = parsed.map(({ name, manifest }) => rewriteManifest(manifest, name, releaseNotes, directory))
   validateManifestSet(rewritten, { requireAllPlatforms: true })
   const feed = UPDATE_FEEDS[channel]
-  const artifacts = await artifactPlan(root, version, feed)
+  const artifacts = await artifactPlan(root, version, feed, directory)
   const plan = {
     schemaVersion: 1,
     mode: MODE,
@@ -138,13 +141,14 @@ export async function prepareDownloadUpdate({ source, output, channel, releaseNo
     signatureVerified: false,
     channel,
     version,
+    ...(releaseDirectory ? { releaseDirectory } : {}),
     feed,
     artifacts,
     connectorArtifacts: await connectorArtifactPlan(root),
     downloads: {
-      macArm64: new URL(`${version}/SEP-Client-${version}-mac-arm64.dmg`, feed).href,
-      macX64: new URL(`${version}/SEP-Client-${version}-mac-x64.dmg`, feed).href,
-      windowsX64: new URL(`${version}/SEP-Client-${version}-win-x64.exe`, feed).href,
+      macArm64: new URL(`${directory}/SEP-Client-${version}-mac-arm64.dmg`, feed).href,
+      macX64: new URL(`${directory}/SEP-Client-${version}-mac-x64.dmg`, feed).href,
+      windowsX64: new URL(`${directory}/SEP-Client-${version}-win-x64.exe`, feed).href,
     },
     publishLast: [...RELEASE_POINTER_NAMES],
     notice: 'Code signing, notarization, remote upload, installation, and release approval were not verified.',

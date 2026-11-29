@@ -85,12 +85,33 @@ def validate_url(value):
     require(bool(url.hostname) and url.hostname.endswith(('.blob.core.windows.net', '.actions.githubusercontent.com')), 'invalid artifact download URL')
 
 
+def release_directory(identity):
+    version = identity['version']
+    require(isinstance(version, str) and re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version), 'invalid stable version')
+    if 'releaseDirectory' not in identity:
+        return version
+    run_id, attempt = identity.get('runId'), identity.get('runAttempt')
+    require(all(isinstance(value, str) and re.fullmatch(r'[1-9]\d*', value) for value in (run_id, attempt)), 'invalid release directory identity')
+    expected = f'{version}-r{run_id}-{attempt}'
+    require(identity['releaseDirectory'] == expected, 'invalid release directory')
+    return expected
+
+
+def require_current_version(pointers, version):
+    try:
+        catalog = json.loads(pointers['client-release.json'] or b'null')
+    except (ValueError, UnicodeError):
+        catalog = None
+    require(isinstance(catalog, dict) and catalog.get('version') == version, 'same-version rebuild must match the current public version')
+
+
 def validate_plan(plan, request):
     require(isinstance(plan, dict) and plan.get('schemaVersion') == 1 and plan.get('channel') == 'stable' and plan.get('feed') == FEED, 'invalid release plan')
     for key in ['version', 'runId', 'runAttempt', 'commit']:
         require(plan.get(key) == request[key], 'release identity mismatch')
     version = plan['version']
-    require(bool(re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version)), 'invalid stable version')
+    target_directory = release_directory(plan)
+    require(target_directory == release_directory(request), 'release directory mismatch')
     expected = {f'SEP-Client-{version}-{platform}.{ext}{suffix}' for platform, extensions in [('win-x64', ['exe']), ('mac-arm64', ['dmg', 'zip']), ('mac-x64', ['dmg', 'zip'])] for ext in extensions for suffix in ['', '.blockmap']}
     artifacts = plan.get('artifacts', [])
     require(len(artifacts) == 10 and {item['name'] for item in artifacts} == expected, 'incomplete installer set')
@@ -111,10 +132,10 @@ def validate_plan(plan, request):
             require(type(item['size']) is int and 0 < item['size'] <= MAX_ARCHIVE, 'invalid release file size')
             require(re.fullmatch(r'[a-f0-9]{64}', item['sha256']) is not None, 'invalid release file checksum')
             if prefix == 'artifacts/':
-                require(item.get('destination') == f'{version}/{item["name"]}' and item.get('url') == FEED + item['destination'], 'invalid artifact destination')
+                require(item.get('destination') == f'{target_directory}/{item["name"]}' and item.get('url') == FEED + item['destination'], 'invalid artifact destination')
             records[prefix + item['name']] = item
     downloads = plan.get('downloads', [])
-    expected_downloads = {f'{version}/{name}' for name in expected if not name.endswith('.blockmap')}
+    expected_downloads = {f'{target_directory}/{name}' for name in expected if not name.endswith('.blockmap')}
     require(len(downloads) == 5 and {item['url'] for item in downloads} == expected_downloads, 'incomplete public download set')
     for item in downloads:
         require(isinstance(item['sha512'], str) and re.fullmatch(r'[A-Za-z0-9+/]{86}==', item['sha512']) and len(base64.b64decode(item['sha512'], validate=True)) == 64, 'invalid public checksum')
@@ -234,6 +255,7 @@ def validate_client_release(data, plan):
     except (ValueError, UnicodeError):
         raise ReleaseError('invalid website catalog JSON') from None
     version = plan['version']
+    target_directory = release_directory(plan)
     expected = []
     for platform, suffix, label, architecture, minimum in [
         ('macos-arm64', 'mac-arm64.dmg', 'macOS · Apple 芯片', 'ARM64', 'macOS 12 或更高版本'),
@@ -241,7 +263,7 @@ def validate_client_release(data, plan):
         ('windows-x64', 'win-x64.exe', 'Windows · 64 位', 'x64', 'Windows 10 64 位或更高版本'),
     ]:
         name = f'SEP-Client-{version}-{suffix}'
-        url = FEED + version + '/' + name
+        url = FEED + target_directory + '/' + name
         require(any(item['name'] == name and item['url'] == url for item in plan['artifacts']), 'website installer differs from verified plan')
         expected.append(dict(platform=platform, label=label, fileName=name, url=url, architecture=architecture, minimumOsVersion=minimum))
     require(value == dict(version=version, artifacts=expected), 'website catalog differs from verified plan')
@@ -300,9 +322,11 @@ def manifest_snapshot(root):
 def publish(payload, plan, root, work, verify=verify_public, precheck=precheck_public):
     directory(root)
     directory(work)
-    target = root / plan['version']
+    target = root / release_directory(plan)
     state_path = work / 'transaction.json'
     identity = {key: plan[key] for key in ['version', 'runId', 'runAttempt', 'commit']}
+    if 'releaseDirectory' in plan:
+        identity['releaseDirectory'] = plan['releaseDirectory']
     if state_path.exists():
         regular(state_path)
         state = json.loads(state_path.read_bytes())
@@ -311,6 +335,8 @@ def publish(payload, plan, root, work, verify=verify_public, precheck=precheck_p
     else:
         require(not target.exists() and not target.is_symlink(), 'version directory already exists')
         before = manifest_snapshot(root)
+        if 'releaseDirectory' in plan:
+            require_current_version(before, plan['version'])
         backup = work / 'previous-manifests'
         backup.mkdir(mode=0o700, exist_ok=True)
         directory(backup)
@@ -408,13 +434,15 @@ def execute(request):
     directory(root)
     require(str(root) != '/' and private.is_absolute() and private.resolve() == private and not private.is_symlink(), 'unsafe private release path')
     require(private != root and root not in private.parents and private not in root.parents, 'private release files must be outside the public directory')
-    require(re.fullmatch(r'\d+\.\d+\.\d+', request['version']), 'invalid release version')
+    target = root / release_directory(request)
     require(shutil.which('curl') is not None and os.access(root, os.W_OK), 'curl or publication write permission unavailable')
     private.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory(private)
     require(private.stat().st_mode & 0o077 == 0 and private.stat().st_uid == os.geteuid(), 'private release directory must be owned by the SSH user with mode 700')
     if request['mode'] == 'preflight':
-        require(not (root / request['version']).exists(), 'version directory already exists')
+        require(not target.exists() and not target.is_symlink(), 'version directory already exists')
+        if 'releaseDirectory' in request:
+            require_current_version(manifest_snapshot(root), request['version'])
         require(shutil.disk_usage(private).free >= 8 * 1024 ** 3 and shutil.disk_usage(root).free >= 4 * 1024 ** 3, 'insufficient release disk space')
         return {'status': 'ready', 'python': sys.version.split()[0]}
     for key in ['runId', 'runAttempt', 'artifactId']:
@@ -427,6 +455,8 @@ def execute(request):
     directory(work)
     require(work.stat().st_mode & 0o077 == 0 and work.stat().st_uid == os.geteuid(), 'unsafe private download cache permissions')
     identity = {key: request[key] for key in ['root', 'version', 'runId', 'runAttempt', 'commit', 'artifactId', 'archiveSize', 'archiveSha256', 'planSha256']}
+    if 'releaseDirectory' in request:
+        identity['releaseDirectory'] = request['releaseDirectory']
     with release_lock(private / 'publish.lock'):
         marker = work / 'identity.json'
         if marker.exists():

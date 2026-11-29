@@ -12,6 +12,10 @@ on:
         required: true
         default: false
         type: boolean
+      rebuild:
+        description: Republish the current stable version at new download URLs
+        default: false
+        type: boolean
       transfer:
         description: Server download (recommended), or manual SSH upload fallback
         required: true
@@ -29,6 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
   NODE_VERSION: '22'
   ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
   electron_config_cache: ${{ github.workspace }}/.cache/electron
@@ -38,6 +43,9 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate same-version rebuild options
+        if: inputs.rebuild && (inputs.publish != true || inputs.transfer != 'server-pull')
+        run: exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:

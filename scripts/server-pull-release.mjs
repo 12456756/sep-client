@@ -6,7 +6,7 @@ import { copyFile, link, lstat, mkdir, readFile, writeFile } from 'node:fs/promi
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { shellQuote, withSshContext } from './upload-download-update.mjs'
-import { readClientRelease, RELEASE_POINTER_NAMES } from './client-release-manifest.mjs'
+import { readClientRelease, rebuildReleaseDirectory, RELEASE_POINTER_NAMES } from './client-release-manifest.mjs'
 
 const FEED = 'https://sep.longdaoec.com/sep-client/stable/'
 const MANIFESTS = ['latest.yml', 'latest-mac.yml']
@@ -48,6 +48,8 @@ export async function preparePullBundle({ source, prepared, output, env = proces
   const identity = artifactIdentity(env)
   const plan = JSON.parse(await readFile(join(prepared, 'upload-plan.json'), 'utf8'))
   assert(plan.schemaVersion === 1 && plan.mode === 'unsigned-download-update' && plan.channel === 'stable' && plan.feed === FEED && /^\d+\.\d+\.\d+$/.test(plan.version), 'invalid stable upload plan')
+  assert.equal(plan.releaseDirectory, rebuildReleaseDirectory(plan.version, env), 'invalid release directory for this run')
+  const directory = plan.releaseDirectory ?? plan.version
   assert.equal(plan.artifacts.length, 10)
   assert.deepEqual(plan.publishLast, RELEASE_POINTER_NAMES)
   await readClientRelease(prepared, plan)
@@ -56,7 +58,7 @@ export async function preparePullBundle({ source, prepared, output, env = proces
   assert.equal(plan.connectorArtifacts.length, 9)
   for (const item of plan.artifacts) {
     assert(item.name === basename(item.name) && /^[A-Za-z0-9.-]+$/.test(item.name), 'unsafe release file name')
-    assert.equal(item.destination, `${plan.version}/${item.name}`)
+    assert.equal(item.destination, `${directory}/${item.name}`)
     assert.equal(item.url, new URL(item.destination, FEED).href)
     assert.deepEqual(await fileRecord(join(source, item.name)), { name: item.name, size: item.size, sha256: item.sha256 }, 'artifact changed after verification')
   }
@@ -69,7 +71,7 @@ export async function preparePullBundle({ source, prepared, output, env = proces
     manifests.push({ name, manifest })
     for (const file of manifest.files) {
       const original = sourceFiles.get(basename(file.url))
-      assert(original && file.url === `${plan.version}/${original.url}` && file.size === original.size && file.sha512 === original.sha512, 'prepared manifest differs from verified source')
+      assert(original && file.url === `${directory}/${original.url}` && file.size === original.size && file.sha512 === original.sha512, 'prepared manifest differs from verified source')
       downloads.push({ url: file.url, size: file.size, sha512: file.sha512 })
     }
   }
@@ -77,6 +79,7 @@ export async function preparePullBundle({ source, prepared, output, env = proces
   assert.equal(downloads.length, 5, 'all five installers must appear in update manifests')
   const manifestRecords = await Promise.all(RELEASE_POINTER_NAMES.map(name => fileRecord(join(prepared, name))))
   const result = { schemaVersion: 1, ...identity, version: plan.version, channel: 'stable', feed: FEED, artifacts: plan.artifacts, connectorArtifacts: plan.connectorArtifacts, manifests: manifestRecords, downloads }
+  if (plan.releaseDirectory) result.releaseDirectory = plan.releaseDirectory
   await mkdir(output)
   await mkdir(join(output, 'artifacts'))
   await mkdir(join(output, 'connector-assets'))
@@ -140,7 +143,9 @@ export async function publishByServerPull(id, bundle, env = process.env, { api =
   const archive = validateArtifactMetadata(metadata, id, env)
   const plan = JSON.parse(await readFile(join(bundle, 'server-pull-plan.json'), 'utf8'))
   for (const [key, value] of Object.entries(identity)) assert.equal(plan[key], value, 'local bundle identity mismatch')
-  const request = { ...identity, ...archive, version: plan.version, planSha256: (await fileRecord(join(bundle, 'server-pull-plan.json'))).sha256, workRoot: env.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }
+  assert.equal(plan.releaseDirectory, rebuildReleaseDirectory(plan.version, env), 'invalid release directory for this run')
+  const request = { ...identity, ...archive, version: plan.version, ...(plan.releaseDirectory ? { releaseDirectory: plan.releaseDirectory } : {}),
+    planSha256: (await fileRecord(join(bundle, 'server-pull-plan.json'))).sha256, workRoot: env.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }
   return ssh(env, async context => {
     let ready = false
     for (let attempt = 1; attempt <= 4; attempt += 1) {
@@ -167,7 +172,10 @@ export async function main(args = process.argv.slice(2), env = process.env) {
   }
   if (args[0] === '--preflight' && args.length === 2) {
     assert(/^\d+\.\d+\.\d+$/.test(args[1]), 'invalid preflight version')
-    return withSshContext(env, context => runRemote(context, { mode: 'preflight', version: args[1], workRoot: env.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }, { timeoutMs: 120000 }))
+    const releaseDirectory = rebuildReleaseDirectory(args[1], env)
+    return withSshContext(env, context => runRemote(context, { mode: 'preflight', version: args[1],
+      ...(releaseDirectory ? { ...artifactIdentity(env), releaseDirectory } : {}),
+      workRoot: env.SEP_RELEASE_WORK_ROOT || '/www/sep/.sep-client-releases' }, { timeoutMs: 120000 }))
   }
   if (args[0] === '--publish' && args.length === 3) return publishByServerPull(args[1], args[2], env)
   throw new Error('usage: server-pull-release.mjs --prepare <source> <prepared> <bundle> | --preflight <version> | --publish <artifact-id> <bundle>')
