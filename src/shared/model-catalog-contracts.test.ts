@@ -35,4 +35,11 @@ describe('model catalog contract', () => {
     assert.equal(unavailable?.isFree, false)
     assert.equal(modelBillingLabel(unavailable!), '中转倍率暂不可用')
   })
+
+  it('hides the compute platform billing notice without hiding an explicit multiplier', () => {
+    const discountLabel = '费用由算力平台确认'
+    assert.equal(modelBillingLabel({ billingMultiplier: null, discountLabel }), null)
+    assert.equal(modelBillingLabel({ billingMultiplier: null, discountLabel: ` ${discountLabel} ` }), null)
+    assert.equal(modelBillingLabel({ billingMultiplier: '1.5', discountLabel }), '1.5×')
+  })
 })

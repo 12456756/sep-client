@@ -36,5 +36,6 @@ export const modelCatalogSchema = z.array(modelCatalogEntrySchema).transform(ent
 
 export function modelBillingLabel(model: Pick<ModelCatalogEntry, 'billingMultiplier' | 'discountLabel'>): string | null {
   if (model.billingMultiplier !== null) return `${model.billingMultiplier}×`
+  if (model.discountLabel?.trim() === '费用由算力平台确认') return null
   return model.discountLabel
 }

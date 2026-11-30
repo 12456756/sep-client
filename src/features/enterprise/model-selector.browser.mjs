@@ -54,6 +54,22 @@ test('model catalog shows SEP display names and billing labels without widening 
   assert.equal(await page.getByText('未授权模型', { exact: true }).count(), 0)
 })
 
+test('the model selector hides the compute platform billing notice in the trigger, tooltip, and list', async t => {
+  const page = await openPage(t, {
+    models: ['model-authorized'], modelId: 'model-authorized', catalog: [
+      { modelId: 'model-authorized', displayName: '可用模型', billingMultiplier: null, discountLabel: '费用由算力平台确认', isFree: false },
+    ],
+  })
+  const trigger = page.getByRole('combobox', { name: '模型', exact: true })
+  assert.equal(await trigger.textContent(), '可用模型')
+  assert.equal(await page.locator('.ent-model-picker').getAttribute('title'), '可用模型')
+  await trigger.click()
+  const option = page.getByRole('option', { name: '可用模型', exact: true })
+  assert.equal(await option.textContent(), '可用模型')
+  await option.click()
+  assert.equal(await page.locator('#selected-model').textContent(), 'model-authorized')
+})
+
 test('skill adjustments and scheduled creation submit the saved default until explicitly overridden', async t => {
   const page = await browser.newPage({ viewport: { width: 1200, height: 1000 } })
   t.after(() => page.close())
