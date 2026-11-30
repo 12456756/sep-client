@@ -177,6 +177,7 @@ export const INVOKE_CHANNELS = {
   ARRANGE_REFRESH_REPLACEMENT_ACCESS: 'arrange:refresh-replacement-access',
   UTIL_SELECT_DIRECTORY: 'util:select-directory',
   WORKSPACE_GET_DEFAULT_DIRECTORY: 'workspace:get-default-directory',
+  WORKSPACE_PREPARE_DIRECTORY: 'workspace:prepare-directory',
   RESULT_ARCHIVE_SETTINGS: 'result-archive:settings',
   LOCAL_MEDIA_SETTINGS: 'local-media:settings',
   WORKSPACE_SELECT_DEFAULT_DIRECTORY: 'workspace:select-default-directory',
@@ -204,6 +205,7 @@ export const EVENT_CHANNELS = {
   TASK_LIST_UPDATED: 'task:list-updated',
   ARRANGEMENT_PLANNING_EVENT: 'arrangement:planning-event',
   ARRANGEMENT_RECORD_CHANGED: 'arrangement:record-changed',
+  SCHEDULE_CREATIONS_CHANGED: 'schedule:creations-changed',
 } as const
 
 export type InvokeChannel = (typeof INVOKE_CHANNELS)[keyof typeof INVOKE_CHANNELS]

@@ -126,6 +126,10 @@ export class RendererBridge implements RendererPort {
     this.send(EVENT_CHANNELS.ARRANGEMENT_RECORD_CHANGED, change)
   }
 
+  scheduledCreationsChanged(): void {
+    this.send(EVENT_CHANNELS.SCHEDULE_CREATIONS_CHANGED)
+  }
+
   approvalRequest(request: ToolAuthorizationRequest): void {
     this.send(EVENT_CHANNELS.TOOL_APPROVAL_REQUEST, request)
   }

@@ -642,7 +642,12 @@ class BackendRuntime {
       },
     })
 
-    const scheduledStorage = new ScheduledTaskStore(userDataDir)
+    const scheduledStorage = new ScheduledTaskStore(userDataDir, scope => {
+      const current = this.currentScope()
+      if (current?.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) return
+      try { this.renderer.scheduledCreationsChanged?.() }
+      catch { log.warn('scheduled creation notification could not be delivered') }
+    })
     const scheduledWorkSource = new ScheduledWorkSource({ workPlans: this.workPlans, storage: scheduledStorage,
       tasks: this.taskManager, metadata: this.taskMetadataStore, attachments: this.attachments })
     const validateScheduledEmployee = (subscriptionId: string, modelId: string) => this.employees.validateScheduled(subscriptionId, modelId)

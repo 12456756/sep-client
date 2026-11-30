@@ -23,6 +23,13 @@ const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instructi
   deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Readable file'] }] }
 const catalog = [{ subscriptionId: 'sub', name: 'Researcher', position: '', functionalCategory: '', description: '', allowedModels: ['model'] }]
 
+function checkpoint() {
+  let release!: () => void, started!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const entered = new Promise<void>(resolve => { started = resolve })
+  return { entered, release, async pause() { started(); await wait } }
+}
+
 function harness() {
   let data: ScheduledSnapshot = { definitions: [], occurrences: [] }
   let scope: { memberId: string; enterpriseId: string } | null = { memberId: 'm', enterpriseId: 'e' }
@@ -84,6 +91,32 @@ test('homepage creation plans and enables without confirmation, then repeated re
     assert.equal(h.plans, 1)
     assert.equal(h.data.definitions.length, 1)
   } finally { h.stop() }
+})
+
+test('manual commands cannot interfere with automatic planning or enabling', async () => {
+  const h = harness()
+  const planning = checkpoint(), enabling = checkpoint()
+  h.setPlanner(async () => { await planning.pause(); return plan })
+  let validations = 0
+  h.setValidate(async () => { if (++validations === 2) await enabling.pause() })
+  const result = h.creation.submit(request)
+  try {
+    await Promise.race([planning.entered, result.then(() => assert.fail('planning checkpoint not reached'))])
+    const draft = h.data.definitions[0]
+    assert.equal(h.data.creations?.[0].stage, 'planning')
+    await assert.rejects(h.schedules.plan(draft.id, draft.revision), { code: 'INVALID_STATE' })
+    await assert.rejects(h.schedules.edit(draft.id, draft.revision, draft.input), { code: 'INVALID_STATE' })
+    await assert.rejects(h.schedules.pause(draft.id, draft.revision, true), { code: 'INVALID_STATE' })
+    planning.release()
+    await Promise.race([enabling.entered, result.then(() => assert.fail('enable checkpoint not reached'))])
+    const planned = h.data.definitions[0]
+    assert.ok(planned.plan)
+    await assert.rejects(h.schedules.confirm(planned.id, planned.revision), { code: 'INVALID_STATE' })
+    enabling.release()
+    assert.equal((await result).stage, 'completed')
+    assert.equal(h.data.definitions[0].enabled, true)
+    assert.equal(h.plans, 1)
+  } finally { planning.release(); enabling.release(); h.stop() }
 })
 
 test('a general report borrows model authorization and enables without binding an employee', async () => {

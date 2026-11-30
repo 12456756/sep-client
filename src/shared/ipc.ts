@@ -331,6 +331,7 @@ export interface ElectronAPI {
   cancelScheduledCreation: (value: { id: string; expectedRevision: number }) => Promise<IpcCommandResult & { data?: import('./scheduled-creation').ScheduledCreation }>
   deleteScheduledCreation: (value: { id: string; expectedRevision: number }) => Promise<IpcCommandResult & { data?: import('./scheduled-creation').ScheduledCreation }>
   listScheduledTasks: () => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledSnapshot }>
+  onScheduledCreationsChanged: (callback: () => void) => () => void
   interpretScheduleTime: (value: import('./scheduled-tasks').ScheduleTimeRequest) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduleTimeResult }>
   createScheduledTask: (value: { requestId: string; input: import('./scheduled-tasks').ScheduleInput }) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   editScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation & { input: import('./scheduled-tasks').ScheduleInput }) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
@@ -491,6 +492,7 @@ export interface ElectronAPI {
   getTaskStats: () => Promise<TaskStatsResult>
   selectDirectory: (currentPath?: string) => Promise<SelectDirectoryResult>
   getDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
+  prepareDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
   resultArchiveSettings: (action: 'get' | 'choose' | 'use-default' | 'open') => Promise<IpcCommandResult & { data?: ResultArchiveSettings }>
   localMediaSettings: (action: LocalMediaSettingsAction) => Promise<IpcCommandResult & { data?: LocalMediaSettings }>
   selectDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>

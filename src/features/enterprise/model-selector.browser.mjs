@@ -84,24 +84,34 @@ test('skill adjustments and scheduled creation submit the saved default until ex
     import { ModelCatalogProvider } from '/components/enterprise/ModelCatalogContext.tsx';
     import { ModelPreferenceProvider } from '/components/workspace/model-preference-scope.tsx';
     import { ScheduledTaskHome } from '/components/enterprise/scheduled/ScheduledTaskHome.tsx';
+    import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
     import { SkillRewriteComposer } from '/components/enterprise/skills/SkillRewriteComposer.tsx';
     import { SkillRewriteSession } from '/features/enterprise/skill-rewrite-session.ts';
     const models = ['first', 'preferred', 'next-default', 'manual'];
     const catalog = models.map(modelId => ({ modelId, displayName: modelId, billingMultiplier: '1', discountLabel: '', isFree: false }));
     const employees = [{ id: 'employee', assignedToMe: true, availability: 'ready', allowedModels: models }];
-    const workspace = { myEmployees: employees, route: { name: 'scheduled' }, chooseFolder: async () => 'D:/reports' };
     const session = new SkillRewriteSession();
     const noop = () => {};
     window.electronAPI = { getDefaultWorkspaceDirectory: async () => ({ success: false }) };
     window.testModels = { scheduled: [], skill: [] };
-    const scheduled = { submitCreation: async input => { window.testModels.scheduled.push(input.modelId); } };
+    function ScheduleFixture() {
+      const [route, setRoute] = React.useState({ name: 'scheduled' });
+      const [creations, setCreations] = React.useState([]);
+      const workspace = { myEmployees: employees, route, replaceRoute: setRoute, chooseFolder: async () => 'D:/reports' };
+      const model = { data: { definitions: [], occurrences: [], creations }, submitCreation: async input => {
+        window.testModels.scheduled.push(input.modelId);
+        const { requestId, ...request } = input;
+        setCreations(current => [...current, { id: requestId, revision: 1, request, stage: 'completed', messages: [{ content: request.message }] }]);
+      } };
+      return h(FeedbackProvider, null, h(ScheduledTaskHome, { workspace, model, onCreate: noop }));
+    }
     const skill = { content: '# Skill', revision: 1, disabled: false, session, manualEdits: [], onCancel: noop, onApply: noop, onUndo: noop,
       onRewrite: async input => { window.testModels.skill.push(input.modelId); return { requestId: input.requestId, content: '# Updated', summary: 'Updated', changes: [] }; } };
     const h = React.createElement;
     ReactDOM.createRoot(document.getElementById('root')).render(h(ModelPreferenceProvider, { scope: { enterpriseId: 'test', memberId: 'member' } },
       h(ModelCatalogProvider, { models: catalog }, h('main', { className: 'ent-shell', style: { display: 'block', overflow: 'auto' } },
         h(DefaultModelSettings, { models }),
-        h('section', { id: 'schedule', className: 'ent-sch-main-pane' }, h(ScheduledTaskHome, { workspace, model: scheduled, onCreate: noop })),
+        h('section', { id: 'schedule', className: 'ent-sch-main-pane' }, h(ScheduleFixture)),
         h('section', { id: 'skill', className: 'skill-detail' }, h(SkillRewriteComposer, skill))))));` }))
   await page.goto(base)
   const settings = page.getByLabel('默认模型', { exact: true })
@@ -142,6 +152,7 @@ test('skill adjustments and scheduled creation submit the saved default until ex
   await skill.getByRole('button', { name: '发送调整要求' }).click()
   assert.deepEqual(await page.evaluate(() => window.testModels), { scheduled: ['preferred'], skill: ['preferred'] })
 
+  await schedule.getByRole('button', { name: '返回首页' }).click()
   await settings.selectOption('next-default')
   assert.match(await scheduleModel.textContent(), /next-default/)
   assert.match(await skillModel.textContent(), /next-default/)
@@ -152,6 +163,7 @@ test('skill adjustments and scheduled creation submit the saved default until ex
   await settings.selectOption('first')
   assert.match(await scheduleModel.textContent(), /manual/)
   assert.match(await skillModel.textContent(), /manual/)
+  await schedule.getByLabel('定时任务工作内容').fill('Create a second report')
   await schedule.getByRole('button', { name: '创建并启用定时任务' }).click()
   await skill.getByLabel('技能调整要求').fill('Adjust the output')
   await skill.getByRole('button', { name: '发送调整要求' }).click()
@@ -187,6 +199,89 @@ test('model selection opens a searchable popover above the trigger with the know
   assert.equal(await page.getByRole('textbox', { name: '搜索模型', exact: true }).inputValue(), '')
   mkdirSync('output/playwright', { recursive: true })
   await page.screenshot({ path: 'output/playwright/model-selector.png' })
+})
+
+test('scheduled creation keeps sidebar details collapsed by default while showing live progress', async t => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 850 } })
+  t.after(() => page.close())
+  await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+    import '/index.css';
+    import '/styles/enterprise.css';
+    import '/styles/arrange.css';
+    import '/styles/scheduled-tasks.css';
+    import { ScheduledTasksPage } from '/pages/enterprise/ScheduledTasksPage.tsx';
+    import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
+    const h = React.createElement;
+    let notify, finish, sent;
+    let state = { definitions: [], occurrences: [], creations: [], schedulerState: 'running' };
+    window.electronAPI = {
+      prepareDefaultWorkspaceDirectory: async () => ({ success: true, path: 'D:/default/Reports' }),
+      listScheduledTasks: async () => ({ success: true, data: state }),
+      onScheduledCreationsChanged: callback => { notify = callback; return () => { notify = undefined; }; },
+      submitScheduledCreation: input => { sent = input; return new Promise(resolve => { finish = resolve; }); },
+    };
+    const employees = [{ id: 'employee', name: 'Researcher', assignedToMe: true, availability: 'ready', allowedModels: ['model'] }];
+    function Fixture() {
+      const [route, setRoute] = React.useState({ name: 'scheduled' });
+      window.showTask = () => setRoute({ name: 'scheduled', taskId: 'report', view: 'configuration' });
+      const workspace = { myEmployees: employees, works: [], attachmentScopeKey: 'fixture', route, replaceRoute: setRoute, navigate: setRoute };
+      return h(FeedbackProvider, null, h('main', { className: 'ent-shell', style: { display: 'block', height: '100vh' } }, h(ScheduledTasksPage, { workspace, scopeKey: 'fixture' })));
+    }
+    window.scheduleFixture = {
+      input: () => sent,
+      advance(stage, revision) {
+        const { requestId, ...request } = sent;
+        const enabled = stage === 'completed';
+        const input = { name: '每日统计', goal: request.message, mode: 'general', modelId: request.modelId, workDir: request.workDir, timezone: request.timezone, permissions: request.permissions, scheduledAt: Date.now() + 86400000 };
+        const creation = { id: requestId, revision, request, messages: [{ role: 'user', content: request.message }], stage, submissionKey: 'key', parsedSubmissionKey: null, definitionSubmissionKey: null, referenceNow: 1, interpretation: null, definitionId: revision >= 2 ? 'report' : null, definitionInput: null, error: null, createdAt: 1, updatedAt: revision };
+        const plan = revision >= 3 ? { status: 'ready', kind: 'employee', objective: 'Report', instruction: 'Generate a report', expectedOutput: 'Report', deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md', contentOutline: [], acceptanceCriteria: [] }] } : null;
+        state = { ...state, creations: [creation], definitions: revision >= 2 ? [{ id: 'report', revision, input, plan, planInputKey: plan ? 'key' : null, enabled, deleted: false, nextRunAt: enabled ? input.scheduledAt : null, createdAt: 1, updatedAt: revision }] : [] };
+        notify();
+        if (enabled) finish({ success: true, data: creation });
+      },
+    };
+    ReactDOM.createRoot(document.getElementById('root')).render(h(Fixture));` }))
+  await page.goto(base)
+  const nav = page.getByRole('complementary', { name: '定时任务导航' })
+  const pane = page.getByRole('region', { name: '定时任务内容' })
+  const progressEntry = nav.getByRole('button', { name: '创建进度', exact: true })
+  const expand = nav.getByRole('button', { name: '展开创建进度明细' })
+  const collapse = nav.getByRole('button', { name: '收起创建进度明细' })
+  await page.getByText('默认执行：通用助手').waitFor()
+  await page.getByRole('button', { name: 'D:/default/Reports', exact: true }).waitFor()
+  await page.getByLabel('定时任务工作内容').fill('每日统计')
+  await page.getByRole('button', { name: '创建并启用定时任务' }).click()
+  await pane.getByText('正在提交任务').waitFor({ timeout: 1000 })
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+  assert.equal(await nav.getByText('正在提交任务').isVisible(), false)
+  await expand.click()
+  await nav.getByText('正在提交任务').waitFor({ timeout: 1000 })
+  await collapse.click()
+  await nav.getByText('正在提交任务').waitFor({ state: 'hidden', timeout: 1000 })
+  await progressEntry.click()
+  assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+  const input = await page.evaluate(() => window.scheduleFixture.input())
+  assert.equal(input.workDir, 'D:/default/Reports')
+  assert.equal('parserSubscriptionId' in input, false)
+  for (const [stage, revision, label] of [['parsing', 1, '正在理解任务'], ['planning', 2, '正在生成工作计划'], ['enabling', 3, '正在自动启用']]) {
+    await page.evaluate(([name, revision]) => window.scheduleFixture.advance(name, revision), [stage, revision])
+    await pane.getByText(label, { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(await nav.getByText(label, { exact: true }).isVisible(), false)
+    if (revision === 2) {
+      await expand.click()
+      await nav.getByText(label, { exact: true }).waitFor({ timeout: 2000 })
+      await collapse.click()
+    }
+    if (revision === 1) continue
+    await page.evaluate(() => window.showTask())
+    await pane.getByText(label, { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(await pane.getByRole('button', { name: /生成工作计划|确认计划并启用/ }).count(), 0)
+    await pane.getByRole('button', { name: '查看创建进度' }).click()
+    assert.equal(await expand.getAttribute('aria-expanded'), 'false')
+  }
+  await page.evaluate(() => window.scheduleFixture.advance('completed', 4))
+  await nav.getByRole('region', { name: '已启用的定时任务' }).getByText('每日统计').waitFor({ timeout: 2000 })
+  await pane.getByText('已创建并启用').waitFor({ timeout: 2000 })
 })
 
 test('model search has an empty state and supports keyboard selection and dismissal', async t => {

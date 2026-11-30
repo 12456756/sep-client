@@ -16,9 +16,11 @@ import { createWorkScheduleSchema, editWorkScheduleSchema, type CreateWorkSchedu
 import { sourceFingerprint } from '../domain/scheduled-work-source'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { parseScheduledAssessment } from '../domain/scheduled-assessment'
+import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
 
 const log = logger.child('scheduled-tasks')
 type SelectOutputDirectory = (path: string) => Promise<string | null>
+type CreationReference = { id: string; revision: number; guard?: () => void }
 
 export interface ScheduledServiceOptions {
   source?: ScheduledWorkSource
@@ -61,6 +63,12 @@ export class ScheduledTaskService {
     if (item.deleted) throw new AppError('NOT_FOUND', { message: '定时任务已删除，请刷新列表。' })
     if (item.revision !== revision) throw new AppError('DRAFT_REVISION_CONFLICT')
     return item
+  }
+  private assertCreationAccess(data: ScheduledSnapshot, id: string, creation?: CreationReference): void {
+    const owner = data.creations?.find(item => ownsScheduledDefinition(item, id))
+    if (creation) {
+      if (owner?.id !== creation.id || owner.revision !== creation.revision) throw new AppError('DRAFT_REVISION_CONFLICT')
+    } else if (owner) throw new AppError('INVALID_STATE', { message: '任务正在自动创建，请在创建进度中查看。' })
   }
   private linkCreation(data: ScheduledSnapshot, definition: ScheduledDefinition, creation?: { id: string; revision: number; guard?: () => void }): void {
     if (!creation) return
@@ -162,6 +170,7 @@ export class ScheduledTaskService {
       this.assertScope(scope, generation)
       guard?.()
       const item = this.definition(data, id, revision)
+      this.assertCreationAccess(data, id, creation)
       if (item.plan?.kind === 'arrangement' && item.plan.source) throw new AppError('INVALID_STATE', { message: '从工作复制的定时任务只能修改标题和时间。' })
       if (data.occurrences.some(run => run.definitionId === id && !TERMINAL_SCHEDULE_STATUSES.has(run.status))) throw new AppError('INVALID_STATE', { message: '请先处理或停止当前执行，再修改任务。' })
       if (data.occurrences.some(run => run.definitionId === id && run.scheduledAt === input.scheduledAt)) throw new AppError('INVALID_ARGUMENT', { message: '这个时间点已经生成过执行记录，请选择新的执行时间。' })
@@ -179,12 +188,14 @@ export class ScheduledTaskService {
     log.info('scheduled definition edited', { scheduledTaskId: id, revision: result.revision })
     return result
   }
-  async plan(id: string, revision: number, signal?: AbortSignal, guard?: () => void): Promise<ScheduledDefinition> {
+  async plan(id: string, revision: number, signal?: AbortSignal, guard?: () => void, creation?: CreationReference): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
-    const snapshot = this.definition(await this.options.repository.read(scope), id, revision)
+    const data = await this.options.repository.read(scope)
+    const snapshot = this.definition(data, id, revision)
     this.assertScope(scope, generation)
     guard?.()
+    this.assertCreationAccess(data, id, creation)
     if (snapshot.enabled) throw new AppError('INVALID_STATE')
     if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input)) return snapshot
     return this.withPlanning(id, signal, async planningSignal => {
@@ -194,6 +205,7 @@ export class ScheduledTaskService {
         guard?.()
         planningSignal.throwIfAborted()
         const item = this.definition(data, id, revision)
+        this.assertCreationAccess(data, id, creation)
         if (item.enabled) throw new AppError('INVALID_STATE')
         Object.assign(item, { plan, planInputKey: planInputKey(item.input), revision: item.revision + 1, updatedAt: this.now() })
         return item
@@ -337,10 +349,12 @@ export class ScheduledTaskService {
   private async enable(id: string, revision: number, creation?: { id: string; revision: number; guard?: () => void }, guard?: () => void): Promise<ScheduledDefinition> {
     const scope = this.scope()
     const generation = this.generation
-    const snapshot = this.definition(await this.options.repository.read(scope), id, revision)
+    const data = await this.options.repository.read(scope)
+    const snapshot = this.definition(data, id, revision)
     this.assertScope(scope, generation)
     guard?.()
     creation?.guard?.()
+    this.assertCreationAccess(data, id, creation)
     if (snapshot.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (snapshot.input.actions) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用。请编辑任务，将收件人和正文写入工作目标后重新启用。' })
     const connectorRevision = await this.options.connectorRevision?.(scope) ?? null
@@ -354,6 +368,7 @@ export class ScheduledTaskService {
       this.assertScope(scope, generation)
       guard?.()
       creation?.guard?.()
+      this.assertCreationAccess(data, id, creation)
       const preparation = creation ? data.creations?.find(item => item.id === creation.id) : undefined
       if (creation && (!preparation || preparation.revision !== creation.revision || preparation.stage !== 'enabling' || preparation.definitionId !== id)) throw new AppError('DRAFT_REVISION_CONFLICT')
       const item = this.definition(data, id, revision)
@@ -387,6 +402,7 @@ export class ScheduledTaskService {
       this.assertScope(scope, generation)
       guard()
       const item = this.definition(data, id, revision)
+      this.assertCreationAccess(data, id)
       if (item.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
       if (item.input.actions) throw new AppError('INVALID_STATE', { message: '此任务含已配置的业务操作，请在定时任务中编辑并重新启用。' })
       if (data.occurrences.some(run => run.definitionId === id && !TERMINAL_SCHEDULE_STATUSES.has(run.status))) {
@@ -445,6 +461,7 @@ export class ScheduledTaskService {
       this.assertScope(scope, generation)
       guard?.()
       const item = this.definition(data, id, revision)
+      this.assertCreationAccess(data, id)
       if (remove && data.occurrences.some(run => run.definitionId === id && !TERMINAL_SCHEDULE_STATUSES.has(run.status))) throw new AppError('INVALID_STATE', { message: '请先停止并核查当前执行，再删除任务。' })
       item.pausedAt = remove ? null : item.enabled ? this.now() : item.pausedAt ?? null
       item.enabled = false; item.nextRunAt = null; item.deleted = remove; item.revision++; item.updatedAt = this.now()

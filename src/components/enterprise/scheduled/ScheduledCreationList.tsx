@@ -2,12 +2,8 @@ import { useId } from 'react'
 import { ArrowRight, LoaderCircle, RotateCcw, Trash2, X } from 'lucide-react'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, type ScheduledCreation } from '../../../shared/scheduled-creation'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
+import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { useFeedback } from '../../feedback/FeedbackProvider'
-
-const LABELS: Record<ScheduledCreation['stage'], string> = {
-  parsing: '正在理解任务', needs_input: '需要补充信息', needs_confirmation: '待重新确认', blocked: '需要调整', planning: '正在生成工作计划',
-  enabling: '正在启用', completed: '已创建并启用', failed: '创建未完成', cancelled: '已取消创建',
-}
 
 export function ScheduledCreationList({ model, onResume, onOpen }: {
   model: ScheduledTasksModel
@@ -16,7 +12,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
 }) {
   const feedback = useFeedback()
   const deleteHintPrefix = useId()
-  const creations = (model.data?.creations ?? []).filter(item => !item.deleted).sort((a, b) => b.createdAt - a.createdAt)
+  const creations = (model.data?.creations ?? []).filter(item => !item.deleted).sort((a, b) => b.updatedAt - a.updatedAt)
   const pending = model.pendingCreations ?? []
   const continueCreation = (creation: ScheduledCreation, action: 'retry' | 'supplement') => {
     if (action === 'supplement') { onResume(creation); return }
@@ -45,7 +41,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
   return <section className="ent-sch-home-section ent-sch-creations" aria-label="定时任务创建进度">
     <h3>创建进度</h3>
     {pending.filter(item => !creations.some(creation => creation.id === item.request.requestId)).map(item => <article className="ent-sch-creation" key={item.request.requestId} aria-label="待确认的创建请求">
-      <header><strong>{item.sending ? '正在提交任务' : '发送结果未确认'}</strong></header>
+      <header><strong role="status">{item.sending ? '正在提交任务' : '发送结果未确认'}</strong></header>
       <p className="ent-sch-creation-message">{item.request.message}</p>
       {item.error ? <p role="alert" className="ent-sch-modal-error">{item.error}</p> : null}
       {!item.sending ? <button type="button" className="ent-btn sm" onClick={() => void model.submitCreation(item.request)}><RotateCcw size={14} />重试同一请求</button> : null}
@@ -67,7 +63,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
             : !terminal ? '创建尚未结束，暂不可删除。' : null
       const deleteHintId = deleteHint ? `${deleteHintPrefix}-${creation.id}` : undefined
       return <article className="ent-sch-creation" key={creation.id} aria-label={`创建任务：${creation.interpretation?.task.title ?? creation.request.message}`}>
-        <header>{canResume ? <button type="button" className="ent-sch-creation-title" aria-label={`继续创建：${title}`} title="继续创建" disabled={disabled} onClick={resume}><strong>{title}</strong></button> : <strong>{title}</strong>}<span className={`ent-sch-status ${creation.stage}`} role="status">{working ? <LoaderCircle className="ent-sch-spin" size={13} aria-hidden /> : null}{LABELS[creation.stage]}</span></header>
+        <header>{canResume ? <button type="button" className="ent-sch-creation-title" aria-label={`继续创建：${title}`} title="继续创建" disabled={disabled} onClick={resume}><strong>{title}</strong></button> : <strong>{title}</strong>}<span className={`ent-sch-status ${creation.stage}`} role="status">{working ? <LoaderCircle className="ent-sch-spin" size={13} aria-hidden /> : null}{scheduledCreationLabels[creation.stage]}</span></header>
         <p className="ent-sch-creation-message">{creation.messages[0]?.content}</p>
         {working ? <ol className="ent-sch-creation-steps" aria-label="创建步骤">{['理解任务', '生成计划', '启用调度'].map((label, index) => <li key={label} aria-current={index === ['parsing', 'planning', 'enabling'].indexOf(creation.stage) ? 'step' : undefined}>{label}</li>)}</ol> : null}
         {creation.messages.length > 1 ? <details><summary>已补充的信息</summary>{creation.messages.slice(1).map((message, index) => <p key={index} className="ent-sch-creation-message">{message.content}</p>)}</details> : null}

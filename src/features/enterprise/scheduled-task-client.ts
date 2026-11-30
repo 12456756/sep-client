@@ -72,7 +72,6 @@ export class ScheduledTaskClient {
     this.update({ data: { ...this.state.data, definitions: mergeRevisions(this.state.data.definitions, [value]) } })
   }
   acceptCreation(value: ScheduledCreation): void {
-    ++this.sequence
     const data = this.state.data ?? { definitions: [], occurrences: [] }
     const creations = mergeRevisions(data.creations ?? [], [value])
     this.resolvePending(creations)
@@ -127,7 +126,10 @@ export class ScheduledTaskClient {
       }
       const data = scheduledCreationSchema.parse(result.data)
       if (data.id !== retained.requestId) throw new Error('Mismatched creation response')
-      this.acceptCreation(data)
+      if (data.stage === 'completed' && data.definitionId && !this.disposed) {
+        // Read the enabled definition and completed creation together; an older definition still looks like a manual draft.
+        await this.refresh()
+      } else this.acceptCreation(data)
       if (this.pending.get(request.requestId)?.request === retained) this.pending.delete(request.requestId)
       return { ...result, data }
     } catch {

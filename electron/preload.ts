@@ -160,6 +160,11 @@ const electronAPI = {
   cancelScheduledCreation: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CANCEL_CREATION, input),
   deleteScheduledCreation: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_DELETE_CREATION, input),
   listScheduledTasks: () => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_LIST),
+  onScheduledCreationsChanged: callback => {
+    const handler = () => callback();
+    ipcRenderer.on(EVENT_CHANNELS.SCHEDULE_CREATIONS_CHANGED, handler);
+    return () => ipcRenderer.removeListener(EVENT_CHANNELS.SCHEDULE_CREATIONS_CHANGED, handler);
+  },
   getScheduledWorkSource: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_WORK_SOURCE, taskId),
   createScheduledTaskFromWork: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CREATE_FROM_WORK, input),
   editScheduledTaskFromWork: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_EDIT_FROM_WORK, input),
@@ -300,6 +305,7 @@ const electronAPI = {
   getTaskStats: () => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_STATS),
   selectDirectory: currentPath => ipcRenderer.invoke(INVOKE_CHANNELS.UTIL_SELECT_DIRECTORY, currentPath),
   getDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_GET_DEFAULT_DIRECTORY),
+  prepareDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_PREPARE_DIRECTORY),
   resultArchiveSettings: action => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_ARCHIVE_SETTINGS, action),
   localMediaSettings: action => ipcRenderer.invoke(INVOKE_CHANNELS.LOCAL_MEDIA_SETTINGS, action),
   selectDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_SELECT_DEFAULT_DIRECTORY),

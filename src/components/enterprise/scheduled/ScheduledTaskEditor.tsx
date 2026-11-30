@@ -14,7 +14,7 @@ import { ScheduledExecutionFields } from './ScheduledExecutionFields'
 import { ScheduledTimeSettings } from './ScheduledTimeSettings'
 import { ComposerResizeHandle } from '../ComposerResizeHandle'
 
-interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel }
+interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; defaultDirectory?: string }
 
 export function ScheduledTaskEditor(props: Props) {
   const [parsing, setParsing] = useState(false)
@@ -30,7 +30,7 @@ export function ScheduledTaskEditor(props: Props) {
   </Dialog.Root>
 }
 
-export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, onClose, parsing = false, onParsingChange = () => {} }: Props & { onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
+export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', onClose, parsing = false, onParsingChange = () => {} }: Props & { onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
   const input = useRef<HTMLTextAreaElement>(null)
   // Freeze the revision so polling cannot silently replace the draft during editing.
   const [original] = useState(definition)
@@ -56,7 +56,8 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
   const general = mode === 'general'
   const { defaultModelId } = useModelPreference()
   const generalModels = authorizedScheduledModels(available)
-  const settings = general && !draftSettings.modelId ? { ...draftSettings, modelId: resolveTaskModel(generalModels, defaultModelId) } : draftSettings
+  const settings = { ...draftSettings, workDir: draftSettings.workDir || defaultDirectory,
+    modelId: general && !draftSettings.modelId ? resolveTaskModel(generalModels, defaultModelId) : draftSettings.modelId }
   const generalUnavailable = general && !generalModels.includes(settings.modelId)
 
   const busy = model.busy || parsing

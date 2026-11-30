@@ -2,6 +2,12 @@ import { defaultRunSettings, type RunSettings } from './run-settings'
 import type { SiliconEmployee } from './types'
 import { resolveTaskModel } from '../../shared/model-preferences'
 import type { ModelScheduledInput } from '../../shared/scheduled-tasks'
+import type { ScheduledCreation } from '../../shared/scheduled-creation'
+
+export const scheduledCreationLabels: Record<ScheduledCreation['stage'], string> = {
+  parsing: '正在理解任务', needs_input: '需要补充信息', needs_confirmation: '待重新确认', blocked: '需要调整', planning: '正在生成工作计划',
+  enabling: '正在自动启用', completed: '已创建并启用', failed: '创建未完成', cancelled: '已取消创建',
+}
 
 export interface ScheduledTaskDraft {
   goal: string

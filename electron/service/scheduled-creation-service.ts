@@ -456,7 +456,7 @@ export class ScheduledCreationService {
       guard()
       if (!linked || linked.stage === 'cancelled') throw new AppError('INVALID_STATE')
       record = linked
-      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal) }
+      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard, { id: record.id, revision: record.revision }) }
       catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_ARGUMENT') throw error
         await change(item => {

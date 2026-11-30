@@ -161,6 +161,11 @@ export function isScheduledCreationWorking(stage: ScheduledCreation['stage']): b
   return stage === 'parsing' || stage === 'planning' || stage === 'enabling'
 }
 
+export function ownsScheduledDefinition(creation: ScheduledCreation, definitionId: string | null = creation.definitionId): boolean {
+  return !!definitionId && creation.definitionId === definitionId && !creation.deleted &&
+    (isScheduledCreationWorking(creation.stage) || creation.confirmationOutcome === 'pending')
+}
+
 export function isScheduledCreationFinished(stage: ScheduledCreation['stage']): boolean {
   return stage === 'completed' || stage === 'cancelled'
 }
