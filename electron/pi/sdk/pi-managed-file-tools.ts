@@ -61,9 +61,11 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   }
   const create = async (path: string, bytes: Buffer, signal: AbortSignal | undefined, external = false) => {
     signal?.throwIfAborted()
+    config.isolatedWorkspace?.assertCurrent()
     if (!external) await mkdir(dirname(path), { recursive: true })
     if (safe(path, external) !== path || await realpath(dirname(path)) !== dirname(path)) throw new Error('Output path changed.')
     signal?.throwIfAborted()
+    config.isolatedWorkspace?.assertCurrent()
     const handle = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow)
     try {
       const info = await handle.stat({ bigint: true })
@@ -80,6 +82,8 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   }
   const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>) => {
     const path = safe(input, selected)
+    const workspace = config.isolatedWorkspace
+    const alreadyAuthorized = workspace?.allowWorkspaceWritesWithoutApproval && policy.fileAccess === 'workspace' && !selected
     const bytes = textBytes(value)
     const conflict = async (): Promise<never> => {
       await config.reportPolicyEvent?.('tool_call_blocked', { reason: 'scheduled-file-exists' })
@@ -99,13 +103,16 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       if (!existing && selected) throw new Error('Only existing files can be edited outside the workspace. Use Save As for new files.')
     }
     if (!existing) {
+      if (workspace && !alreadyAuthorized && !await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: null, after: value } })) {
+        throw new Error('File creation was not approved.')
+      }
       await create(path, bytes, signal)
       return path
     }
     const owned = created.get(path)
     if (policy.unattended && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino)) return conflict()
     if (existing.bytes.equals(bytes)) return path
-    if (policy.fileAccess !== 'local' && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino)) {
+    if (!alreadyAuthorized && (workspace || policy.fileAccess !== 'local' && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino))) {
       const approved = await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: text.decode(existing.bytes), after: value },
         ...(!selected ? { registeredTool: true as const } : {}) })
       if (!approved) throw new Error('File change was not approved.')
@@ -117,6 +124,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     let staged = false
     try {
       signal?.throwIfAborted()
+      workspace?.assertCurrent()
       if (safe(input, selected) !== path) throw new Error('File changed; request approval again.')
       const handle = await open(temporary, 'wx', 0o600)
       staged = true
@@ -133,6 +141,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
         throw new Error('File changed; request approval again.')
       }
       signal?.throwIfAborted()
+      workspace?.assertCurrent()
       await rename(temporary, path)
       staged = false
       if (owned) created.set(path, identity)

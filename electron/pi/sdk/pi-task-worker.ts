@@ -54,6 +54,11 @@ export interface PiTaskWorkerContext {
   toolPolicy?: PiAgentSessionConfig['toolPolicy']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
   disableTools?: boolean
+  disablePython?: boolean
+  isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
+  isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
+  isolatedWorkspace?: PiAgentSessionConfig['isolatedWorkspace']
+  mcpServers?: PiAgentSessionConfig['mcpServers']
   scheduledTools?: PiAgentSessionConfig['scheduledTools']
   /** Images injected into the first user prompt only; host-owned and already validated. */
   inputImages?: readonly { data: string; mimeType: string }[]
@@ -110,6 +115,10 @@ export class PiTaskWorker {
 
   constructor(options: PiTaskWorkerOptions) {
     this.context = options.context
+    if (this.context.isolatedTextOnly && (options.sessionAdapter || this.context.resolveConnectorBinding ||
+        (this.context.inputImages?.length && (!this.context.isolatedImageInput || this.context.inputImages.length !== 1 || this.context.vision !== true)))) {
+      throw new Error('Isolated text execution cannot use shared sessions, connectors or attachments.')
+    }
     this.runtime = options.runtime ?? new PiCodingAgentAdapter()
     this.onApprovalRequest = options.onApprovalRequest
     this.onEvent = options.onEvent
@@ -195,6 +204,11 @@ export class PiTaskWorker {
         toolPolicy: this.context.toolPolicy,
         registerWrittenFile: this.context.registerWrittenFile,
         disableTools: this.context.disableTools,
+        isolatedTextOnly: this.context.isolatedTextOnly,
+        disablePython: this.context.disablePython,
+        isolatedImageInput: this.context.isolatedImageInput,
+        isolatedWorkspace: this.context.isolatedWorkspace,
+        mcpServers: this.context.mcpServers,
         getAccessToken: () => this.tokenManager.getValidToken(),
         authorizeTool: async (request, detection) => {
           return this.onApprovalRequest({
@@ -227,7 +241,7 @@ export class PiTaskWorker {
       log.error('run setup failed', {
         ...logContext,
         stage,
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        ...(this.context.isolatedTextOnly ? {} : { error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) }),
       })
       this.active = false
       this.tokenManager.stop()
@@ -343,7 +357,7 @@ export class PiTaskWorker {
       log.error('run failed', {
         ...logContext,
         stage,
-        error: failure instanceof Error ? `${failure.name}: ${failure.message}` : String(failure),
+        ...(this.context.isolatedTextOnly ? {} : { error: failure instanceof Error ? `${failure.name}: ${failure.message}` : String(failure) }),
       })
       throw failure
     }

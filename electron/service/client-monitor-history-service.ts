@@ -55,7 +55,7 @@ export class ClientMonitorHistoryService implements ClientMonitorHistorySource {
     if (!current()) return []
     const result: MonitorHistoryTask[] = []
     for (const task of tasks) {
-      if (task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId) continue
+      if (task.wechatOrigin || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId) continue
       let runs = await this.options.listRuns(scope, task.id)
       if (!current()) return []
       const messages = await this.options.listMessages(scope, task.id)

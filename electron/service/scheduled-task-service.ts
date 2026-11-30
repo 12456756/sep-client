@@ -175,7 +175,10 @@ export class ScheduledTaskService {
       if (data.occurrences.some(run => run.definitionId === id && !TERMINAL_SCHEDULE_STATUSES.has(run.status))) throw new AppError('INVALID_STATE', { message: '请先处理或停止当前执行，再修改任务。' })
       if (data.occurrences.some(run => run.definitionId === id && run.scheduledAt === input.scheduledAt)) throw new AppError('INVALID_ARGUMENT', { message: '这个时间点已经生成过执行记录，请选择新的执行时间。' })
       if (input.scheduledAt <= this.now()) throw new AppError('INVALID_ARGUMENT')
-      const normalized = { ...input, recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } }
+      const localIdentity = item.input.localWorkspaceIdentity
+      if (localIdentity && input.workDir !== item.input.workDir) throw new AppError('INVALID_ARGUMENT', { message: '微信定时任务不能切换到另一个工作区。请在新目录重新创建。' })
+      const normalized = scheduleInputSchema.parse({ ...input, ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
+        recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
       if (planInputKey(normalized) !== item.planInputKey) { item.plan = null; item.planInputKey = null }
       Object.assign(item, { input: normalized, enabled: false, nextRunAt: null, pausedAt: null, revision: item.revision + 1, updatedAt: this.now() })
       delete item.actionGrant
@@ -357,7 +360,11 @@ export class ScheduledTaskService {
     this.assertCreationAccess(data, id, creation)
     if (snapshot.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (snapshot.input.actions) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用。请编辑任务，将收件人和正文写入工作目标后重新启用。' })
-    const connectorRevision = await this.options.connectorRevision?.(scope) ?? null
+    if (snapshot.input.localWorkspaceIdentity && (snapshot.plan?.kind === 'arrangement' ||
+        snapshot.plan?.deliverables.some(file => file.artifact != null) || snapshot.plan?.assessmentItems?.some(item => item.kind === 'external'))) {
+      throw new AppError('INVALID_STATE', { message: '微信定时任务仅支持本地文件工作，不启用包含外部操作或媒体生成的计划。' })
+    }
+    const connectorRevision = snapshot.input.localWorkspaceIdentity ? null : await this.options.connectorRevision?.(scope) ?? null
     this.assertScope(scope, generation)
     creation?.guard?.()
     if (snapshot.plan && snapshot.input.mode === 'general') {

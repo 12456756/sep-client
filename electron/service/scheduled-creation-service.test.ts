@@ -1,5 +1,9 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { captureWechatWorkspace } from '../data/wechat-workspace'
 import type { ScheduledSnapshot, EmployeeWorkPlan, ModelScheduledInput } from '../../src/shared/scheduled-tasks'
 import { scheduleInterpretationSchema, scheduledCreationSchema, type ScheduledCreationInterpreterInput, type ScheduledCreationRequest, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
@@ -30,7 +34,7 @@ function checkpoint() {
   return { entered, release, async pause() { started(); await wait } }
 }
 
-function harness() {
+function harness(connectorRevision?: string) {
   let data: ScheduledSnapshot = { definitions: [], occurrences: [] }
   let scope: { memberId: string; enterpriseId: string } | null = { memberId: 'm', enterpriseId: 'e' }
   let now = Date.parse('2026-10-21T08:00:00Z')
@@ -53,6 +57,7 @@ function harness() {
   }
   const scopes = { currentScope: () => scope }
   const schedules = new ScheduledTaskService({ repository, scope: scopes, now: () => now, employee: async () => ({}),
+    connectorRevision: async () => connectorRevision ?? null,
     authorizeModel: async modelId => { assert.equal(modelId, 'model'); return { subscriptionId: 'sub' } },
     planner: async (...args) => { plans++; return planner(...args) },
     arrangementPlanner: async () => ({ status: 'ready', kind: 'arrangement', title: 'Report', intentAnalysis: null,
@@ -293,6 +298,45 @@ test('a conversation schedule is not saved or enabled before approval, and a rep
     assert.equal(approvals, 1)
     assert.equal(h.data.definitions.length, 1)
   } finally { h.stop() }
+})
+
+test('WeChat schedule confirmation persists only a local grant, and a replaced workspace cannot enable a new task', async t => {
+  const temp = resolve(tmpdir())
+  const root = await mkdtemp(join(temp, 'csep-wechat-schedule-'))
+  assert.equal(dirname(resolve(root)), temp)
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const appDir = join(root, 'client-data'), workspace = join(root, 'workspace')
+  await mkdir(appDir); await mkdir(workspace)
+  const location = await captureWechatWorkspace(workspace, appDir)
+  const h = harness('active-desktop-connection')
+  t.after(() => h.stop())
+  h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task, execution: { mode: 'general', subscriptionId: null } } }))
+  const submission = { ...request, workDir: location.path, message: '每天九点生成本地报告' }
+  const review = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), localWorkspaceIdentity: location.identity }
+  const receipt = await h.creation.submitConversation(submission, { ...review, approve: async input => {
+    assert.equal(input.localWorkspaceIdentity, location.identity)
+    assert.equal(input.workDir, location.path)
+    assert.equal(h.data.definitions.length, 0)
+    return true
+  } })
+  assert.equal(receipt.status, 'created')
+  assert.equal(h.data.definitions[0].connectorRevision, null)
+  assert.equal(h.data.definitions[0].input.localWorkspaceIdentity, location.identity)
+  const original = h.data.definitions[0]
+  const { localWorkspaceIdentity: _identity, ...desktopEdit } = original.input
+  const edited = await h.schedules.edit(original.id, original.revision, { ...desktopEdit, name: 'Updated local schedule' })
+  assert.equal(edited.input.localWorkspaceIdentity, location.identity)
+  await assert.rejects(h.schedules.edit(edited.id, edited.revision, { ...desktopEdit, workDir: root }), /不能切换/u)
+  const denied = await h.creation.submitConversation({ ...submission, requestId: '33333333-3333-4333-8333-333333333333' }, { ...review, approve: async () => false })
+  assert.equal(denied.status, 'cancelled')
+  const draft = h.data.creations?.find(item => item.id === '33333333-3333-4333-8333-333333333333')
+  assert.ok(draft)
+  await assert.rejects(h.creation.submit({ ...draft.request, requestId: draft.id, expectedRevision: draft.revision, resumeFromProgress: 'retry' }))
+  const changed = await h.creation.submitConversation({ ...submission, requestId: '22222222-2222-4222-8222-222222222222' }, { ...review,
+    approve: async () => { await rename(workspace, join(root, 'previous')); await mkdir(workspace); return true },
+  }).catch(() => null)
+  assert.notEqual(changed?.status, 'created')
+  assert.equal(h.data.definitions.length, 1)
 })
 
 test('a conversation schedule cannot substitute a workspace delivery for an explicitly requested Windows destination', async () => {

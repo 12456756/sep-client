@@ -211,6 +211,7 @@ export function planInputKey(input: ScheduleInput): string {
   if (input.outputDirectory) values.push(input.outputDirectory.path, input.outputDirectory.identity)
   // Keep the key for already confirmed plans from the previous opt-in implementation.
   if (input.outputDirectory?.replaceWithBackup) values.push('replaceWithBackup')
+  if (input.localWorkspaceIdentity) values.push('localWorkspaceIdentity', input.workDir, input.localWorkspaceIdentity)
   return createHash('sha256').update(JSON.stringify(input.mode === 'empty-text' ? [...values, input.emptyText] : values)).digest('hex')
 }
 type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number; second: number }

@@ -295,7 +295,7 @@ export interface ArrangementDraft {
 
 export interface WorkPlan {
   scheduledOrigin?: import('../../src/shared/scheduled-tasks').ScheduledOrigin & {
-    execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null
+    execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null; localOnly?: true
   }
   knowledge?: KnowledgeSelection
   id: string

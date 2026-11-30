@@ -24,6 +24,7 @@ export interface ConversationCreationReview {
   contextSources?: ScheduleContextSource[]
   allowContext?: boolean
   transient?: boolean
+  localWorkspaceIdentity?: string
 }
 export type SubmitConversationSchedule = (request: ScheduledCreationRequest, review: ConversationCreationReview) => Promise<ConversationScheduleReceipt>
 
@@ -118,6 +119,7 @@ export function bindConversationSchedule(options: {
   taskId: string; messageId: string; userMessage: string; receivedAt: number
   workDir: string; modelId: string; signal: AbortSignal; isCurrent(): boolean
   parserSubscriptionId?: string
+  localWorkspaceIdentity?: string
   draft?: ConversationScheduleDraft
   resumeDrafts?(): Promise<ConversationScheduleDraft[]>
   continuation?: 'clock' | 'review' | 'restart'
@@ -175,6 +177,7 @@ export function bindConversationSchedule(options: {
           timezone,
           permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' },
         }, { signal, receivedAt: options.receivedAt, candidate: input?.candidate, resumeDrafts, conversationId: options.taskId,
+          localWorkspaceIdentity: options.localWorkspaceIdentity,
           continuation, precedingDiscard, draftAction: options.draftAction, legacySources: options.legacySources,
           contextSources, allowContext: !!options.sources?.length, transient: !!input?.candidate, approve: async input => {
           assertCurrent()

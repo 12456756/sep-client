@@ -186,6 +186,7 @@ export interface WorkItem {
   modelId?: string;
   executionGroup?: { rootTaskId: string; number: number };
   scheduledOrigin?: import('../../shared/scheduled-tasks').ScheduledOrigin;
+  fromWechat?: true;
   knowledge?: KnowledgeSelection;
   recordKey?: string;
   planningDraft?: import('../../shared/auto-planning').PlanningRecordSummary;

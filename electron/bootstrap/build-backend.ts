@@ -22,6 +22,11 @@ import { finalDeliveryFileSchema } from '../domain/arrangement-delivery'
 import { basename, dirname, join } from 'node:path'
 import { app, safeStorage, shell, systemPreferences } from 'electron'
 import { ConnectorService } from '../service/connector-service'
+import { WechatBindingService } from '../service/wechat-binding-service'
+import { WechatBindingStore } from '../data/wechat-binding-store'
+import { WechatInboxStore } from '../data/wechat-inbox-store'
+import { WechatMediaStore } from '../data/wechat-media-store'
+import { captureWechatWorkspace } from '../data/wechat-workspace'
 import type { ConnectorRegistryPort } from '../domain/connectors'
 import { SpeechSystemAccess } from './speech-system-access'
 import { AuthSessionManager } from '../common/platform/auth-session-manager'
@@ -136,6 +141,7 @@ export interface BackendOptions {
 class BackendRuntime {
   private readonly selectScheduledOutputDirectory: BackendOptions['selectScheduledOutputDirectory']
   readonly connectors: ConnectorService
+  readonly wechat: WechatBindingService
   private readonly scheduledOperations: ScheduledOperations
   private readonly connectorRuntime: LazyAsync<ConnectorRegistryPort>
   readonly skillImport?: SkillImportService
@@ -209,6 +215,28 @@ class BackendRuntime {
       })
     })
     this.connectors = new ConnectorService(this, () => this.connectorRuntime.get())
+    const wechatEncryption = {
+      available: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+      encrypt: (value: string) => safeStorage.encryptString(value).toString('base64'),
+      decrypt: (value: string) => safeStorage.decryptString(Buffer.from(value, 'base64')),
+    }
+    const wechatInbox = new WechatInboxStore(userDataDir, wechatEncryption)
+    const wechatMedia = new WechatMediaStore(userDataDir)
+    this.wechat = new WechatBindingService({
+      scope: this, storageAvailable: wechatEncryption.available, bindings: new WechatBindingStore(userDataDir, wechatEncryption), inbox: wechatInbox,
+      scan: async signal => (await import('../runtime/wechat-ilink')).WechatIlinkScan.begin(app.getVersion(), signal),
+      openBackup: url => shell.openExternal(url), authorizeModel: modelId => this.employees.authorizeModel(modelId),
+      createConversation: (owner, taskId, model, assertCurrent) => this.tasks.createEmptyConversation(owner, taskId, model,
+        path => captureWechatWorkspace(path, userDataDir, taskId), assertCurrent),
+      open: async (owner, binding, isCurrent, onStatus, workspace) => {
+        const { createWechatChannel } = await import('./create-wechat-channel')
+        return createWechatChannel({ scope: this, owner, ...binding, workspace, isCurrent, onStatus, journal: wechatInbox, media: wechatMedia,
+          tasks: this.taskManager, runs: this.taskRunStore, queueStore: new ConversationQueueStore(userDataDir),
+          execution: () => this.runtime.get(), isBusy: taskId => this.runtime.peek()?.hasConversationRun(taskId) ?? false,
+          ...(binding.conversation ? { shared: { taskId: binding.conversation.taskId, revision: binding.conversation.workspace.revision, queue: this.conversationQueue } } : {}),
+        })
+      },
+    })
     this.runtime = loadOnce(() => this.loadTaskRuntime())
     this.arrangementPlanner = loadOnce(() => this.loadArrangementPlanner())
     this.documentPreviewRuntime = loadOnce(async () => (await import('./create-document-preview-runtime')).createDocumentPreviewRuntime())
@@ -462,8 +490,10 @@ class BackendRuntime {
       start: async (taskId, entry, signal) => {
         const runtime = await this.getTaskRuntime()
         signal.throwIfAborted()
-        await runtime.continueConversation(taskId, entry.prompt, { runId: entry.runId, messageId: entry.id, messageReceivedAt: entry.createdAt, signal, mode: entry.mode, confirmed: entry.confirmed,
-          knowledge: entry.knowledge, attachmentRefs: entry.attachmentRefs, scheduleDraftAction: entry.scheduleDraftAction })
+        const wechatTurn = entry.wechat ? await this.wechat.conversationTurn(taskId, entry.runId, entry.id, entry.wechat, signal) : undefined
+        await runtime.continueConversation(taskId, entry.prompt, { runId: entry.runId, messageId: entry.id, messageReceivedAt: entry.createdAt,
+          signal: wechatTurn ? AbortSignal.any([signal, wechatTurn.workspace.signal]) : signal, mode: entry.mode, confirmed: entry.confirmed,
+          knowledge: entry.knowledge, attachmentRefs: entry.attachmentRefs, scheduleDraftAction: entry.scheduleDraftAction, wechatTurn })
       },
       retry: async (taskId, signal) => {
         const runtime = await this.getTaskRuntime()
@@ -760,7 +790,7 @@ class BackendRuntime {
     this.scheduledTasks.stop()
     this.arrangements.cancelAllPlanning()
     this.sessionRecovery.stop()
-    await this.clientMonitor.stop()
+    await Promise.all([this.wechat.stop(), this.clientMonitor.stop()])
     this.attachmentExtractionRuntime.peek()?.stop()
     this.xlsxAnalysisRuntime.peek()?.stop()
     await this.attachments.stop()
@@ -783,7 +813,7 @@ class BackendRuntime {
 
   resumeClientMonitor(): Promise<void> {
     this.conversationQueue.start()
-    return this.sessionRecovery.resume()
+    return Promise.all([this.sessionRecovery.resume(), this.wechat.resume()]).then(() => undefined)
   }
 
   async resumeScheduledTasks(): Promise<void> {
@@ -897,7 +927,10 @@ class BackendRuntime {
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
       scheduledOperations: this.scheduledOperations,
-      onConversationSettled: (taskId, runId, owner) => this.conversationQueue.settled(taskId, runId, owner),
+      onConversationSettled: async (taskId, runId, owner, wechat) => {
+        if (wechat) await this.wechat.settled(taskId, runId, owner)
+        else await this.conversationQueue.settled(taskId, runId, owner)
+      },
       createModelTrace: this.createModelTrace,
       taskManager: this.taskManager,
       getRefreshToken: () => this.authSession.getRefreshToken(),

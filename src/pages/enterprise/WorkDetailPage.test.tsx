@@ -69,6 +69,7 @@ const dependencies: Record<string, unknown> = {
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
   '../../components/enterprise/WorkTalkDrawer': { WorkConversation: () => null, WorkTalkDrawer: () => null },
+  '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
   '../../components/enterprise/IconHint': { IconHint: ({ children, label }: { children: React.ReactNode; label: string }) => React.createElement('span', { 'data-hint': label }, children) },
   '../../components/enterprise/WorkIndicators': { WorkStatusIcon: ({ work }: { work: WorkItem }) => <span data-work-status={work.status} />, WorkTypeTag: () => null },
   '../../components/enterprise/WorkSkills': { WorkSkills: () => null },

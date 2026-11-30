@@ -154,6 +154,58 @@ test('an expired, cancelled or stale file approval does not write', async t => {
   assert.equal(await readFile(path, 'utf8'), 'manual edit')
 })
 
+test('a shared WeChat turn can create and update workspace text without approvals across turns', async t => {
+  const { root, workspaceDir, config } = await fixture(t)
+  const controller = new AbortController()
+  const bound: PiAgentSessionConfig = { ...config, isolatedWorkspace: {
+    signal: controller.signal, assertCurrent: () => controller.signal.throwIfAborted(), allowWorkspaceWritesWithoutApproval: true,
+  }, authorizeTool: async () => assert.fail('workspace writes should not request approval') }
+  const path = join(workspaceDir, 'wechat-check.md')
+  await write(bound)('wechat-check.md', '微信联调成功')
+  assert.equal(await readFile(path, 'utf8'), '微信联调成功')
+  const [save, edit] = managedFileTools(bound)
+  await edit.execute('call', { path, edits: [{ oldText: '微信联调成功', newText: '已编辑' }] }, undefined, undefined, {} as never)
+  assert.equal(await readFile(path, 'utf8'), '已编辑')
+  await save.execute('call', { path, content: '已覆盖' }, undefined, undefined, {} as never)
+  assert.equal(await readFile(path, 'utf8'), '已覆盖')
+  const outside = join(root, 'outside.md')
+  await writeFile(outside, 'outside original')
+  await assert.rejects(write(bound)('../outside.md', 'outside'), /access denied/)
+  assert.equal(await readFile(outside, 'utf8'), 'outside original')
+  await assert.rejects(write(bound)('.git/config', 'protected'), /access denied/)
+  await assert.rejects(write(bound)('.env', 'protected'), /access denied/)
+  controller.abort()
+  await assert.rejects(write(bound)(path, 'revoked'), { name: 'AbortError' })
+  assert.equal(await readFile(path, 'utf8'), '已覆盖')
+  await assert.rejects(write(bound)('new-folder/revoked.md', 'revoked'), { name: 'AbortError' })
+  await assert.rejects(readFile(join(workspaceDir, 'new-folder', 'revoked.md')), { code: 'ENOENT' })
+})
+
+test('a shared WeChat overwrite rechecks the binding immediately before commit', async t => {
+  const { workspaceDir, config } = await fixture(t)
+  const controller = new AbortController()
+  let checks = 0
+  const path = join(workspaceDir, 'existing.md')
+  await writeFile(path, 'before')
+  const save = write({ ...config, isolatedWorkspace: { signal: controller.signal, allowWorkspaceWritesWithoutApproval: true,
+    assertCurrent() { if (++checks === 2) controller.abort(); controller.signal.throwIfAborted() },
+  }, authorizeTool: async () => assert.fail('unexpected approval') })
+  await assert.rejects(save(path, 'after'), { name: 'AbortError' })
+  assert.equal(await readFile(path, 'utf8'), 'before')
+})
+
+test('isolated sessions still require write approval unless explicitly enabled', async t => {
+  const { workspaceDir, config } = await fixture(t)
+  const { signal } = new AbortController()
+  const save = write({ ...config, isolatedWorkspace: { signal, assertCurrent: () => signal.throwIfAborted() } })
+  await assert.rejects(save('new.md', 'test'), /File creation was not approved/)
+  await assert.rejects(readFile(join(workspaceDir, 'new.md')), { code: 'ENOENT' })
+  const existing = join(workspaceDir, 'existing.md')
+  await writeFile(existing, 'before')
+  await assert.rejects(save(existing, 'after'), /File change was not approved/)
+  assert.equal(await readFile(existing, 'utf8'), 'before')
+})
+
 test('a bound original skips the picker but does not skip change approval or accept a replacement', async t => {
   const { root, config } = await fixture(t)
   const path = join(root, 'selected.md')

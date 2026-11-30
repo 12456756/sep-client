@@ -536,7 +536,8 @@ export class ArrangementExecutor {
     const requiresMediaBridge = !!node.mediaRequirements?.length ||
       !!node.deliverables?.some(file => file.artifact?.kind === 'image' || file.artifact?.kind === 'video')
     // File-only scheduled assistants have a model grant but no task-level employee binding.
-    const scheduledFileNode = plan.scheduledOrigin?.execution === 'general' && !requiresMediaBridge
+    const localOnly = plan.scheduledOrigin?.localOnly === true
+    const scheduledFileNode = localOnly || plan.scheduledOrigin?.execution === 'general' && !requiresMediaBridge
     const media = scheduledFileNode ? undefined : this.options.media
     const video = scheduledFileNode ? undefined : this.options.video
     let inputRequired: ArrangementInputRequest | undefined
@@ -696,7 +697,7 @@ export class ArrangementExecutor {
       toolPolicy.originalFiles = originals.bindings
       prompt += originals.prompt
       if (!scheduledFileNode) diagnosticPhase = 'media-setup'
-      if (requiresMediaBridge) mediaSession = await this.options.arrangementMedia!.prepareNode({
+      if (requiresMediaBridge && !localOnly) mediaSession = await this.options.arrangementMedia!.prepareNode({
         taskId, arrangementRunId, nodeRunId, attempt: checkpoint.attempt, planHash: plan.planHash, node,
         signal,
         ...(checkpoint.mediaSpecRevisions ? { specRevisions: checkpoint.mediaSpecRevisions } : {}),
@@ -780,8 +781,9 @@ export class ArrangementExecutor {
           agentDir: paths?.agentDir ?? `${workspaceDir}/.pi-runs/${nodeRunId}`,
           sessionDir: paths?.sessionDir ?? `${workspaceDir}/.pi-sessions/${nodeRunId}`,
           ...(recovery ? { resumeSessionFile: recovery.sessionFile } : {}),
-          additionalSkillPaths: employee.additionalSkillPaths,
-          employeeProfile: employee.employeeProfile,
+          additionalSkillPaths: plan.scheduledOrigin?.localOnly ? undefined : employee.additionalSkillPaths,
+          employeeProfile: plan.scheduledOrigin?.localOnly ? undefined : employee.employeeProfile,
+          ...(localOnly ? { mcpServers: [], disableSkills: true, disablePython: true } : {}),
           arrangementNodeId: node.id,
           ...(structured ? {
             useNativeSystemPrompt: true,

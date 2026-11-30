@@ -297,7 +297,7 @@ function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, draft
     case 'compute-center':
       return <ComputeCenterPage />;
     case 'connectors':
-      return <ConnectorsPage />;
+      return <ConnectorsPage onOpenConversation={workId => workspace.navigate({ name: 'work', workId })} />;
     case 'knowledge':
       return <KnowledgePage kbId={route.kbId} navigate={workspace.navigate} />;
     default:

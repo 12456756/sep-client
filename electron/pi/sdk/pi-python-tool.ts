@@ -26,8 +26,8 @@ const inputSchema = z.object({
   replaceOriginal: z.object({ name: guestName, path: filePath }).strict().optional(),
 }).strict()
 
-export function pythonToolAllowed(config: Pick<PiAgentSessionConfig, 'disableTools'>): boolean {
-  return !config.disableTools
+export function pythonToolAllowed(config: Pick<PiAgentSessionConfig, 'disableTools' | 'disablePython'>): boolean {
+  return !config.disableTools && !config.disablePython
 }
 
 export function pythonToolSummary(input: unknown): { purpose?: string } {

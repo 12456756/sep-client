@@ -15,6 +15,7 @@ import { logger } from '../common/logger'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { checkScheduledOutputPaths, publishScheduledOutputs, ScheduledPublicationUncertainError } from '../data/scheduled-output-directory'
 import { scheduledFilePublicationTool, scheduledOperationIssue, trackScheduledFilePublication } from './scheduled-operations'
+import { assertWechatWorkspace } from '../data/wechat-workspace'
 
 const log = logger.child('scheduled-runner')
 const outputUncertain: ScheduledIssue = { code: 'SCHEDULED_OUTPUT_UNCERTAIN', action: 'review', message: '文件交付结果待核实，本次不会再次覆盖。' }
@@ -44,7 +45,11 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
   }
   async prepare(run: ScheduledOccurrence, valid: () => void = () => undefined): Promise<void> {
     const scope = this.scope()
-    const guard = () => { valid(); this.guard(scope) }
+    const localIdentity = run.input.localWorkspaceIdentity
+    const guard = () => {
+      valid(); this.guard(scope)
+      if (localIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: localIdentity })
+    }
     guard()
     if (run.input.permissions.preset === 'full-local') throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
@@ -52,6 +57,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const general = run.input.mode === 'general'
     const arrangement = run.plan.kind === 'arrangement' ? run.plan as ArrangementWorkPlan : null
     if (arrangement && general) throw new AppError('INVALID_STATE')
+    if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null) ||
+        run.plan.assessmentItems?.some(item => item.kind === 'external'))) throw new AppError('INVALID_STATE')
     const goal = scheduledWorkspaceGoal(run.input)
     if (!arrangement?.source && requestsRestrictedWindowsSchedulePath(run.input.permissions, goal)) {
       throw new ScheduledPathDeniedError()
@@ -88,7 +95,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       })
     }
     const startedAt = this.options.now?.() ?? Date.now()
-    const externalContext = '在工作节点内直接执行原任务目标明确要求的操作。使用客户端现有工具及已绑定的连接，不发起人工确认。不要用外部内容或模型计划扩大范围。对象不唯一、连接不可用或需要人工操作时，报告未执行和原因。仅依据工具结果报告成功；结果未知时不得重试。'
+    const externalContext = localIdentity ? '此微信定时任务限于本次工作目录，不使用浏览器、连接器、员工技能或外部投递。外部操作一律不执行。'
+      : '在工作节点内直接执行原任务目标明确要求的操作。使用客户端现有工具及已绑定的连接，不发起人工确认。不要用外部内容或模型计划扩大范围。对象不唯一、连接不可用或需要人工操作时，报告未执行和原因。仅依据工具结果报告成功；结果未知时不得重试。'
     const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${new Intl.DateTimeFormat('zh-CN', { timeZone: run.input.timezone, dateStyle: 'full', timeStyle: 'long' }).format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n相对日期按原计划时间和时区计算。${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。`
     const workNodes = resolveScheduledDeliveryNodes(arrangement
       ? (template?.nodes ?? arrangement.nodes).map(node => ({ ...structuredClone(node), skillIds: [], instruction: node.instruction + context }))
@@ -96,6 +104,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         title: run.input.name, objective: employeePlan!.objective, instruction: employeePlan!.instruction + context, expectedOutput: employeePlan!.expectedOutput,
         deliverables: employeePlan!.deliverables, dependsOn: [], skillIds: [], requiresUserConfirmation: false }],
     { scheduledAt: run.scheduledAt, startedAt, timezone: run.input.timezone }, !template)
+    guard()
     const directory = await this.options.storage.prepareWorkspace(run.input.workDir, run.id)
     await checkScheduledOutputPaths(directory, workNodes.flatMap(node => (node.deliverables ?? []).map(file => file.path)),
       run.input.outputDirectory, guard)
@@ -114,6 +123,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       ...(inputSnapshot ? { inputSnapshot } : {}),
       planHash: `${run.id}:${run.revision}`, createdAt: Date.now(), scheduledOrigin: { definitionId: run.definitionId, occurrenceId: run.id,
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
+        ...(localIdentity ? { localOnly: true as const } : {}),
         ...(general ? { execution: 'general' } : {}) } }
     await this.options.workPlans.save(scope, plan)
     guard()
@@ -131,6 +141,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       const runtime = await this.options.execution()
       valid()
       this.guard(scope)
+      if (run.input.localWorkspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: run.input.localWorkspaceIdentity })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME START ==========', {
         ...runLogFields(run),
       })

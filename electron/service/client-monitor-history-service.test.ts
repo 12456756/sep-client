@@ -9,6 +9,15 @@ const scope = { enterpriseId: 'enterprise', memberId: 'member' }
 const task: ClientTask = { id: 'task', title: 'Task', prompt: 'snapshot input', status: 'interrupted', createdAt: 1, startedAt: 2, completedAt: null, error: null, ownerId: 'member', ownerEnterpriseId: 'enterprise', subscriptionId: 'sub', activeRunId: null, workDir: null, files: [], logs: [] }
 const run = (id: string, outcome: TaskRunRecord['outcome'], startedAt: number): TaskRunRecord => ({ version: 3, id, taskId: 'task', owner: scope, subscriptionId: 'sub', modelId: 'model', runtimeKey: 'sub:model', workspaceDir: '', sessionDir: '', agentDir: '', sessionFile: null, sessionId: null, startedAt, endedAt: outcome === 'running' ? null : startedAt + 1, outcome, error: null, prompt: `input-${id}` })
 
+it('does not recover or upload the history of a WeChat conversation', async () => {
+  const history = new ClientMonitorHistoryService({
+    scopeProvider: () => scope, listTasks: async () => [{ ...task, wechatOrigin: { bindingId: 'binding', modelId: 'model' } }],
+    listRuns: async () => assert.fail('read WeChat runs'), listMessages: async () => assert.fail('read WeChat messages'),
+    getTimeline: async () => assert.fail('read WeChat timeline'),
+  })
+  assert.deepEqual(await history.read(scope), [])
+})
+
 it('does not override persisted run outcomes with conflicting snapshot labels', async () => {
   const cases = [
     ['interrupted', 'paused', 'INTERRUPTED'], ['interrupted', 'completed', 'INTERRUPTED'],

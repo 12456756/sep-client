@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,12 +10,18 @@ import { TaskRunStore } from '../data/task-run-store'
 import { ConversationQueueStore } from '../data/conversation-queue-store'
 import { ConversationQueueService } from '../service/conversation-queue-service'
 import { TaskMetadataStore } from '../data/task-metadata-store'
+import { WorkPlanStore } from '../data/work-plan-store'
 import { TaskService } from '../service/task-service'
 import { ConversationService } from '../service/conversation-service'
 import type { EmployeeAuthorizer } from '../service/employee-authorizer'
 import { ArrangementDiagnosticStore } from '../data/arrangement-diagnostic-store'
 import { ArrangementDiagnosticService } from '../service/arrangement-diagnostic-service'
 import { ConversationContextStore } from '../domain/conversation-context'
+import { openWechatConversation, openSharedWechatConversation } from '../service/wechat-conversation'
+import { captureWechatWorkspace } from '../data/wechat-workspace'
+import { createWechatChannel } from '../bootstrap/create-wechat-channel'
+import { WechatMediaStore } from '../data/wechat-media-store'
+import type { WechatJournal } from '../domain/wechat-inbox'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 6000
@@ -22,6 +29,281 @@ async function waitFor(predicate: () => boolean | Promise<boolean>) {
     if (Date.now() > deadline) assert.fail('queue failed to reach expected state')
     await new Promise(resolve => setTimeout(resolve, 10))
   }
+}
+
+test('WeChat uses its own queue, persists only settled text, and cannot become a normal task', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wechat-runtime-'))
+  const manager = new TaskManager(root), runs = new TaskRunStore(root), queueStore = new ConversationQueueStore(root)
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }, taskId = 'wechat-task', bindingId = 'binding-a'
+  await manager.initialize(); await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const scope = { currentScope: () => manager.getCurrentUserScope() }
+  let handle: Awaited<ReturnType<typeof openWechatConversation>> | undefined
+  let channelHandle: Awaited<ReturnType<typeof createWechatChannel>> | undefined
+  const workerCalls: string[] = []
+  const images: unknown[] = []
+  const grant = { subscriptionId: 'grant', modelId: 'model', gatewayUrl: 'http://unused', systemPrompt: 'do not inherit', vision: true }
+  const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs,
+    resolveEmployee: () => null, authorizeModel: async () => grant,
+    getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
+    onConversationSettled: async (_id, runId) => (channelHandle ?? handle)?.settled(runId),
+    createWorker: options => ({ async run(text) {
+      workerCalls.push(text)
+      images.push(options.context.inputImages)
+      assert.equal(options.context.isolatedTextOnly, true)
+      assert.equal(options.context.disableTools, true)
+      assert.equal(options.context.disableSkills, true)
+      assert.equal(options.context.resolveConnectorBinding, undefined)
+      assert.equal(options.context.resumeSessionFile, undefined)
+      assert.equal(options.sessionAdapter, undefined)
+      assert.notEqual(options.context.systemPrompt, grant.systemPrompt)
+      await options.onEvent({ taskId, runId: options.context.runId, subscriptionId: 'grant', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: 'not settled' } })
+      await options.onResponseSettled?.({ text: `reply: ${text}`, stopReason: text === 'truncated' ? 'length' : 'stop' })
+    }, async abort() {}, async dispose() {} }),
+  })
+  let bound = true
+  const signal = new AbortController().signal
+  const key = (id: string) => ({ owner, taskId, bindingId, runId: `wechat-${id.repeat(64)}` })
+  try {
+    const media = new WechatMediaStore(root)
+    handle = await openWechatConversation({ owner, scope, taskId, bindingId, modelId: 'model', subscriptionId: 'grant',
+      isCurrent: () => bound, tasks: manager, runs, queueStore, media, execution: async () => runtime, isBusy: id => runtime.hasConversationRun(id) })
+    const task = await manager.getTask(taskId)
+    assert.equal(task?.workDir, null)
+    assert.deepEqual(task?.wechatOrigin, { bindingId, modelId: 'model' })
+    await assert.rejects(runtime.executeTask(taskId, { conversation: true }))
+    await assert.rejects(runtime.retryTask(taskId, { conversation: true }))
+    await assert.rejects(runtime.continueConversation(taskId, 'ordinary follow-up'))
+    await assert.rejects(runtime.switchConversationEmployee(taskId, 'grant'))
+    await assert.rejects(manager.admitTask(taskId, key('e').runId))
+    await assert.rejects(runtime.startWechatConversation({ ...key('e'), bindingId: 'stale', text: 'stale', receivedAt: 1, signal, assertBindingCurrent() {} }))
+    for (const [id, text, outcome] of [['a', 'first', 'completed'], ['b', 'truncated', 'failed'], ['c', 'next', 'completed']] as const) {
+      const run = key(id)
+      await handle.enqueueTextOnly(run, text, signal)
+      await waitFor(async () => (await runs.get(owner, taskId, run.runId))?.outcome === outcome &&
+        (await queueStore.get(owner, taskId))?.entries.some(entry => entry.id === run.runId && entry.status === outcome) === true)
+      assert.deepEqual(await handle.readResult(run, signal), outcome === 'completed' ? { state: outcome, text: `reply: ${text}` } : { state: outcome })
+    }
+    await handle.enqueueTextOnly(key('a'), 'first', signal)
+    const context = new ConversationContextStore(runs.getTaskDir(owner, taskId))
+    assert.deepEqual((await context.listMessages()).map(message => [message.role, message.content]), [
+      ['user', 'first'], ['assistant', 'reply: first'], ['user', 'truncated'], ['user', 'next'], ['assistant', 'reply: next'],
+    ])
+    assert.equal(await context.getSharedSession(), null)
+    const image = key('f')
+    const bytes = Buffer.from('fixture image bytes')
+    await media.put(owner, taskId, { id: image.runId, kind: 'image', name: 'fixture.png', mimeType: 'image/png', byteLength: bytes.length, receivedAt: 1 }, bytes, signal)
+    await handle.enqueueTextOnly(image, 'recognize image', signal, true)
+    await waitFor(async () => (await runs.get(owner, taskId, image.runId))?.outcome === 'completed' && !runtime.hasConversationRun(taskId))
+    assert.deepEqual(images, [undefined, undefined, undefined, [{ data: bytes.toString('base64'), mimeType: 'image/png' }]])
+    assert.doesNotMatch(JSON.stringify(await context.listMessages()), new RegExp(bytes.toString('base64')))
+    bound = false
+    await assert.rejects(handle.enqueueTextOnly(key('d'), 'blocked', signal))
+    assert.deepEqual(workerCalls, ['first', 'truncated', 'next', 'recognize image'])
+    handle.stop()
+    bound = true
+    let journal: WechatJournal | undefined
+    let needsRebind = false
+    const sends: unknown[] = []
+    channelHandle = await createWechatChannel({ owner, scope, taskId, bindingId, modelId: 'model', subscriptionId: 'grant',
+      isCurrent: () => bound, tasks: manager, runs, queueStore, execution: async () => runtime, isBusy: id => runtime.hasConversationRun(id),
+      credentials: { botId: 'bot-fixture', senderId: 'allowed-fixture', botToken: 'mock-only-token', channelVersion: '3.0.1' },
+      journal: { async read() { return journal }, async write(_owner, value) { journal = value } }, media,
+      fetch: async (url, init) => {
+        if (String(url).endsWith('/sendmessage')) {
+          sends.push(JSON.parse(String(init?.body)))
+          return Response.json({ ret: 0 })
+        }
+        assert.ok(String(url).endsWith('/getupdates'))
+        if (sends.length) return Response.json({ ret: -14 })
+        return Response.json({ ret: 0, get_updates_buf: 'cursor', msgs: [{ message_id: '42', message_type: 1,
+          from_user_id: 'allowed-fixture', to_user_id: 'bot-fixture', context_token: 'mock-context',
+          item_list: [{ type: 1, text_item: { text: 'via WeChat' } }],
+        }] })
+      },
+      onStatus(status) { if (status === 'rebind') needsRebind = true },
+    })
+    channelHandle.channel.start()
+    await waitFor(() => needsRebind)
+    assert.equal(sends.length, 1)
+    assert.match(JSON.stringify(sends[0]), /reply: via WeChat/)
+    assert.match(JSON.stringify(sends[0]), /mock-context/)
+    assert.equal((await context.listMessages()).at(-1)?.content, 'reply: via WeChat')
+    const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, taskMetadataStore: new TaskMetadataStore(root),
+      employees: {} as EmployeeAuthorizer, execution: async () => runtime })
+    assert.deepEqual((await tasks.get(taskId)).workType, { state: 'resolved', kind: 'conversation' })
+    assert.equal((await tasks.messages(taskId)).at(-1)?.content, 'reply: via WeChat')
+    assert.equal(journal?.status, 'rebind')
+  } finally { handle?.stop(); await channelHandle?.channel.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
+})
+
+test('shared WeChat turns use the desktop queue, Pi history, and native scheduling continuation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wechat-shared-runtime-'))
+  const files = join(root, 'workspace'), data = join(root, 'app-data')
+  await mkdir(files); await mkdir(data)
+  const controller = new AbortController()
+  const workspace = { ...await captureWechatWorkspace(files, data), revision: 'ca46da10-bf02-47ad-a8f4-feca146e101e', signal: controller.signal }
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data), queueStore = new ConversationQueueStore(data)
+  await manager.initialize(); await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+  const task = await manager.createTask('shared', 'desktop first', workspace.path, 'employee')
+  const scope = { currentScope: () => manager.getCurrentUserScope() }
+  const grant = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
+  const submitted: string[] = [], approvals: string[] = [], workers: string[] = []
+  let desktopApprovals = 0
+  let firstAdapter: unknown
+  let sessionFile: string | undefined
+  const draft = { id: '6195056f-d8c0-4668-888c-5bdcc90ddbaa', revision: 1 }
+  const runtime: TaskRuntime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, resolveEmployee: () => grant,
+    getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { desktopApprovals++ },
+    onConversationSettled: (taskId, runId, owner) => queue.settled(taskId, runId, owner),
+    hasConversationScheduleDrafts: async () => true,
+    submitConversationSchedule: async (request, review) => {
+      assert.equal(review.localWorkspaceIdentity, workspace.identity)
+      submitted.push(request.message)
+      if (submitted.length === 1) return { status: 'needs_input', message: '每天几点执行？', draft, timeOnly: true }
+      assert.equal(review.continuation, 'clock')
+      const approved = await review.approve({ mode: 'general', modelId: 'model', name: '本地检查', goal: '生成检查清单',
+        scheduledAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai', workDir: workspace.path, localWorkspaceIdentity: workspace.identity,
+        permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } })
+      assert.equal(approved, true)
+      return { status: 'created', id: 'schedule-id', title: '本地检查', nextRunAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai' }
+    },
+    createWorker: options => ({ async run(prompt) {
+      workers.push(prompt)
+      if (!firstAdapter) {
+        firstAdapter = options.sessionAdapter
+        const { sessionDir } = options.context
+        await mkdir(sessionDir, { recursive: true })
+        sessionFile = join(sessionDir, 'shared.jsonl')
+        await writeFile(sessionFile, '{}\n')
+      }
+      await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: sessionFile! })
+      if (options.context.isolatedWorkspace) {
+        assert.equal(options.sessionAdapter, firstAdapter)
+        assert.equal(options.context.resumeSessionFile, sessionFile)
+        assert.deepEqual(options.context.mcpServers, [])
+        assert.equal(options.context.disablePython, true)
+        assert.equal(await options.onApprovalRequest({ taskId: task.id, runId: options.context.runId, subscriptionId: 'employee', toolName: 'bash', input: {} }), false)
+        await options.context.conversationSchedule?.()
+      } else {
+        await options.onEvent({ taskId: task.id, runId: options.context.runId, subscriptionId: 'employee', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: `desktop reply: ${prompt}` } })
+      }
+    }, async abort() {}, async dispose() {} }),
+  })
+  const queue: ConversationQueueService = new ConversationQueueService({ scope, store: queueStore, getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id),
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, messageId: entry.id, signal,
+      wechatTurn: entry.wechat ? { workspace, assertCurrent: () => controller.signal.throwIfAborted(), async approve(summary) { approvals.push(summary); return true } } : undefined }),
+    retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }) })
+  const key = (letter: string) => ({ owner, bindingId: 'binding-a', taskId: 'private-transport-journal', runId: `wechat-${letter.repeat(64)}` })
+  const conversation = openSharedWechatConversation({ ...key('a'), scope, isCurrent: () => !controller.signal.aborted, runs, queueStore,
+    shared: { taskId: task.id, revision: workspace.revision, queue } })
+  const read = (id: ReturnType<typeof key>) => conversation.readResult(id, controller.signal)
+  try {
+    await runtime.executeTask(task.id, { conversation: true })
+    await waitFor(async () => (await manager.getTask(task.id))?.status === 'completed' && !runtime.hasConversationRun(task.id))
+    const initial = (await manager.getTask(task.id))!.lastRunId!
+    assert.deepEqual(await read({ ...key('a'), runId: initial }), { state: 'pending' })
+    const text = '从明天起每天上午帮我整理一份本地检查清单'
+    await assert.rejects(conversation.enqueueTextOnly(key('a'), text, controller.signal, undefined, draft.id))
+    await conversation.enqueueTextOnly(key('a'), text, controller.signal, undefined, workspace.revision)
+    await waitFor(async () => (await read(key('a'))).state === 'completed' && !runtime.hasConversationRun(task.id))
+    assert.deepEqual(await read(key('a')), { state: 'completed', text: '每天几点执行？' })
+    await conversation.enqueueTextOnly(key('b'), '北京时间九点', controller.signal, undefined, workspace.revision)
+    await waitFor(async () => (await read(key('b'))).state === 'completed' && !runtime.hasConversationRun(task.id))
+    assert.match((await read(key('b')) as { text: string }).text, /已启用定时任务「本地检查」/)
+    assert.deepEqual(submitted, [text, '北京时间九点'])
+    assert.equal(approvals.length, 1)
+    assert.match(approvals[0]!, /生成检查清单/)
+    assert.equal(desktopApprovals, 0)
+    assert.equal(workers.length, 2, 'a time-only reply should use the native draft continuation without a model turn')
+    const messages = await new ConversationContextStore(runs.getTaskDir(owner, task.id)).listMessages()
+    assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.content), ['desktop first', text, '北京时间九点'])
+    await queue.enqueue(task.id, { id: 'desktop-next', prompt: 'desktop next' }, async () => ({}))
+    await waitFor(async () => (await runs.get(owner, task.id, 'desktop-next'))?.outcome === 'completed')
+    assert.deepEqual(await read({ ...key('a'), runId: 'desktop-next' }), { state: 'pending' })
+  } finally { controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
+})
+
+for (const first of ['wechat', 'desktop'] as const) {
+  test(`a newly bound normal conversation starts from ${first} and serializes the other input`, async () => {
+    const data = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
+    const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+    const manager = new TaskManager(data), runs = new TaskRunStore(data), queueStore = new ConversationQueueStore(data)
+    const plans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data)
+    await manager.initialize(); await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+    const id = randomUUID(), revision = randomUUID(), controller = new AbortController()
+    const scope = { currentScope: () => manager.getCurrentUserScope() }
+    const model = { modelId: 'model', subscriptionId: 'employee', gatewayUrl: 'http://unused' }
+    const incoming = { desktop: 'desktop', wechat: '在工作区创建 wechat-check.md，写入「微信联调成功」' }
+    const seen: string[] = []
+    let sessionFile: string | undefined
+    let active = 0
+    let release!: () => void
+    const firstInput = new Promise<void>(resolve => { release = resolve })
+    const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: plans,
+      resolveEmployee: () => model, authorizeModel: async () => model,
+      getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
+      onConversationSettled: (taskId, runId, owner) => queue.settled(taskId, runId, owner),
+      createWorker: options => ({ async run(prompt) {
+        assert.equal(++active, 1)
+        try {
+          const input = prompt.split('\n', 1)[0]!
+          seen.push(input)
+          if (input === incoming.wechat) {
+            assert.equal(prompt, incoming.wechat, 'internal media rules are not part of the WeChat message')
+            assert.equal(options.context.isolatedWorkspace?.allowWorkspaceWritesWithoutApproval, true)
+            assert.match(options.context.fixedSystemPrompt ?? '', /修改授权工作区内的 UTF-8 文本文件，不逐次询问确认/)
+            assert.match(options.context.fixedSystemPrompt ?? '', /创建定时任务仍由系统通过微信确认/)
+            assert.equal(await options.onApprovalRequest({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId,
+              toolName: 'file_edit_once', input: { path: '../outside.md', before: 'x', after: 'y' } }), false)
+          }
+          assert.equal(options.context.resumeSessionFile, sessionFile)
+          if (!sessionFile) {
+            await mkdir(options.context.sessionDir, { recursive: true })
+            sessionFile = join(options.context.sessionDir, 'shared.jsonl')
+            await writeFile(sessionFile, '{}\n')
+          }
+          await options.onSessionCreated?.({ sessionId: 'shared', sessionFile })
+          if (seen.length === 1) await firstInput
+          await options.onEvent({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId, type: 'text_delta', sequence: 1,
+            occurredAt: 1, data: { text: `reply: ${input}` } })
+        } finally { active-- }
+      }, async abort() { release() }, async dispose() {} }),
+    })
+    const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, workPlans: plans, taskMetadataStore: metadata,
+      execution: async () => runtime, employees: {} as EmployeeAuthorizer })
+    const provision = () => tasks.createEmptyConversation(owner, id, model, path => captureWechatWorkspace(path, data, id), () => {})
+    const workspace = { ...await provision(), revision, signal: controller.signal }
+    const queue: ConversationQueueService = new ConversationQueueService({ scope, store: queueStore, getTask: taskId => manager.getTask(taskId),
+      isBusy: taskId => runtime.hasConversationRun(taskId), retry: async () => {},
+      start: (taskId, entry, signal) => runtime.continueConversation(taskId, entry.prompt, { runId: entry.runId, messageId: entry.id, signal,
+        wechatTurn: entry.wechat ? { workspace, assertCurrent: () => controller.signal.throwIfAborted(), async approve() { return false } } : undefined }) })
+    const key = { owner, bindingId: 'binding', taskId: 'transport', runId: `wechat-${'a'.repeat(64)}` }
+    const conversation = openSharedWechatConversation({ ...key, scope, isCurrent: () => !controller.signal.aborted, runs, queueStore, shared: { taskId: id, revision, queue } })
+    const send = { desktop: () => queue.enqueue(id, { id: 'desktop-first', prompt: incoming.desktop }, async () => ({})),
+      wechat: () => conversation.enqueueTextOnly(key, incoming.wechat, controller.signal, undefined, revision) }
+    try {
+      assert.deepEqual(await provision(), { path: workspace.path, identity: workspace.identity })
+      assert.equal((await manager.getAllTasks()).length, 1)
+      const task = await tasks.get(id)
+      assert.equal(task.wechatOrigin, undefined)
+      assert.equal(task.prompt, '')
+      assert.equal(task.lastRunId, undefined)
+      assert.deepEqual(task.workType, { state: 'resolved', kind: 'conversation' })
+      assert.equal((await plans.get(owner, id))?.conversation?.modelId, model.modelId)
+      assert.deepEqual(await tasks.messages(id), [])
+      const second = first === 'wechat' ? 'desktop' : 'wechat'
+      await Promise.all([send[first](), send[second]()])
+      await waitFor(() => seen.length === 1)
+      assert.deepEqual(seen, [incoming[first]])
+      release()
+      await waitFor(async () => (await runs.get(owner, id, 'desktop-first'))?.outcome === 'completed' &&
+        (await conversation.readResult(key, controller.signal)).state === 'completed' && !runtime.hasConversationRun(id))
+      assert.deepEqual(seen, [incoming[first], incoming[second]])
+      assert.deepEqual((await tasks.messages(id)).filter(message => message.role === 'user').map(message => message.content), seen)
+      assert.deepEqual(await conversation.readResult({ ...key, runId: 'desktop-first' }, controller.signal), { state: 'pending' })
+    } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(data, { recursive: true, force: true }) }
+  })
 }
 
 test('task retry with an empty paused queue drains follow-ups only after the recovered worker is disposed', async () => {

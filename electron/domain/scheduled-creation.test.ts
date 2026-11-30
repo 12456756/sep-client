@@ -43,6 +43,10 @@ test('clock corrections preserve the original timezone, calendar date, and weekd
   } } }
   const revised = reviseConversationScheduleClock(cron, clock)
   assert.deepEqual(revised?.task, { ...cron.task, schedule: { ...cron.task.schedule, expression: '15 15 * * 1-5', description: null } })
+  const beijing = conversationScheduleClock('北京时间九点')
+  assert.deepEqual(beijing, { hour: 9, minute: 0, timezone: 'Asia/Shanghai' })
+  assert.equal(reviseConversationScheduleClock(cron, beijing!)?.task.schedule.timezone, 'Asia/Shanghai')
+  assert.equal(conversationScheduleClock('参考「北京时间九点」'), undefined)
   assert.equal(conversationScheduleClock('二十四点'), undefined)
 })
 

@@ -97,6 +97,7 @@ const scheduleBaseSchema = z.object({
   }),
   permissions: z.object({ preset: z.enum(['workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']) }).strict(),
   actions: scheduledActionsSchema.optional(),
+  localWorkspaceIdentity: z.string().regex(/^\d+:\d+:-?\d+$/u).max(120).optional(),
 }).strict()
 export const employeeScheduleInputSchema = scheduleBaseSchema.extend({ mode: z.enum(['employee', 'auto']).optional(), subscriptionId: scheduleIdentity, modelId: scheduleModel })
 export const scheduleInputSchema = z.union([
@@ -107,6 +108,10 @@ export const scheduleInputSchema = z.union([
     emptyText: emptyTextActionSchema,
   }),
 ]).superRefine((input, context) => {
+  if (input.localWorkspaceIdentity && (input.mode !== 'general' || input.actions || input.outputDirectory ||
+      input.permissions.preset !== 'workspace-edit' || input.permissions.approvalMode !== 'confirm-each')) {
+    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '微信定时任务仅限本地工作区' })
+  }
   if (input.recurrence?.frequency !== 'cron') return
   try {
     if (latestCronTime(input.recurrence.expression, input.timezone, input.scheduledAt) === input.scheduledAt) return

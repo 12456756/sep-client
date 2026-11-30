@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, CalendarClock, Clock, Copy, LoaderCircle, Maximize, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowRight, CalendarClock, Clock, Copy, LoaderCircle, Maximize, MessageCircle, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
 import { buildConversationReplies, buildConversationTranscript, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
@@ -17,6 +17,7 @@ import { useFileMenuCommands } from '../workspace/file-menu-actions'
 import '../workspace/result-file-card.css'
 import { formatScheduleReceiptTime, type ConversationScheduleDraft, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
+import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector'
 
 interface Props {
   work: WorkItem
@@ -88,7 +89,9 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       work.stopReason === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE ? work.stopReason : undefined
     const failureMessage = !item.active ? run?.failureMessage ?? latestFailure : undefined
     return <div className="ent-say ent-conversation-reply" key={item.id} data-conversation-reply={item.id} data-run-id={item.runId}>
-      <span className="ent-say-who"><EmployeeFace employee={employees.find(employee => employee.id === employeeId)} name={employeeName} size="sm" round />{employeeName}</span>
+      <span className="ent-say-who">{work.fromWechat
+        ? <><MessageCircle className="wechat-logo" size={18} aria-hidden />{WECHAT_CONNECTOR_NAME}</>
+        : <><EmployeeFace employee={employees.find(employee => employee.id === employeeId)} name={employeeName} size="sm" round />{employeeName}</>}</span>
       {item.runId && (entries.length > 0 || loading || processError) ? <ConversationProcessView entries={entries} active={item.active} loading={loading} error={processError} onReload={onReload} /> : null}
       {run?.scheduleReceipt ? <ScheduleReceipt receipt={run.scheduleReceipt} active={item.active} onOpen={onOpenSchedule}
         onAction={onScheduleAction} disabled={scheduleActionDisabled} isCurrent={draft => latestDrafts.get(draft.id) === index}
@@ -97,7 +100,9 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         {item.active ? <LoaderCircle size={14} className="ent-spin" aria-hidden /> : null}
         {failureMessage ?? (item.active ? '正在进行…' : run?.diagnosticAvailable ? '本轮执行失败' : '本轮未返回回复')}
       </div> : null}
-      {item.messages.filter(message => message.content.trim()).map(message => <MessageContent key={message.id} content={message.content} />)}
+      {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
+        ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
+        : <MessageContent key={message.id} content={message.content} />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}

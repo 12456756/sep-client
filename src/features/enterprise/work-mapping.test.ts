@@ -352,6 +352,20 @@ describe('arrangement retry display regressions', () => {
 })
 
 describe('conversation display regressions', () => {
+  it('does not present the model subscription as the WeChat conversation participant', () => {
+    const messages = [{ id: 'reply', runId: 'run-a', role: 'assistant' as const, content: '你好', createdAt: 3 }]
+    const work = buildWorkItem({ task: { ...task, wechatOrigin: { bindingId: 'binding-a', modelId: 'wechat-model' } },
+      activeEmployeeId: 'employee-a', employees: [], messages })
+    assert.equal(work.fromWechat, true)
+    assert.equal(work.modelId, 'wechat-model')
+    assert.equal(work.currentEmployeeId, '')
+    assert.equal(work.currentEmployeeName, '个人微信 ClawBot')
+    assert.deepEqual(work.participants, [])
+    assert.equal(work.messages[0]?.employeeName, '个人微信 ClawBot')
+    const regular = buildWorkItem({ task, employees: [], messages })
+    assert.equal(regular.currentEmployeeId, 'employee-a')
+    assert.equal(regular.messages[0]?.employeeId, 'employee-a')
+  })
   it('renders only the original user goal for legacy encoded initial prompts', () => {
     const fallback = buildWorkItem({ task, employees: [] })
     const loaded = buildWorkItem({ task, employees: [], messages: [

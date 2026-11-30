@@ -14,6 +14,8 @@ import { generalAssistant, GENERAL_ASSISTANT_ID } from './general-assistant'
 import type { ConversationQueueView } from '../../shared/conversation-queue'
 import * as mediaRetry from '../../shared/media-retry'
 import * as scheduledCreation from '../../shared/scheduled-creation'
+import * as wechatConnector from '../../shared/wechat-connector'
+import { useWechatState } from './use-wechat-state'
 import { AttachmentDropZone } from '../../components/enterprise/attachments/AttachmentDropZone'
 import type { WorkItem } from './types'
 import type { EnterpriseWorkspace } from './useEnterpriseWorkspace'
@@ -45,6 +47,9 @@ const dependencies: Record<string, unknown> = {
   '../../shared/knowledge-selection': { noKnowledgeSelection: () => ({ mode: 'none', knowledgeBaseIds: [] }) },
   '../../shared/media-retry': mediaRetry,
   '../../shared/scheduled-creation': scheduledCreation,
+  '../../shared/wechat-connector': wechatConnector,
+  '../../features/enterprise/use-wechat-state': { useWechatState },
+  './WechatMediaButton': { WechatMediaButton: empty },
   '../../features/enterprise/use-conversation-queue': { useConversationQueue: () => ({ queue, busy: false, async refresh() {}, async resume() {}, async prioritize() {} }) },
   './ConversationMessages': { ConversationMessages: empty },
   '../workspace/ContextUsageIndicator': { ContextUsageIndicator: empty },
@@ -61,8 +66,8 @@ compileFunction(source, ['require', 'exports', 'module'], { filename })((id: str
 }, componentModule.exports, componentModule)
 const { WorkConversation } = componentModule.exports as typeof import('../../components/enterprise/WorkTalkDrawer')
 
-function render(status: WorkItem['status'] = 'completed', employeeId = 'employee', mediaRetryState?: mediaRetry.MediaRetryState) {
-  const work = { id: 'task', title: '测试', currentEmployeeId: 'employee', currentEmployeeName: '电商员工',
+function render(status: WorkItem['status'] = 'completed', employeeId = 'employee', mediaRetryState?: mediaRetry.MediaRetryState, goal = '原始消息') {
+  const work = { id: 'task', title: '测试', goal, currentEmployeeId: 'employee', currentEmployeeName: '电商员工',
     kind: 'conversation', status, modelId: 'model-a', isActive: status === 'running', messages: [] } as unknown as WorkItem
   work.currentEmployeeId = employeeId
   const workspace = { employees: [], myEmployees: [{ id: 'employee', name: '电商员工', allowedModels: ['model-a', 'model-b'] }], busy: false, attachmentScopeKey: 'account' } as unknown as EnterpriseWorkspace
@@ -128,6 +133,13 @@ test('only a live background preparation is shown as preparing; restored unstart
   queue = { preparing: false, paused: false, items: [], failed: null }
   assert.match(render('arranging'), /尚未开始/)
   assert.match(render('arranging'), />开始执行<\/button>/)
+})
+
+test('a newly created empty conversation accepts its first message without a separate start action', () => {
+  queue = { preparing: false, paused: false, items: [], failed: null }
+  const idle = render('arranging', 'employee', undefined, '')
+  assert.match(idle, /给员工的下一句话/)
+  assert.doesNotMatch(idle, />开始执行<\/button>|正在准备执行|ent-ask-stop/)
 })
 
 test('a damaged session exposes explicit reconstruction instead of an ineffective retry', () => {

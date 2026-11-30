@@ -27,8 +27,12 @@ function clockNumber(value: string): number {
   return tens ? (tens[1] ? digit(tens[1]) : 1) * 10 + (tens[2] ? digit(tens[2]) : 0) : NaN
 }
 
-export function conversationScheduleClock(message: string): { hour: number; minute: number } | undefined {
-  const parts = clockReply.exec(message.trim().normalize('NFKC'))
+type ConversationScheduleClock = { hour: number; minute: number; timezone?: 'Asia/Shanghai' }
+
+export function conversationScheduleClock(message: string): ConversationScheduleClock | undefined {
+  const text = message.trim().normalize('NFKC')
+  const timezone = text.startsWith('北京时间') ? 'Asia/Shanghai' : undefined
+  const parts = clockReply.exec(timezone ? text.slice('北京时间'.length).trimStart() : text)
   if (!parts) return undefined
   const [, period, digitalHour, digitalMinute, spokenHour, spokenMinute] = parts
   let hour = clockNumber(digitalHour ?? spokenHour)
@@ -37,7 +41,7 @@ export function conversationScheduleClock(message: string): { hour: number; minu
   if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) return undefined
   if (period && hour < 12 && (/^(下午|晚上|傍晚)$/u.test(period) || (period === '中午' && hour <= 2))) hour += 12
   if (hour === 12 && period === '凌晨') hour = 0
-  return { hour, minute }
+  return { hour, minute, ...(timezone ? { timezone } : {}) }
 }
 
 const reviewRequest = /^(?:请\s*)?(?:重新(?:发起确认|确认(?:定时任务)?)|再次发起确认|再发一次确认)$/u
@@ -72,10 +76,10 @@ export function applyConversationScheduleTime(previous: ScheduleInterpretation, 
   return parsed.success ? parsed.data : undefined
 }
 
-/** Keep the calendar fields and timezone when the user only gives a new time of day. */
-export function reviseConversationScheduleClock(previous: ScheduleInterpretation, clock: { hour: number; minute: number }): ScheduleInterpretation | undefined {
-  const { hour, minute } = clock
-  const schedule = { ...previous.task.schedule, description: null }
+/** Keep the calendar fields and retain the timezone unless explicitly supplied. */
+export function reviseConversationScheduleClock(previous: ScheduleInterpretation, clock: ConversationScheduleClock): ScheduleInterpretation | undefined {
+  const { hour, minute, timezone } = clock
+  const schedule = { ...previous.task.schedule, description: null, ...(timezone ? { timezone } : {}) }
   if (schedule.kind === 'once' && schedule.localDateTime) {
     schedule.localDateTime = `${schedule.localDateTime.slice(0, 11)}${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
   } else if (schedule.kind === 'cron' && schedule.expression) {

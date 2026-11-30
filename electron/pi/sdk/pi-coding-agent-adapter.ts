@@ -5,6 +5,7 @@ import { lazyStream, type AssistantMessage, type AssistantMessageEvent, type Sim
 import {
   calculateContextTokens,
   createAgentSession,
+  createExtensionRuntime,
   createBashToolDefinition,
   createGrepToolDefinition,
   createReadToolDefinition,
@@ -16,6 +17,7 @@ import {
   SessionManager,
   SettingsManager,
   type AgentSessionEvent,
+  type ResourceLoader,
   type ExtensionFactory,
   type ToolCallEvent,
   type ToolCallEventResult,
@@ -1030,6 +1032,8 @@ class PiCodingAgentSession implements PiAgentSession {
       contextOverhead: (timestamp: number) => ReturnType<typeof estimateRequestOverhead>
       describeSkill?: ReturnType<typeof bindScheduledSkills>['describe']
     },
+    private readonly isolatedTextOnly = false,
+    private readonly isolatedImageInput = false,
   ) {
     const toolStarts = new Map<string, number>()
     const operationStarts = new Map<string, number>()
@@ -1133,6 +1137,9 @@ class PiCodingAgentSession implements PiAgentSession {
   }
 
   async prompt(text: string, options?: { images?: readonly { type: 'image'; data: string; mimeType: string }[] }): Promise<void> {
+    if (this.isolatedTextOnly && options?.images?.length && (!this.isolatedImageInput || options.images.length !== 1)) {
+      throw new Error('Isolated text sessions do not accept attachments.')
+    }
     if (this.diagnostics?.current().vision === false && options?.images?.length) {
       throw new AppError('MODEL_NOT_ALLOWED', { message: RUNTIME_FAILURE_MESSAGES.MODEL_VISION_UNSUPPORTED })
     }
@@ -1143,9 +1150,8 @@ class PiCodingAgentSession implements PiAgentSession {
     this.settingsManager.setRetryEnabled(true)
     this.mcp.browserSnapshotApproval?.reset()
     try {
-      await this.session.prompt(text, options?.images?.length ? {
-        images: options.images.map(image => ({ type: 'image', data: image.data, mimeType: image.mimeType })),
-      } : undefined)
+      const images = options?.images?.map(image => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))
+      await this.session.prompt(text, this.isolatedTextOnly ? { expandPromptTemplates: false, images } : images?.length ? { images } : undefined)
     } finally { this.mcp.browserSnapshotApproval?.reset() }
     if (this.requestTracker?.failure) throw this.requestTracker.failure
   }
@@ -1172,8 +1178,50 @@ class PiCodingAgentSession implements PiAgentSession {
   }
 }
 
+async function* isolatedTextStream(source: AsyncIterable<AssistantMessageEvent>): AsyncGenerator<AssistantMessageEvent> {
+  for await (const event of source) {
+    if (event.type === 'toolcall_start' || event.type === 'toolcall_delta' || event.type === 'toolcall_end' ||
+        (event.type === 'done' && (event.reason === 'toolUse' || event.message.content.some(part => part.type === 'toolCall')))) {
+      throw new Error('Unexpected tool request in isolated text session.')
+    }
+    yield event
+  }
+}
+
+function isolatedResourceLoader(systemPrompt: string): ResourceLoader {
+  const extensions = { extensions: [], errors: [], runtime: createExtensionRuntime() }
+  return {
+    getExtensions: () => extensions,
+    getSkills: () => ({ skills: [], diagnostics: [] }),
+    getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }),
+    getAgentsFiles: () => ({ agentsFiles: [] }),
+    getSystemPrompt: () => systemPrompt,
+    getSystemPromptSource: () => undefined,
+    getAppendSystemPrompt: () => [],
+    getAppendSystemPromptSources: () => [],
+    extendResources: () => undefined,
+    reload: async () => undefined,
+  }
+}
+
 export class PiCodingAgentAdapter implements PiAgentRuntime {
   async createSession(config: PiAgentSessionConfig): Promise<PiAgentSession> {
+    const isolated = config.isolatedTextOnly === true
+    if (isolated) {
+      if (config.resumeSessionFile || !config.systemPrompt?.trim()) throw new Error('Invalid isolated text session configuration.')
+      // Allowlist host configuration; later additions to the normal session must not opt this mode into a capability.
+      const { runId, modelId, gatewayUrl, workspaceDir, agentDir, sessionDir, systemPrompt, getAccessToken } = config
+      const isolatedImageInput = config.isolatedImageInput === true && config.vision === true
+      const isolatedWorkspace = !isolatedImageInput ? config.isolatedWorkspace : undefined
+      const files = ['read', 'ls', 'find', 'grep', 'write', 'edit']
+      config = { runId, modelId, gatewayUrl, workspaceDir, agentDir, sessionDir, systemPrompt, getAccessToken,
+        isolatedTextOnly: true, isolatedImageInput, vision: isolatedImageInput, disableTools: !isolatedWorkspace, disableSkills: true,
+        authorizeTool: isolatedWorkspace ? config.authorizeTool : async () => false,
+        ...(isolatedWorkspace ? { isolatedWorkspace, conversationSchedule: config.conversationSchedule,
+          toolPolicy: { preset: 'workspace-edit', workspaceDir, allowedTools: files, allowedPaths: [workspaceDir], deniedPaths: [],
+            fileAccess: 'workspace', commandPolicy: 'disabled', approvalMode: 'confirm-each' } } : {}) }
+    }
     const pendingTraces = new Set<Promise<void>>()
     let originalRecorder = config.modelTrace
     let traceFailureReported = false
@@ -1203,7 +1251,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       workspaceDir: config.workspaceDir,
       resumeSessionFile: config.resumeSessionFile,
     })
-    await Promise.all([
+    if (!isolated) await Promise.all([
       mkdir(config.agentDir, { recursive: true }),
       mkdir(config.sessionDir, { recursive: true }),
     ])
@@ -1249,7 +1297,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
           }
           throw error
         }
-        const systemPrompt = config.transformSystemPrompt && context.systemPrompt
+        const systemPrompt = isolated ? config.systemPrompt : config.transformSystemPrompt && context.systemPrompt
           ? config.transformSystemPrompt(context.systemPrompt) : context.systemPrompt
         const requestContext = {
           ...context,
@@ -1294,6 +1342,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             log.info('model request overview', { ...overview, ...fields, requestId: number, traceRequestId: requestId })
             void requestRecord({ phase: '', kind: 'status', text: '请求已发送，等待模型响应。', timestamp: startedAt, metrics: { 请求发送时间: new Date(startedAt).toISOString() } })
             const response = await fetchWithModelDiagnostics(input, { ...init, headers }, failure => {
+              if (isolated) {
+                log.warn('isolated model transport interrupted', { ...fields, phase: failure.transportPhase, status: failure.providerStatus })
+                return
+              }
               const { causes, ...diagnostic } = failure
               const cause = causes[0]
               const details = { ...diagnostic, causeName: cause?.name, causeCode: cause?.code, causeMessage: cause?.message }
@@ -1321,6 +1373,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
                 retryWait.inspectDiagnostic(diagnostic)
                 if (gatewayDisallowsRetry(diagnostic) || diagnostic.headers?.['x-should-retry'] === 'false'
                   || kind === 'sse' && diagnostic.retryable !== true) settingsManager.setRetryEnabled(false)
+                if (isolated) {
+                  log.warn('isolated model gateway response failed', { ...fields, kind, status: providerStatus })
+                  return
+                }
                 log.warn('model gateway response failed', { ...fields, kind, diagnostic, traceRequestId: requestId })
                 void requestRecord({ phase: '', kind: 'status', text: '模型请求失败；已保留脱敏后的服务端或传输诊断。',
                   metrics: { 失败阶段: kind, 诊断: JSON.stringify(diagnostic) } })
@@ -1328,6 +1384,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             })
           },
         })
+        if (isolated) {
+          settingsManager.setRetryEnabled(false)
+          return config.isolatedWorkspace ? source : isolatedTextStream(source)
+        }
         return traceModelStream(source, requestRecord, async (response, timings) => {
           if (requestOverhead && response.stopReason !== 'error' && response.stopReason !== 'aborted') {
             latestOverhead = { timestamp: response.timestamp, value: requestOverhead }
@@ -1365,6 +1425,30 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     })
     const model = modelRuntime.getModel('sep-gateway', config.modelId)
     if (!model) throw new Error('Failed to resolve task model.')
+
+    if (isolated) {
+      const workspace = config.isolatedWorkspace
+      workspace?.assertCurrent()
+      const definitions: ToolDefinition[] = workspace ? [...managedReadTools(config), ...managedFileTools(config),
+        ...(config.conversationSchedule ? [conversationScheduleToolDefinition(config.conversationSchedule)] : [])] : []
+      const tools = workspace ? definitions.map(tool => ({ ...tool, executionMode: 'sequential' as const,
+        execute: (id: string, input: Parameters<typeof tool.execute>[1], signal: AbortSignal | undefined,
+          onUpdate: Parameters<typeof tool.execute>[3], ctx: Parameters<typeof tool.execute>[4]) => {
+          workspace.assertCurrent()
+          const control = signal ? AbortSignal.any([signal, workspace.signal]) : workspace.signal
+          control.throwIfAborted()
+          return tool.execute(id, input, control, onUpdate, ctx)
+        },
+      })) : []
+      const { session } = await createAgentSession({
+        cwd: config.workspaceDir, agentDir: config.agentDir, modelRuntime, model, settingsManager,
+        resourceLoader: isolatedResourceLoader(config.systemPrompt!),
+        sessionManager: SessionManager.inMemory(config.workspaceDir, { id: config.runId }),
+        noTools: 'all', customTools: tools, ...(workspace ? { tools: tools.map(tool => tool.name) } : {}),
+      })
+      return new PiCodingAgentSession(session, { tools: [], permissions: new Map(), dispose: async () => undefined },
+        retryWait, settingsManager, null, async () => undefined, undefined, true, config.isolatedImageInput)
+    }
 
     // Execution-disabled/planner policies must not gain external tools or spawn MCP servers.
     const canUseMcp = !config.disableTools && (!config.toolPolicy || config.toolPolicy.allowedTools.length > 0 || isUnrestrictedToolPolicy(config.toolPolicy))
@@ -1443,6 +1527,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         cwd: config.workspaceDir,
         agentDir: config.agentDir,
         extensionFactories: buildExtensions(config, mcp, pythonExecutable, scheduledSkills),
+        noExtensions: !!config.isolatedWorkspace,
         ...skillLoader,
         ...(scheduledPolicy ? { skillsOverride: (base: ReturnType<PiLoadSkills>) => {
           const result = skillLoader.skillsOverride?.(base) ?? base
