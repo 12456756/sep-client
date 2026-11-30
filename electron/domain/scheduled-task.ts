@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { arrangementNodeWorkContractSchema, isSafeDeliveryPath, scheduledFilenamePattern, validateArrangementNodes, type ArrangementNode } from './arrangement-plan'
-import { deliveryPathKey } from './arrangement-delivery'
+import { deliveryPathKey, usesActualDeliveryFilename } from './arrangement-delivery'
 import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
@@ -102,25 +102,87 @@ export const scheduledDeliveryPlanningRules = [
   '只有用户明确要求其他保存位置时，才区分外部交付：执行仍在独立工作目录内，客户端负责将已验收文件发布到已授权的产出目录。没有授权时明确指出需要配置，不能静默改存或让执行器直接写外部目录。',
   '定时交付物默认使用固定相对路径。「文件名你自己定」表示规划时选一个合适的固定名称；每次运行使用独立目录，重复运行不是擅自改名或添加时间戳的理由。',
   '用户指定文件名或日期格式时，在执行指令中原样保留要求。path 的文件名供普通文件执行参考，不是验收条件；实际文件须保持计划目录和格式。需要用时间命名时，默认使用原计划时间，用户明确要求时使用实际启动时间，均按任务时区计算。',
+  '普通交付物 path 的目录和文件名主体都可组合日期标记，例如 成果/YYYY-MM/报告-YYYY-MM-DD.md、成果/YYYY/MM/DD/报告.md、归档/yyyy年M月d日/报告-HH-mm-ss.md。可用花括号明确界定标记，例如 report{YYYY-MM}、{M}。规划时保留标记；用户明确要求按执行当天或实际启动时间时设置 scheduledFilenameTime 为 started，否则为 scheduled。执行时直接使用宿主展开的路径，不自行重新计算。',
   '只有用户明确要求空白 .txt 文件时才设置 contentPolicy="empty"，表示必须恰好为 0 字节；其他交付物省略该字段。无需员工自行计算交付文件名。',
 ].join('\n')
 
+const datePathTokens = /YYYY|yyyy|YY|yy|MM|DD|dd|HH|mm|ss|M|D|d|H|m|s|T/g
+const datePathSeparator = /^[-_. 年月日时分秒]+$/u
+
+function pathDateTokens(text: string): string[] | undefined {
+  const tokens = text.match(datePathTokens)
+  if (!tokens || tokens.join('') !== text || tokens[0] === 'T' || tokens.at(-1) === 'T' || tokens.filter(token => token === 'T').length > 1) return undefined
+  return tokens
+}
+
+function expandDatePathComponent(component: string, values: Readonly<Record<string, string>>): string {
+  const chunks = Array.from(component.matchAll(/\{[^{}]*\}|[A-Za-z0-9]+/g), ({ 0: text, index }) => ({ text, index, tokens: pathDateTokens(text) }))
+  const render = (tokens: string[]) => tokens.map(token => values[token] ?? token).join('')
+  const adjacent = (left: typeof chunks[number] | undefined, right: typeof chunks[number] | undefined) =>
+    left?.tokens && right?.tokens && datePathSeparator.test(component.slice(left.index + left.text.length, right.index))
+  let result = ''
+  let offset = 0
+  for (const [i, chunk] of chunks.entries()) {
+    const { text, index, tokens } = chunk
+    result += component.slice(offset, index)
+    if (text.startsWith('{')) {
+      // Explicit markers can sit next to literal words or contain a single field.
+      const parts = text.slice(1, -1).match(/[A-Za-z0-9]+|[^A-Za-z0-9]+/g) ?? []
+      const fields = parts.map(part => datePathSeparator.test(part) ? part : pathDateTokens(part))
+      result += fields.some(Array.isArray) && fields.every(part => part !== undefined)
+        ? fields.map(part => typeof part === 'string' ? part : render(part)).join('') : text
+    } else {
+      result += tokens && (tokens.some(token => token.length > 1) || adjacent(chunks[i - 1], chunk) || adjacent(chunk, chunks[i + 1])) ? render(tokens) : text
+    }
+    offset = index + text.length
+  }
+  return result + component.slice(offset)
+}
+
+function expandScheduledDeliveryPath(path: string, parts: ReadonlyMap<string, string>, ordinary: boolean): string {
+  const year = parts.get('year')!.padStart(4, '0')
+  const month = parts.get('month')!, day = parts.get('day')!, hour = parts.get('hour')!, minute = parts.get('minute')!, second = parts.get('second')!
+  const legacyFilename = (value: string) => value.replace(scheduledFilenamePattern, token => year + month + day + (token === 'yyyyMMdd' ? '' : '-' + hour + minute))
+  if (!ordinary) return legacyFilename(path)
+
+  const values = { YYYY: year, yyyy: year, YY: year.slice(-2), yy: year.slice(-2), MM: month, M: String(Number(month)),
+    DD: day, dd: day, D: String(Number(day)), d: String(Number(day)), HH: hour, H: String(Number(hour)),
+    mm: minute, m: String(Number(minute)), ss: second, s: String(Number(second)) }
+  const components = path.split(/([\\/])/)
+  return components.map((part, index) => {
+    if (index % 2 !== 0) return part
+    if (index < components.length - 1) return expandDatePathComponent(part, values)
+    const extension = part.lastIndexOf('.')
+    if (extension < 0) return part
+    return legacyFilename(expandDatePathComponent(part.slice(0, extension), values) + part.slice(extension))
+  }).join('')
+}
+
 export function resolveScheduledDeliveryNodes(nodes: readonly ArrangementNode[], times: { scheduledAt: number; startedAt: number; timezone: string }, legacy: boolean): ArrangementNode[] {
   const formatter = new Intl.DateTimeFormat('en', { timeZone: times.timezone, calendar: 'gregory', numberingSystem: 'latn',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+  const dateParts = new Map<number, Map<string, string>>()
+  const partsAt = (time: number) => {
+    let parts = dateParts.get(time)
+    if (!parts) {
+      parts = new Map(formatter.formatToParts(time).map(part => [part.type, part.value]))
+      dateParts.set(time, parts)
+    }
+    return parts
+  }
   const paths = new Set<string>()
   return nodes.map(node => {
     const bindings: string[] = []
     const deliverables = node.deliverables?.map(file => {
-      const hasTemplate = file.path.search(scheduledFilenamePattern) !== -1
-      const time = file.scheduledFilenameTime ?? (hasTemplate
-        ? legacy && /(?:实际启动|实际运行|运行开始|执行开始|actual start|run start)/i.test([node.instruction, ...file.acceptanceCriteria].join('\n')) ? 'started' : 'scheduled'
-        : undefined)
+      if (!isSafeDeliveryPath(file.path)) throw new ScheduledDeliveryContractError('定时任务的最终交付路径无效或重复，请修改交付计划。')
+      const ordinary = usesActualDeliveryFilename(file, true)
+      const timeHint = [node.instruction, ...file.acceptanceCriteria].join('\n')
+      const useActualStart = legacy && (/(?:实际启动|实际运行|运行开始|执行开始|actual start|run start)/i.test(timeHint) ||
+        ordinary && /(?:执行当天|实际执行(?:日期|当天)|day of execution)/i.test(timeHint))
+      const time = file.scheduledFilenameTime ?? (useActualStart ? 'started' : 'scheduled')
       const { scheduledFilenameTime: _templateTime, ...delivery } = file
-      if (time && hasTemplate) {
-        const parts = new Map(formatter.formatToParts(time === 'started' ? times.startedAt : times.scheduledAt).map(part => [part.type, part.value]))
-        const date = `${parts.get('year')!.padStart(4, '0')}${parts.get('month')}${parts.get('day')}`
-        delivery.path = file.path.replace(scheduledFilenamePattern, token => token === 'yyyyMMdd' ? date : `${date}-${parts.get('hour')}${parts.get('minute')}`)
+      delivery.path = expandScheduledDeliveryPath(file.path, partsAt(time === 'started' ? times.startedAt : times.scheduledAt), ordinary)
+      if (delivery.path !== file.path) {
         bindings.push(`${JSON.stringify(file.path)} → ${JSON.stringify(delivery.path)}`)
       }
       if (!delivery.contentPolicy && legacy && file.format.toLowerCase() === 'txt' && !file.artifact &&
