@@ -24,6 +24,7 @@ interface DirectoryProps {
   onChooseFolder: (currentPath?: string) => Promise<string | null>;
   allowedPresets?: RunSettings['permissions']['preset'][];
   inheritDefaultDirectory?: boolean;
+  showConfiguredDefault?: boolean;
   confirmOnStart?: boolean;
   disabled?: boolean;
 }
@@ -66,7 +67,7 @@ function directoryLabel(workDir: string): string {
  * 既占位又读不懂。这里把两者移到目录行——语义上它们和「选哪个目录」同属
  * 「这次工作在什么环境下跑」，放在一起才讲得通。
  */
-export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allowedPresets, inheritDefaultDirectory = false, confirmOnStart, disabled }: DirectoryProps) {
+export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allowedPresets, inheritDefaultDirectory = false, showConfiguredDefault = true, confirmOnStart, disabled }: DirectoryProps) {
   const [defaultWorkspacePath, setDefaultWorkspacePath] = useState('');
   const currentDirectory = useRef({ workDir: settings.workDir, onChange, inheritDefaultDirectory });
   currentDirectory.current = { workDir: settings.workDir, onChange, inheritDefaultDirectory };
@@ -77,6 +78,7 @@ export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allow
   };
 
   useEffect(() => {
+    if (!showConfiguredDefault) return;
     let changedDuringLoad = false;
     const applyDefaultDirectory = (path: string) => {
       setDefaultWorkspacePath(path);
@@ -99,9 +101,9 @@ export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allow
       mounted = false;
       window.removeEventListener('default-workspace-directory-changed', onDefaultWorkspaceChanged);
     };
-  }, [settings.workDir]);
+  }, [settings.workDir, showConfiguredDefault]);
 
-  const displayPath = settings.workDir.trim() || defaultWorkspacePath;
+  const displayPath = settings.workDir.trim() || (showConfiguredDefault ? defaultWorkspacePath : '');
 
   return (
     <div className="ent-rs-env">

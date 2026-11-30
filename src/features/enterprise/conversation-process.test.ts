@@ -22,6 +22,7 @@ import { FeedbackProvider } from '../../components/feedback/FeedbackProvider'
 import * as fileMenuActions from '../../components/workspace/file-menu-actions'
 import * as scheduledCreation from '../../shared/scheduled-creation'
 import * as runtimeFeedback from '../../shared/runtime-feedback'
+import * as wechatConnector from '../../shared/wechat-connector'
 import { selectTranscriptEvent } from './arrangement-transcript'
 
 const filename = fileURLToPath(new URL('../../components/enterprise/ConversationMessages.tsx', import.meta.url))
@@ -43,6 +44,7 @@ const dependencies: Record<string, unknown> = {
   '../workspace/result-file-card.css': {},
   '../../shared/scheduled-creation': scheduledCreation,
   '../../shared/runtime-feedback': runtimeFeedback,
+  '../../shared/wechat-connector': wechatConnector,
 }
 const componentModule = { exports: {} }
 compileFunction(ts.transpileModule(readFileSync(filename, 'utf8'), { compilerOptions: {

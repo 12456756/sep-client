@@ -5,6 +5,28 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ScheduledTaskStore } from './scheduled-task-store'
 import type { ScheduledDefinition } from '../../src/shared/scheduled-tasks'
+import type { ScheduledCreation } from '../../src/shared/scheduled-creation'
+
+test('creation change notifications reflect committed revisions and skip unchanged or failed writes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sep-scheduled-notify-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const scope = { memberId: 'member', enterpriseId: 'enterprise' }
+  const notices: Array<Promise<number | undefined>> = []
+  const store = new ScheduledTaskStore(dir, changedScope => {
+    notices.push(store.read(changedScope).then(state => state.creations?.[0].revision))
+  })
+  const record: ScheduledCreation = { id: '11111111-1111-4111-8111-111111111111', revision: 1, stage: 'parsing',
+    request: { message: 'Create a report', modelId: 'model', workDir: dir, timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
+    submissionKey: 'key', parsedSubmissionKey: null, definitionSubmissionKey: null, referenceNow: 1,
+    messages: [{ role: 'user', content: 'Create a report' }], interpretation: null, definitionId: null, definitionInput: null, error: null, createdAt: 1, updatedAt: 1 }
+  await store.update(scope, data => { data.creations = [record] })
+  assert.equal(await notices[0], 1)
+  await store.update(scope, () => undefined)
+  await assert.rejects(store.update(scope, data => { data.creations![0].revision = 0 }))
+  assert.equal(notices.length, 1)
+  await store.update(scope, data => { data.creations![0].revision = 2 })
+  assert.equal(await notices[1], 2)
+})
 
 test('pause metadata survives persistence while legacy definitions remain readable', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'sep-scheduled-pause-'))

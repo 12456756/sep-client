@@ -21,7 +21,7 @@ import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterpris
 import { KnowledgeSelector } from './KnowledgeSelector';
 import { noKnowledgeSelection } from '../../shared/knowledge-selection';
 import { useConversationQueue } from '../../features/enterprise/use-conversation-queue';
-import { ConversationMessages } from './ConversationMessages';
+import { ConversationMessages, ConversationMessagesView } from './ConversationMessages';
 import { withComposerConnector } from '../../features/enterprise/composer-connectors';
 import { ContextUsageIndicator } from '../workspace/ContextUsageIndicator';
 import { ModelSelector } from './ModelSelector';
@@ -30,6 +30,9 @@ import { mediaRetryNotice, type MediaRetryState } from '../../shared/media-retry
 import { FileAttachmentTarget, type AddFileToConversation } from '../workspace/file-menu-actions';
 import { conversationScheduleDraftActionText, type ConversationScheduleDraftAction } from '../../shared/scheduled-creation';
 import { ReferenceVideoPanel } from '../workspace/ReferenceVideoPanel';
+import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector';
+import { useWechatState } from '../../features/enterprise/use-wechat-state';
+import { WechatMediaButton } from './WechatMediaButton';
 import '../../styles/video-artifacts.css';
 
 const FOLLOW_THRESHOLD_PX = 48;
@@ -62,7 +65,35 @@ interface ConversationProps {
   onSkippedChange?: (skipped: boolean) => void;
 }
 
-export function WorkConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef }: ConversationProps) {
+export function WorkConversation(props: ConversationProps): React.JSX.Element {
+  return props.work.fromWechat ? <WechatConversationRecord {...props} /> : <EditableConversation {...props} />;
+}
+
+function WechatConversationRecord({ work, workspace, onClose }: ConversationProps): React.JSX.Element {
+  const { state } = useWechatState();
+  const currentChat = state.taskId === work.id;
+  const canSendMedia = currentChat && state.status === 'online' && typeof window.electronAPI?.sendWechatMedia === 'function';
+  const status = work.isActive ? '正在处理微信消息' : canSendMedia ? '微信已连接'
+    : currentChat && state.status === 'rebind' ? '微信需要重新扫码' : '微信会话记录 · 只读';
+  const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => { if (follow.current && body.current) body.current.scrollTop = body.current.scrollHeight; }, [work.messages]);
+  return <>
+    <header className="ent-drawer-head"><div className="ent-drawer-id"><h2 id="ent-talk-title">{WECHAT_CONNECTOR_NAME}</h2></div>
+      {onClose ? <button type="button" className="ent-icon-btn" onClick={onClose} aria-label="关闭对话"><X size={15} aria-hidden /></button> : null}</header>
+    <div className="ent-drawer-body ent-conversation-body" ref={body} onScroll={event => {
+      const node = event.currentTarget;
+      follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < FOLLOW_THRESHOLD_PX;
+    }}><div className="ent-talk"><ConversationMessagesView work={work} employees={workspace.employees}
+      preparing={false} loading={false} error={null} runs={[]} onReload={() => undefined} /></div></div>
+    <div className="ent-drawer-foot ent-wechat-conversation-foot">
+      <p className="ent-conversation-status" role="status">{status}</p>
+      {canSendMedia ? <WechatMediaButton key={work.id} taskId={work.id} label="发送附件到微信" /> : null}
+    </div>
+  </>;
+}
+
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef }: ConversationProps): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
@@ -135,8 +166,9 @@ export function WorkConversation({ work, workspace, onClose, mediaRetryState = '
   const latestMessage = work.messages.at(-1);
   const latestMessageId = latestMessage?.id;
   const latestContent = latestMessage?.content;
-  const preparing = (queued.queue.preparing === true || queued.queue.preparing === undefined && !work.lastRunId) && work.status === 'arranging' && !work.isActive;
-  const unstarted = queued.queue.preparing === false && work.status === 'arranging' && !work.isActive && !work.lastRunId;
+  const hasInitialInput = Boolean(work.goal.trim());
+  const preparing = (queued.queue.preparing === true || queued.queue.preparing === undefined && hasInitialInput && !work.lastRunId) && work.status === 'arranging' && !work.isActive;
+  const unstarted = queued.queue.preparing === false && hasInitialInput && work.status === 'arranging' && !work.isActive && !work.lastRunId;
   const isReplying = work.isActive === true || preparing;
   const models = work.currentEmployeeId === GENERAL_ASSISTANT_ID
     ? generalAssistant(workspace.myEmployees.filter(item => item.availability !== 'unavailable')).allowedModels
@@ -307,7 +339,7 @@ export function WorkConversation({ work, workspace, onClose, mediaRetryState = '
                   {work.kind === 'conversation' ? <ModelSelector models={models} value={work.modelId ?? ''} title={modelLocked ? '请等待当前回复和排队消息处理完毕后切换模型' : work.modelId || '选择模型'} allowEmpty={false} disabled={modelLocked || !!work.scheduledOrigin} onChange={modelId => { if (modelId !== work.modelId) void workspace.switchModel(work.id, modelId); }} /> : null}
                 </div>
                 <div className="ent-ask-actions">
-                  {over ? null : (
+                  {over || (!hasInitialInput && !work.lastRunId && !isReplying && queued.queue.items.length === 0) ? null : (
                     <button type="button" className="ent-ask-stop" disabled={workspace.busy} onClick={() => { void workspace.stopWork(work.id, '用户终止了这项工作'); }}>
                       <StopCircle size={13} aria-hidden />
                       终止

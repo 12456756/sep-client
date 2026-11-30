@@ -78,7 +78,7 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
   return <dialog ref={dialog} className="document-preview-dialog" aria-label={`文档预览：${name}`} onCancel={event => { event.preventDefault(); closePreview() }}
     onContextMenu={event => showMenu(event, commands)} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); else showMenu(event, commands) }}
     onClick={event => { if (event.target === event.currentTarget) closePreview() }}>
-    <header className="document-preview-heading"><div><strong title={name}>{name}</strong><small>{attachmentId !== undefined ? '对话原附件' : fileId !== undefined ? '当前对话成果' : data?.source === 'verified-original' ? '已核对原件' : data?.source === 'recovered-snapshot' ? '历史恢复版本' : '节点验收版本'}</small></div>
+    <header className="document-preview-heading"><div><strong title={name}>{name}</strong><small>{attachmentId !== undefined ? '对话原附件' : fileId !== undefined ? data?.source === 'arrangement-output' ? '工作区原文件' : data ? '当前对话成果' : '产出文件' : data?.source === 'verified-original' ? '已核对原件' : data?.source === 'recovered-snapshot' ? '历史恢复版本' : '节点验收版本'}</small></div>
       <div className="document-preview-actions">
         <button type="button" title="文件操作" aria-label="文件操作" aria-haspopup="menu" onClick={event => showMenu(event, commands)}><Ellipsis size={17} aria-hidden /></button>
         <button type="button" title="重新读取" aria-label="重新读取文档" onClick={() => setAttempt(value => value + 1)}><RotateCcw size={17} /></button>

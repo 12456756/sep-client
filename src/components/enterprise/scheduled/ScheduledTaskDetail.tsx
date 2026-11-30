@@ -3,9 +3,11 @@ import { FileText, Pencil, Trash2 } from 'lucide-react'
 import type { ScheduledWorkPlan, ScheduledDefinition, ScheduledOccurrence } from '../../../shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage } from '../../../shared/scheduled-tasks'
 import { scheduledTaskState } from '../../../shared/scheduled-task-state'
+import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { canResumeSchedule, definitionLabel, recurrenceLabel, RUN_LABELS, runActions, scheduleTime, TERMINAL_RUNS } from '../../../features/enterprise/scheduled-task-model'
+import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { EmployeeFace } from '../EmployeeFace'
 import { ScheduledOperationResults } from './ScheduledOperationResults'
 import { ScheduledAssessment } from './ScheduledAssessment'
@@ -35,6 +37,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
     : definition.input.emptyText?.naming === 'started' ? 'yyyyMMdd-HHmm.txt（启动时间）' : 'yyyyMMdd-HHmm.txt（计划时间）'
   const runs = model.data?.occurrences.filter(run => run.definitionId === definition.id).sort((a, b) => b.scheduledAt - a.scheduledAt) ?? []
   const status = scheduledTaskState(definition, runs)
+  const creation = model.data?.creations?.find(item => ownsScheduledDefinition(item, definition.id))
   const active = runs.some(run => !TERMINAL_RUNS.has(run.status))
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
   const seenTime = runs.some(run => run.scheduledAt === definition.input.scheduledAt)
@@ -47,11 +50,12 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   }
 
   return <div className="ent-sch-detail">
-    <header className="ent-sch-detail-head"><div className="ent-sch-person">{!local && !general && <EmployeeFace employee={employee} size="md" round />}<div><h2>{definition.input.name}</h2><p>{executor} · {recurrenceLabel(definition)}</p></div></div><span className={`ent-sch-state ${status.group === 'enabled' ? 'enabled' : ''}`}>{definitionLabel(status)}</span></header>
+    <header className="ent-sch-detail-head"><div className="ent-sch-person">{!local && !general && <EmployeeFace employee={employee} size="md" round />}<div><h2>{definition.input.name}</h2><p>{executor} · {recurrenceLabel(definition)}</p></div></div><span className={`ent-sch-state ${status.group === 'enabled' ? 'enabled' : ''}`} role="status">{creation ? scheduledCreationLabels[creation.stage] : definitionLabel(status)}</span></header>
+    {creation ? <div className="ent-sch-actions"><button type="button" className="ent-btn sm" onClick={() => workspace.replaceRoute({ name: 'scheduled', view: 'creations' })}>查看创建进度</button></div> : null}
     <div className="ent-sch-overview"><div><small>{status.group === 'disabled' ? '配置时间' : '下次执行'}</small><strong>{scheduleTime(status.group === 'disabled' ? definition.input.scheduledAt : definition.nextRunAt, definition.input.timezone)}</strong></div><div><small>时区</small><strong>{definition.input.timezone}</strong></div><div><small>最近执行结果</small><strong>{runs[0] ? RUN_LABELS[runs[0].status] : '尚未执行'}</strong></div><div><small>执行记录</small><strong>{runs.length} 次</strong></div></div>
     <div className="ent-sch-tabs" role="tablist" aria-label="定时任务详情"><button type="button" role="tab" aria-selected={tab === 'history'} onClick={() => goTab('history')}>执行记录</button><button type="button" role="tab" aria-selected={tab === 'configuration'} onClick={() => goTab('configuration')}>任务配置</button></div>
     {tab === 'configuration' ? <div className="ent-sch-config" role="tabpanel" aria-label="任务配置">
-      {status.group === 'disabled' && canResumeSchedule(definition, seenTime) ? <div className="ent-sch-actions">
+      {!creation && status.group === 'disabled' && canResumeSchedule(definition, seenTime) ? <div className="ent-sch-actions">
         <button type="button" className="ent-btn primary" disabled={model.busy || active} onClick={() => void model.confirm(definition)}>{status.state === 'paused' ? '恢复调度' : '确认计划并启用'}</button>
         {status.state === 'pending' && <p className="ent-sch-help">配置已保存，确认启用前不会执行。</p>}
       </div> : null}
@@ -61,15 +65,15 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
       {definition.input.actions?.length ? <section className="ent-sch-card"><h3>已停用的旧版发送配置</h3><ol className="ent-sch-attempts">{definition.input.actions.map((action, index) => <li key={index}>
         <strong>{action.targetType === 'person' ? '成员' : '群会话'} · <code className="ent-sch-path">{action.targetId}</code></strong><p className="ent-sch-instruction">{action.body}</p>
       </li>)}</ol></section> : null}
-      {definition.plan ? <Plan plan={definition.plan} /> : !local && <section className="ent-sch-card"><h3>工作计划尚未生成</h3><p>{general ? '根据工作目标生成执行指令和文件交付要求。此步骤只做规划。' : '将根据员工职责和工作目标生成执行指令及文件交付要求。此步骤只做规划。'}</p>{!definition.deleted ? <button type="button" className="ent-btn primary" disabled={model.busy || active} onClick={() => void model.plan(definition)}>{model.busy ? '正在生成…' : '生成工作计划'}</button> : null}</section>}
-      {!definition.deleted ? <footer className="ent-sch-actions">
+      {definition.plan ? <Plan plan={definition.plan} /> : !creation && !local && <section className="ent-sch-card"><h3>工作计划尚未生成</h3><p>{general ? '根据工作目标生成执行指令和文件交付要求。此步骤只做规划。' : '将根据员工职责和工作目标生成执行指令及文件交付要求。此步骤只做规划。'}</p>{!definition.deleted ? <button type="button" className="ent-btn primary" disabled={model.busy || active} onClick={() => void model.plan(definition)}>{model.busy ? '正在生成…' : '生成工作计划'}</button> : null}</section>}
+      {!creation && (!definition.deleted ? <footer className="ent-sch-actions">
         {definition.enabled && <button type="button" className="ent-btn" disabled={model.busy} onClick={() => void model.pause(definition)}>暂停后续调度</button>}
         <button type="button" className="ent-btn" disabled={model.busy || active} onClick={() => workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'edit' })}><Pencil size={14} />编辑任务配置</button>
         <button type="button" className="ent-btn danger ghost" disabled={model.busy || active} onClick={() => onDelete(definition)}><Trash2 size={14} />删除任务</button>
-      </footer> : <p className="ent-sch-help">该任务已删除，配置和执行记录仅供查阅。</p>}
-      {active ? <p className="ent-sch-help">请先处理或停止当前执行，再修改或删除配置。暂停后续调度不会停止已经生成的执行。</p> : !recurring && seenTime ? <p className="ent-sch-help">这个时间点已经执行过。再次安排请编辑原任务，选择未来时间并重新启用。</p> : !recurring && definition.input.scheduledAt <= Date.now() && !definition.enabled ? <p className="ent-sch-help">原执行时间已过，请编辑为未来时间后启用。</p> : null}
+      </footer> : <p className="ent-sch-help">该任务已删除，配置和执行记录仅供查阅。</p>)}
+      {!creation && (active ? <p className="ent-sch-help">请先处理或停止当前执行，再修改或删除配置。暂停后续调度不会停止已经生成的执行。</p> : !recurring && seenTime ? <p className="ent-sch-help">这个时间点已经执行过。再次安排请编辑原任务，选择未来时间并重新启用。</p> : !recurring && definition.input.scheduledAt <= Date.now() && !definition.enabled ? <p className="ent-sch-help">原执行时间已过，请编辑为未来时间后启用。</p> : null)}
     </div> : <div role="tabpanel" aria-label="执行记录">
-      {!runs.length ? <div className="ent-sch-empty"><h3>还没有执行记录</h3>{!definition.deleted && <p>{definition.enabled ? '到达执行时间后会自动生成记录。' : '先在任务配置中生成工作计划并确认启用。'}</p>}<button type="button" className="ent-btn" onClick={() => goTab('configuration')}>查看任务配置</button></div> : <div className="ent-sch-history">
+      {!runs.length ? <div className="ent-sch-empty"><h3>还没有执行记录</h3>{!definition.deleted && !creation && <p>{definition.enabled ? '到达执行时间后会自动生成记录。' : '先在任务配置中生成工作计划并确认启用。'}</p>}<button type="button" className="ent-btn" onClick={() => goTab('configuration')}>查看任务配置</button></div> : <div className="ent-sch-history">
         <div className="ent-sch-timepoints" aria-label="执行时间点">{runs.map(run => <button type="button" key={run.id} className={selected?.id === run.id ? 'selected' : ''} aria-pressed={selected?.id === run.id} onClick={() => { setConfirming(null); workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'history', runId: run.id }) }}><strong>{scheduleTime(run.scheduledAt, run.input.timezone)}</strong><span className={`ent-sch-status ${run.status}`}>{RUN_LABELS[run.status]}</span><small>{run.attempts.length} 次启动尝试</small></button>)}</div>
         {selected ? <section className="ent-sch-run" aria-label="本次执行详情"><header><h3>{scheduleTime(selected.scheduledAt, selected.input.timezone)}</h3><span className={`ent-sch-status ${selected.status}`}>{RUN_LABELS[selected.status]}</span></header><dl className="ent-sch-facts"><div><dt>开始时间</dt><dd>{scheduleTime(selected.startedAt, selected.input.timezone)}</dd></div><div><dt>结束时间</dt><dd>{scheduleTime(selected.finishedAt, selected.input.timezone)}</dd></div><div><dt>下次重试</dt><dd>{scheduleTime(selected.nextRetryAt, selected.input.timezone)}</dd></div><div><dt>原配置版本</dt><dd>第 {selected.revision} 版</dd></div></dl>
           {selected.error ? <div className={`ent-sch-notice ${selected.status === 'failed' ? 'error' : ''}`}><strong>{selected.error.message}</strong></div> : null}

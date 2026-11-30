@@ -190,4 +190,17 @@ describe('directory selection IPC', () => {
     assert.equal(result.path, null)
     assert.deepEqual(saved, [])
   })
+
+  it('prepares the effective workspace without opening a picker or updating settings', async () => {
+    const { routes, defaultPath, ctx, paths, saved, calls } = harness()
+    const prepare = routes.find(item => item.channel === INVOKE_CHANNELS.WORKSPACE_PREPARE_DIRECTORY)!
+    assert.equal(prepare.trustedMainFrame, true)
+    assert.equal(prepare.schema.safeParse({ path: 'C:/other' }).success, false)
+    const result = await prepare.handle(ctx, undefined)
+    assert.equal(result.success, true)
+    assert.equal(result.path, defaultPath)
+    assert.deepEqual(paths, [undefined])
+    assert.deepEqual(calls, [])
+    assert.deepEqual(saved, [])
+  })
 })

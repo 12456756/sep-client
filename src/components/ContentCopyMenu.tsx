@@ -5,6 +5,8 @@ import { useOperationFeedback } from './feedback/use-operation-feedback'
 export interface ContentMenuItem {
   label: string
   icon?: LucideIcon
+  description?: string
+  badge?: string
   separator?: boolean
   disabledReason?: string
   danger?: boolean
@@ -115,9 +117,10 @@ export function useImagePreviewCopy(url: string | null, readImage?: ReadImage, c
   }
 }
 
-export function ContentActionMenu<T extends ContentMenuItem>({ label, triggerLabel, triggerClassName, triggerIcon, className, children, items, onSelect }: {
+export function ContentActionMenu<T extends ContentMenuItem>({ label, triggerLabel, triggerTitle = '更多操作', triggerClassName, triggerIcon, className, children, items, onSelect, openOnContextMenu = true, busy = false }: {
   label: string; triggerLabel: string; triggerClassName?: string; triggerIcon: ReactNode; className?: string
-  children: ReactNode; items: readonly T[]; onSelect: (item: T) => void
+  triggerTitle?: string; children?: ReactNode; items: readonly T[]; onSelect: (item: T) => void
+  openOnContextMenu?: boolean; busy?: boolean
 }) {
   const id = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -125,16 +128,16 @@ export function ContentActionMenu<T extends ContentMenuItem>({ label, triggerLab
   const onClose = useCallback(() => setRequest(null), [])
   return <div className={className} onContextMenu={event => {
     const trigger = triggerRef.current
-    if (!trigger) return
+    if (!openOnContextMenu || busy || !trigger) return
     event.preventDefault()
     event.stopPropagation()
     setRequest(event.button === 2 ? { trigger, point: { x: event.clientX, y: event.clientY } } : { trigger })
   }}>
     {children}
-    <button ref={triggerRef} type="button" className={triggerClassName} aria-label={triggerLabel} title="更多操作" aria-haspopup="menu"
-      aria-expanded={request !== null} aria-controls={request ? id : undefined}
-      onClick={event => { const trigger = event.currentTarget; setRequest(current => current ? null : { trigger }) }}
-      onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); setRequest({ trigger: event.currentTarget }) } }}>{triggerIcon}</button>
+    <button ref={triggerRef} type="button" className={triggerClassName} aria-label={triggerLabel} title={triggerTitle} aria-haspopup="menu"
+      aria-expanded={request !== null} aria-controls={request ? id : undefined} aria-busy={busy || undefined} aria-disabled={busy || undefined}
+      onClick={event => { if (!busy) { const trigger = event.currentTarget; setRequest(current => current ? null : { trigger }) } }}
+      onKeyDown={event => { if (event.key === 'ArrowDown' && !busy) { event.preventDefault(); setRequest({ trigger: event.currentTarget }) } }}>{triggerIcon}</button>
     {request && <ContentMenu id={id} trigger={request.trigger} point={request.point} popover="manual"
       label={label} items={items} onClose={onClose} onSelect={onSelect} />}
   </div>
@@ -203,12 +206,16 @@ function ContentMenu<T extends ContentMenuItem>({ id, trigger, point, popover = 
       }
     }}>
     {hints.length > 0 && <p id={hintId} className="ent-content-menu-hint">{hints.join(' ')}</p>}
-    {items.map(item => {
+    {items.map((item, index) => {
       const Icon = item.icon ?? Copy
+      const descriptionId = `${hintId}-${index}`
       return <div key={item.label} role="none">
         {item.separator ? <div role="separator" /> : null}
-        <button type="button" role="menuitem" data-danger={item.danger || undefined} disabled={Boolean(item.disabledReason)} title={item.disabledReason} onClick={() => { close(); onSelect(item) }}>
-          <Icon size={16} aria-hidden />{item.label}
+        <button type="button" role="menuitem" aria-label={item.description || item.badge ? item.label : undefined} aria-describedby={item.description ? descriptionId : undefined}
+          data-danger={item.danger || undefined} disabled={Boolean(item.disabledReason)} title={item.disabledReason} onClick={() => { close(); onSelect(item) }}>
+          <Icon size={16} aria-hidden />
+          {item.description ? <span className="ent-content-menu-label">{item.label}<small id={descriptionId}>{item.description}</small></span> : item.label}
+          {item.badge ? <span className="ent-content-menu-badge" aria-hidden>{item.badge}</span> : null}
         </button>
       </div>
     })}

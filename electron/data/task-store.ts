@@ -10,6 +10,7 @@ import { TaskStatus, type ClientTask, type ClientTaskLog } from '../../src/share
 import { externalResultReceiptSchema, resultSaveIntentSchema } from '../../src/shared/result-files'
 import { describeError } from '../common/redact'
 import { logger } from '../common/logger'
+import { wechatTaskOrigin } from '../domain/wechat-inbox'
 import { pathExists, readJsonWithBackup, writeJsonAtomic } from './atomic-file'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
 import { WriteChain } from './write-chain'
@@ -37,6 +38,8 @@ function isTaskStatus(value: unknown): value is ClientTask['status'] {
 function parseTask(value: unknown): ClientTask | null {
   if (!value || typeof value !== 'object') return null
   const item = value as Partial<ClientTask>
+  const wechat = item.wechatOrigin === undefined ? null : wechatTaskOrigin.safeParse(item.wechatOrigin)
+  if (wechat && (!wechat.success || item.scheduledOrigin !== undefined)) return null
   if (item.scheduledOrigin !== undefined && (!item.scheduledOrigin || typeof item.scheduledOrigin.definitionId !== 'string'
     || !item.scheduledOrigin.definitionId || typeof item.scheduledOrigin.occurrenceId !== 'string' || !item.scheduledOrigin.occurrenceId)) return null
   if (item.scheduledAdmission !== undefined && (!item.scheduledOrigin || !item.scheduledAdmission || typeof item.scheduledAdmission.runId !== 'string'
@@ -105,6 +108,7 @@ function parseTask(value: unknown): ClientTask | null {
     ownerEnterpriseId: item.ownerEnterpriseId,
     subscriptionId: typeof item.subscriptionId === 'string' ? item.subscriptionId : null,
     activeRunId: typeof item.activeRunId === 'string' ? item.activeRunId : null,
+    ...(wechat?.success ? { wechatOrigin: wechat.data } : {}),
     ...(item.scheduledOrigin ? { scheduledOrigin: { definitionId: item.scheduledOrigin.definitionId, occurrenceId: item.scheduledOrigin.occurrenceId } } : {}),
     ...(item.scheduledAdmission ? { scheduledAdmission: { runId: item.scheduledAdmission.runId, admittedAt: item.scheduledAdmission.admittedAt } } : {}),
     stateRevision: typeof item.stateRevision === 'number' && Number.isSafeInteger(item.stateRevision) && item.stateRevision >= 0 ? item.stateRevision : 0,
@@ -203,7 +207,8 @@ export class TaskStore implements TaskStorePort {
       tasks: tasks.map(task => ({ ...task, files: [...task.files], logs: task.logs.map(log => ({ ...log })) })),
     }
     try {
-      await writeJsonAtomic(this.paths.taskSnapshotFile(scope), envelope, { durable: tasks.some(task => !!task.scheduledOrigin) })
+      const durable = tasks.some(task => task.scheduledOrigin || task.wechatOrigin)
+      await writeJsonAtomic(this.paths.taskSnapshotFile(scope), envelope, { durable })
     } catch (error) {
       throw new TaskPersistenceError(error instanceof Error ? error.message : undefined)
     }

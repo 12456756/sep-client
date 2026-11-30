@@ -26,24 +26,33 @@ export function useScheduledTasks(api: ElectronAPI = window.electronAPI, scopeKe
     setBinding({ api, scopeKey, client: active })
     let disposed = false
     let refreshing = false
+    let refreshQueued = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const refresh = async () => {
-      if (disposed || refreshing) return
+      if (disposed || document.hidden) return
+      if (refreshing) { refreshQueued = true; return }
       if (timer) clearTimeout(timer)
       refreshing = true
-      try { if (!document.hidden) await active.refresh() }
+      try {
+        do {
+          refreshQueued = false
+          await active.refresh()
+        } while (refreshQueued && !disposed && !document.hidden)
+      }
       finally {
         refreshing = false
         if (!disposed) timer = setTimeout(() => { void refresh() }, 3000)
       }
     }
     const visible = () => { if (!document.hidden) void refresh() }
+    const unsubscribe = api.onScheduledCreationsChanged?.(() => { void refresh() })
     document.addEventListener('visibilitychange', visible)
     void refresh()
     return () => {
       disposed = true
       if (timer) clearTimeout(timer)
       document.removeEventListener('visibilitychange', visible)
+      unsubscribe?.()
       active.dispose()
     }
   }, [api, scopeKey, enabled])

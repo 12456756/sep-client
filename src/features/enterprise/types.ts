@@ -158,7 +158,7 @@ export interface WorkMessage {
 export interface WorkDeliverable {
   id: string;
   name: string;
-  category?: 'intermediate' | 'final';
+  category?: 'intermediate' | 'final' | 'unverified';
   /** 文件在本机的完整路径，仅用于展示；文件操作由主进程按产物标识解析。 */
   path: string;
   note: string;
@@ -186,6 +186,7 @@ export interface WorkItem {
   modelId?: string;
   executionGroup?: { rootTaskId: string; number: number };
   scheduledOrigin?: import('../../shared/scheduled-tasks').ScheduledOrigin;
+  fromWechat?: true;
   knowledge?: KnowledgeSelection;
   recordKey?: string;
   planningDraft?: import('../../shared/auto-planning').PlanningRecordSummary;

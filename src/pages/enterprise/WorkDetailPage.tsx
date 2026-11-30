@@ -1,7 +1,7 @@
 /** 会话显示对话，编排显示实时节点消息；结果和工作信息按需查看。 */
 
 import {
-  AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Copy, FileOutput, History, Inbox, Info, LoaderCircle,
+  AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Copy, FileOutput, History, Inbox, Info, LoaderCircle, MessageCircle,
   RotateCcw, Sparkles, StopCircle, Trash2, X, XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +9,7 @@ import { Empty, StepStateChip } from '../../components/enterprise/atoms';
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace';
 import { ArrangementTranscript } from '../../components/enterprise/arrange/ArrangementTranscript';
 import { WorkConversation } from '../../components/enterprise/WorkTalkDrawer';
+import { WechatConversationAttachments } from '../../components/enterprise/WechatConversationAttachments';
 import { InlineFileApproval } from '../../components/enterprise/InlineFileApproval';
 import { IconHint } from '../../components/enterprise/IconHint';
 import { WorkStatusIcon, WorkTypeTag } from '../../components/enterprise/WorkIndicators';
@@ -168,6 +169,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
         <WorkTypeTag workType={work.workType} />
         <h1>{work.title}</h1>
         <div className="ent-wk-head-actions">
+          {isConversation && !origin && !work.fromWechat ? <WechatConversationAttachments taskId={work.id} /> : null}
           <IconHint label="产出结果" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看产出结果" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'results'} onClick={() => openInspector('results')}><FileOutput size={16} aria-hidden /></button></IconHint>
           {isConversation ? <IconHint label="工作过程" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作过程" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'process'} onClick={() => openInspector('process')}><LoaderCircle size={16} aria-hidden /></button></IconHint> : null}
           <IconHint label="工作信息" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作信息" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'info'} onClick={() => openInspector('info')}><Info size={16} aria-hidden /></button></IconHint>
@@ -179,10 +181,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       <div className={`ent-wk-infobar${isConversation ? '' : ' ent-wk-infobar-flow'}`}>
         {isConversation || !team.length ? (
           <span className="ent-wk-infobar-who">
-            <EmployeeFace employee={team[0]} name={work.currentEmployeeName} size="sm" round />
+            {work.fromWechat ? <MessageCircle className="wechat-logo" size={18} aria-hidden /> : <EmployeeFace employee={team[0]} name={work.currentEmployeeName} size="sm" round />}
             <span>
               <strong>{team[0]?.name ?? work.currentEmployeeName}</strong>
-              <small>{team[0]?.roleName ?? '硅基员工'}</small>
+              <small>{work.fromWechat ? '微信连接器' : team[0]?.roleName ?? '硅基员工'}</small>
             </span>
           </span>
         ) : (
@@ -210,7 +212,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       <div className="ent-wk-detail">
         {/* 主轴：两种工作类型都以内容为主体，内部滚动 */}
         <div className="ent-wk-detail-main">
-          {!origin && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />}
+          {!origin && !work.fromWechat && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />}
           {!origin && work.kind === 'flow' ? <FailedNodeActions work={work} busy={workspace.busy} onRetry={workspace.retryWork} /> : null}
           {scheduledIssue && <section className="ent-flow-act danger ent-failure-notice" aria-label="定时执行异常">
             <div className="ent-failure-row">
@@ -261,7 +263,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             <WorkSkills work={work} scopeKey={workspace.attachmentScopeKey} visible={panel === 'skills'} />
           </section>
           <section className="ent-panel ent-wk-inspector-content ent-wk-results-content" aria-label="产出结果" hidden={panel !== 'results'}>
-            <FileAttachmentTarget.Provider value={isConversation ? addFromResults : null}>
+            <FileAttachmentTarget.Provider value={isConversation && !work.fromWechat ? addFromResults : null}>
             {isConversation ? <MediaArtifactsPanel taskId={work.id} retryRunId={work.lastRunId} visible={panel === 'results'} onSummary={handleMediaSummary} presentation="results" /> : null}
             {!isConversation && panel === 'results' && work.arrangementExecution?.media?.length ? <ArrangementMediaPanel media={work.arrangementExecution.media} deliverables={work.deliverables} /> : null}
             {work.deliverables.length ? (
@@ -278,7 +280,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             ) : showEmptyResults ? <div className="ent-wk-results-empty" role="status">
               <span><Inbox size={18} aria-hidden /></span>
               <strong>暂无产出结果</strong>
-              <p>该工作还没有生成可查看的文件。</p>
+              <p>该工作目前没有可查看的文件。</p>
             </div> : null}
             </FileAttachmentTarget.Provider>
           </section>
@@ -584,11 +586,11 @@ function WorkActivityRow({ activity }: { activity: WorkActivity }) {
 function groupDeliverables(files: WorkItem['deliverables'], isConversation: boolean): Array<{ key: string; title: string; files: WorkItem['deliverables'] }> {
   const groups: Array<{ key: string; title: string; files: WorkItem['deliverables'] }> = [];
   if (!isConversation) {
-    for (const category of ['final', 'intermediate'] as const) {
+    for (const category of ['final', 'intermediate', 'unverified'] as const) {
       const categorizedFiles = files.filter(file => file.category === category);
       if (categorizedFiles.length) groups.push({
         key: category,
-        title: category === 'final' ? '最终产物' : '中间产物',
+        title: category === 'final' ? '最终产物' : category === 'intermediate' ? '中间产物' : '已产出 · 未验收',
         files: categorizedFiles,
       });
     }

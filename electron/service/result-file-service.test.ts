@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { ResultFileService } from './result-file-service'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { OpenResultFile, ResultActionFile } from '../data/result-file-store'
+import { resultFileActionSchema } from '../../src/shared/result-files'
 
 const input = { taskId: 'task', nodeId: 'node', deliverableId: 'file' }
 function fixture(actionFile: ResultActionFile = { path: '/workspace/final.mp4', name: 'final.mp4', version: '1' }) {
@@ -113,4 +114,65 @@ test('opens an authorized, correctly typed attachment copy and never launches ex
     const unsafe = fixture({ path: join(root, name), name: 'brief.pdf', version: '1' })
     await assert.rejects(unsafe.service.openDefault(input, async () => assert.fail('Shell must not be invoked')))
   }
+})
+
+test('open-with accepts only a result identity and skips the picker for unsafe types', async () => {
+  assert.ok(resultFileActionSchema.safeParse({ action: 'open-with', file: input }).success)
+  for (const extra of [{ path: '/some/file.txt' }, { app: '/some/app' }]) {
+    assert.equal(resultFileActionSchema.safeParse({ action: 'open-with', file: { ...input, ...extra } }).success, false)
+    assert.equal(resultFileActionSchema.safeParse({ action: 'open-with', file: input, ...extra }).success, false)
+  }
+  const blocked = fixture({ path: '/workspace/run.exe', name: 'result.txt', version: '1' })
+  await assert.rejects(blocked.service.openWith(input, async () => assert.fail('Must not open the picker')), { code: 'INVALID_ARGUMENT' })
+})
+
+test('open-with discards a temporary copy on cancellation and retains it after launch', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-result-open-with-'))
+  const source = join(root, 'source')
+  await writeFile(source, 'verified copy')
+  const f = fixture({ path: source, name: '成果.txt', version: '1', temporaryOpen: true })
+  t.after(async () => { f.service.clear(); await rm(root, { recursive: true, force: true }) })
+  let cancelledCopy = '', openedCopy = ''
+  assert.equal(await f.service.openWith(input, async path => {
+    cancelledCopy = path
+    assert.match(path, /\.txt$/)
+    assert.equal(await readFile(path, 'utf8'), 'verified copy')
+    return false
+  }), false)
+  await assert.rejects(readFile(cancelledCopy), { code: 'ENOENT' })
+  assert.equal(await f.service.openWith(input, async (path, _signal, recheck) => {
+    await recheck()
+    openedCopy = path
+    return true
+  }), true)
+  assert.equal(await readFile(openedCopy, 'utf8'), 'verified copy')
+})
+
+test('open-with prevents overlapping pickers and aborts pending selection on scope cleanup', async () => {
+  const f = fixture()
+  let start!: () => void
+  const pickerOpened = new Promise<void>(resolve => { start = resolve })
+  const pending = f.service.openWith(input, async (_path, signal) => new Promise<boolean>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    start()
+  }))
+  await pickerOpened
+  await assert.rejects(f.service.openWith(input, async () => assert.fail('Only one picker may open')), { code: 'INVALID_STATE' })
+  const rejected = assert.rejects(pending, { code: 'AUTH_REQUIRED' })
+  f.service.clear()
+  await rejected
+  assert.equal(await f.service.openWith(input, async () => false), false)
+})
+
+test('open-with rechecks the result version before a separate app launch', async () => {
+  const file = { path: '/workspace/meeting.txt', name: 'meeting.txt', version: '1' }
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const service = new ResultFileService({ scope: { currentScope: () => owner }, store: {
+    async open() { throw new Error('Unexpected preview') }, async revealPath() { return file.path }, async actionFile() { return { ...file } },
+  }, reveal: () => undefined })
+  await assert.rejects(service.openWith(input, async (_path, _signal, recheck) => {
+    file.version = '2'
+    await recheck()
+    assert.fail('A replaced file must not be opened')
+  }), { code: 'INVALID_STATE' })
 })

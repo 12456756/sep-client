@@ -29,6 +29,7 @@ import { describeError } from '../common/redact'
 import { logger } from '../common/logger'
 import { appError } from '../errors/app-error'
 import { silentTaskNotifier, type TaskNotifier } from './task-notifier'
+import { wechatTaskOrigin } from '../domain/wechat-inbox'
 
 const log = logger.child('task-manager')
 
@@ -58,6 +59,7 @@ type Task = ClientTask
 function cloneTask(task: Task): Task {
   return { ...task,
     ...(task.scheduledOrigin ? { scheduledOrigin: { ...task.scheduledOrigin } } : {}),
+    ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
     ...(task.fileSaveIntents ? { fileSaveIntents: structuredClone(task.fileSaveIntents) } : {}),
     ...(task.externalFileReceipts ? { externalFileReceipts: structuredClone(task.externalFileReceipts) } : {}),
@@ -390,67 +392,82 @@ export class TaskManager {
     prompt: string,
     workDir?: string,
     subscriptionId: string | null = null,
-    reserved?: string | { id: string; origin: import('../../src/shared/scheduled-tasks').ScheduledOrigin },
+    reserved?: string | { id: string; origin: import('../../src/shared/scheduled-tasks').ScheduledOrigin }
+      | { id: string; wechat: NonNullable<ClientTask['wechatOrigin']>; assertCurrent: () => void },
   ): Promise<Task> {
     const user = await this.requireCurrentUser()
     const generation = this.generation
     this.assertCurrentScope(user, generation)
-    const reservation = typeof reserved === 'object' ? reserved : undefined
+    const reservation = typeof reserved === 'object' && 'origin' in reserved ? reserved : undefined
+    const connector = typeof reserved === 'object' && 'wechat' in reserved ? reserved : undefined
+    const wechat = connector ? wechatTaskOrigin.parse(connector.wechat) : undefined
+    connector?.assertCurrent()
     const id = typeof reserved === 'object' ? reserved.id : reserved ?? randomUUID()
     assertSafeId(id, 'taskId')
-    if (reservation) {
+    const matchesReservation = (existing: Task) => wechat
+      ? existing.wechatOrigin?.bindingId === wechat.bindingId && existing.wechatOrigin.modelId === wechat.modelId && existing.subscriptionId === subscriptionId
+      : !!reservation && existing.scheduledOrigin?.occurrenceId === reservation.origin.occurrenceId && existing.scheduledOrigin.definitionId === reservation.origin.definitionId
+    if (reservation || connector) {
       const existing = this.tasks.get(id)
       if (existing) {
-        if (existing.scheduledOrigin?.occurrenceId !== reservation.origin.occurrenceId || existing.scheduledOrigin.definitionId !== reservation.origin.definitionId) throw new TaskAdmissionError('Reserved task belongs to another occurrence.')
+        if (!matchesReservation(existing)) throw new TaskAdmissionError('Reserved task belongs to another origin.')
         return cloneTask(existing)
       }
     } else if (this.tasks.has(id)) throw new TaskScopeError('Task already exists.')
     const explicit = workDir?.trim()
     const assert = () => this.assertCurrentScope(user, generation)
-    const generated = explicit ? undefined : await this.generatedWorkspace?.prepareDefaultWorkspace(user, id, assert).catch(cause => {
+    const generated = explicit || wechat ? undefined : await this.generatedWorkspace?.prepareDefaultWorkspace(user, id, assert).catch(cause => {
       assert()
       throw appError('INVALID_STATE', { message: '生成文件保存位置不可用，请重新连接或在设置中选择其他文件夹。', cause })
     })
-    const configured = explicit || generated ? null : await this.defaultWorkspaceSettings.read()
-    const names = explicit || generated || configured ? undefined : await this.workspaceDirectories.resolve(user, this.currentWorkspaceNames)
+    const configured = explicit || generated || wechat ? null : await this.defaultWorkspaceSettings.read()
+    const names = explicit || generated || configured || wechat ? undefined : await this.workspaceDirectories.resolve(user, this.currentWorkspaceNames)
     this.assertCurrentScope(user, generation)
-    const resolvedWorkDir = explicit || generated || (configured ? join(configured, id) : this.paths.defaultWorkspaceDir(user, id, names))
-    if (!generated) await mkdir(resolvedWorkDir, { recursive: true })
+    const resolvedWorkDir = wechat ? null : explicit || generated || (configured ? join(configured, id) : this.paths.defaultWorkspaceDir(user, id, names))
+    if (resolvedWorkDir && !generated) await mkdir(resolvedWorkDir, { recursive: true })
     const task: Task = {
       id, title, prompt, status: TaskStatus.PENDING, workDir: resolvedWorkDir,
       createdAt: Date.now(), startedAt: null, completedAt: null, error: null, files: [], logs: [],
       ownerId: user.memberId, ownerEnterpriseId: user.enterpriseId,
       subscriptionId, activeRunId: null,
       ...(reservation ? { scheduledOrigin: { ...reservation.origin } } : {}),
+      ...(wechat ? { wechatOrigin: wechat } : {}),
     }
     let persistedTask = task
     try {
       await this.commit(nextTasks => {
+        connector?.assertCurrent()
         const existing = nextTasks.get(task.id)
         if (existing) {
-          if (!reservation || existing.scheduledOrigin?.occurrenceId !== reservation.origin.occurrenceId
-            || existing.scheduledOrigin.definitionId !== reservation.origin.definitionId) throw new TaskAdmissionError('Task already exists.')
+          if (!matchesReservation(existing)) throw new TaskAdmissionError('Task already exists.')
           persistedTask = existing
           return
         }
         nextTasks.set(task.id, task)
       }, generation)
     } catch (error) {
-      if (!explicit && !generated && !this.tasks.has(id)) await rm(resolvedWorkDir, { recursive: true, force: true }).catch(() => undefined)
+      if (resolvedWorkDir && !explicit && !generated && !this.tasks.has(id)) await rm(resolvedWorkDir, { recursive: true, force: true }).catch(() => undefined)
       throw error
     }
     this.notifyTaskUpdate(task.id)
     return cloneTask(persistedTask)
   }
 
-  async admitTask(taskId: string, runId: string, guard?: () => void): Promise<void> {
+  async admitTask(taskId: string, runId: string, guard?: () => void, wechatBindingId?: string): Promise<void> {
     await this.requireTask(taskId)
     await this.commit(nextTasks => {
       guard?.()
       const nextTask = nextTasks.get(taskId)
       if (!nextTask) throw new TaskScopeError('Task not found.')
+      if (nextTask.wechatOrigin?.bindingId !== wechatBindingId || (wechatBindingId && !guard)) throw new TaskAdmissionError()
       if (nextTask.activeRunId) throw new TaskAdmissionError()
       if (nextTask.scheduledAdmission) throw new TaskAdmissionError('Scheduled occurrence was already admitted.')
+      if (wechatBindingId && nextTask.status !== TaskStatus.PENDING) {
+        assertTaskTransition(nextTask.status, TaskStatus.PENDING)
+        nextTask.status = TaskStatus.PENDING
+        nextTask.startedAt = null
+        nextTask.completedAt = null
+      }
       if (nextTask.status !== TaskStatus.PENDING) {
         throw new TaskAdmissionError(`Task cannot be admitted while it is ${nextTask.status}.`)
       }
@@ -472,7 +489,7 @@ export class TaskManager {
     let changed = false
     await this.commit(nextTasks => {
       const task = nextTasks.get(taskId)
-      if (!task || task.status !== TaskStatus.PENDING || task.activeRunId !== null) return
+      if (!task || task.wechatOrigin || task.status !== TaskStatus.PENDING || task.activeRunId !== null) return
       task.executionHealth = 'start-failed'
       task.startFailureAt = Date.now()
       task.error = safeError
@@ -488,6 +505,7 @@ export class TaskManager {
     await this.commit(nextTasks => {
       const task = nextTasks.get(taskId)
       if (!task) throw new TaskScopeError('Task not found.')
+      if (task.wechatOrigin) throw new TaskAdmissionError('WeChat conversations cannot switch employee.')
       if (task.activeRunId || isTaskExecutionStatus(task.status)) {
         throw new TaskAdmissionError('A running task cannot switch employee.')
       }

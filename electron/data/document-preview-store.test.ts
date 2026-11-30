@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { DocumentPreviewStore } from './document-preview-store'
+import { listArrangementOutputFiles } from './arrangement-output-files'
+import { ResultFileStore } from './result-file-store'
 import { WorkPlanStore } from './work-plan-store'
 import { ArrangementCheckpointStore, type ArrangementCheckpoint } from './arrangement-checkpoint-store'
 import type { WorkPlan } from '../domain/arrangement-plan'
@@ -119,6 +121,42 @@ test('conversation previews read registered task files without requiring a DAG o
   assert.notEqual(second?.version, first.version)
   const relative = await f.store.readConversation(f.owner, { ...f.task, files: ['report.MD'] }, 'task-file-0')
   assert.equal(relative?.version, second?.version)
+})
+
+test('a failed scheduled occurrence exposes its actual output files without final delivery receipts', async t => {
+  const f = await conversationFixture(t)
+  const workDir = join(await realpath(f.root), 'scheduled-occurrence')
+  const outputDir = join(workDir, '成果', 'run', '2026-11-30')
+  await mkdir(outputDir, { recursive: true })
+  const article = join(outputDir, '今日公众号文章.md')
+  await writeFile(article, '# article')
+  await writeFile(join(outputDir, '朋友圈文案.md'), 'draft')
+  await writeFile(join(outputDir, 'cover.png.part'), 'incomplete')
+  await mkdir(join(workDir, '.pi-runs'))
+  await writeFile(join(workDir, '.pi-runs', 'session.json'), 'private')
+  await symlink(f.workspace, join(workDir, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')
+  const task: TaskReadView = { ...f.task, workDir, status: 'failed', files: [article, f.path], activeRunId: null,
+    workType: { state: 'resolved', kind: 'arrangement' }, scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' } }
+  const files = await listArrangementOutputFiles(task)
+  assert.deepEqual(files.map(file => file.path).sort(), ['成果/run/2026-11-30/今日公众号文章.md', '成果/run/2026-11-30/朋友圈文案.md'])
+  const articleId = files.find(file => file.path.endsWith('今日公众号文章.md'))!.id
+  const preview = await f.store.readConversation(f.owner, task, articleId)
+  assert.equal(preview?.bytes.toString(), '# article')
+  assert.equal(preview?.source, 'arrangement-output')
+  const resultFiles = new ResultFileStore(f.root, f.store, async () => task)
+  assert.equal(await resultFiles.revealPath(f.owner, { taskId: task.id, fileId: articleId }), article)
+  assert.equal(await f.store.getConversationPath({ ...f.owner, memberId: 'other' }, task, articleId), null)
+  assert.equal(await f.store.getConversationPath(f.owner, task, `output-${'a'.repeat(64)}`), null)
+  await rename(article, join(outputDir, 'renamed.md'))
+  assert.equal(await f.store.getConversationPath(f.owner, task, articleId), null)
+  assert.deepEqual(await listArrangementOutputFiles({ ...task, workDir: f.workspace, files: [] }), [])
+})
+
+test('a shared arrangement workspace exposes registered files only', async t => {
+  const f = await conversationFixture(t)
+  await writeFile(join(f.workspace, 'unrelated.md'), 'not an output')
+  const files = await listArrangementOutputFiles({ ...f.task, files: ['report.MD', f.path, 'missing.md'] })
+  assert.deepEqual(files.map(file => file.path), ['report.MD'])
 })
 
 test('external conversation preview verifies the receipt, not the name or directory alone', async t => {

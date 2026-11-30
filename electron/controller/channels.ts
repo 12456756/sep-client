@@ -56,6 +56,17 @@ export const INVOKE_CHANNELS = {
   CONNECTOR_QQ_MAIL_CONNECT: 'connector:qq-mail-connect',
   CONNECTOR_GITHUB_CONNECT: 'connector:github-connect',
   CONNECTOR_DISCONNECT: 'connector:disconnect',
+  WECHAT_STATE: 'connector:wechat-state',
+  WECHAT_BEGIN: 'connector:wechat-begin',
+  WECHAT_POLL: 'connector:wechat-poll',
+  WECHAT_BACKUP: 'connector:wechat-backup',
+  WECHAT_CANCEL: 'connector:wechat-cancel',
+  WECHAT_CONFIRM: 'connector:wechat-confirm',
+  WECHAT_DISCONNECT: 'connector:wechat-disconnect',
+  WECHAT_MEDIA_LIST: 'connector:wechat-media-list',
+  WECHAT_MEDIA_SAVE: 'connector:wechat-media-save',
+  WECHAT_MEDIA_SEND: 'connector:wechat-media-send',
+  WECHAT_WORKSPACE: 'connector:wechat-workspace',
   KNOWLEDGE_CANCEL: 'knowledge:cancel',
   SPEECH_PERMISSION: 'speech:permission',
   SPEECH_SET_ENABLED: 'speech:set-enabled',
@@ -177,6 +188,7 @@ export const INVOKE_CHANNELS = {
   ARRANGE_REFRESH_REPLACEMENT_ACCESS: 'arrange:refresh-replacement-access',
   UTIL_SELECT_DIRECTORY: 'util:select-directory',
   WORKSPACE_GET_DEFAULT_DIRECTORY: 'workspace:get-default-directory',
+  WORKSPACE_PREPARE_DIRECTORY: 'workspace:prepare-directory',
   RESULT_ARCHIVE_SETTINGS: 'result-archive:settings',
   LOCAL_MEDIA_SETTINGS: 'local-media:settings',
   WORKSPACE_SELECT_DEFAULT_DIRECTORY: 'workspace:select-default-directory',
@@ -204,6 +216,7 @@ export const EVENT_CHANNELS = {
   TASK_LIST_UPDATED: 'task:list-updated',
   ARRANGEMENT_PLANNING_EVENT: 'arrangement:planning-event',
   ARRANGEMENT_RECORD_CHANGED: 'arrangement:record-changed',
+  SCHEDULE_CREATIONS_CHANGED: 'schedule:creations-changed',
 } as const
 
 export type InvokeChannel = (typeof INVOKE_CHANNELS)[keyof typeof INVOKE_CHANNELS]

@@ -11,6 +11,9 @@ import type { LocalMediaProgress } from '../../src/shared/local-media-progress'
 import { exportPlan, verifyExport } from './local-media-export'
 import { localMediaCandidates } from './local-media-analysis'
 import { ConversationArtifactStore } from '../data/conversation-artifact-store'
+import { effectivePermissionPolicy } from '../domain/arrangement-plan'
+import { bindConversationMediaPath } from './conversation-media-path'
+import { runtimeFileToolPolicy } from './file-tool-policy'
 
 test('local media only accepts attachment references and the fixed operation parameters', () => {
   assert.ok(!localMediaOperation.safeParse({ operation: 'trim', attachmentId: 'x', start: 0, end: 1, argv: [] }).success)
@@ -68,6 +71,45 @@ test('a file within its byte limit is still rejected if truncated, silent or mis
 const bin = process.env.SEP_LOCAL_MEDIA_DEV_DIR
 const skipNative = !bin || !localMediaTarget(process.platform, process.arch)
 const ffmpegName = localMediaExecutable('ffmpeg')
+
+test('a path-only message can import, probe and edit a video outside the workspace with full file access', { skip: skipNative }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-media-test-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const scratch = join(root, '临时 空间')
+  const workspace = join(root, '对话工作区')
+  await Promise.all([mkdir(scratch), mkdir(workspace)])
+  const store = new ConversationArtifactStore()
+  const artifact = await store.prepare(workspace, 'path-test')
+  assert.equal(artifact.status, 'ready')
+  const source = join(root, '有声 正文.mp4')
+  execFileSync(join(bin!, ffmpegName), ['-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=s=160x90:r=24:d=5',
+    '-f', 'lavfi', '-i', 'sine=duration=5', ...localMediaH264Args('300k'), '-c:a', 'aac', source])
+  const original = await readFile(source)
+  const pasted = process.platform === 'win32' ? `/${source.replaceAll('\\', '/')}` : source
+  const runtime = new LocalMediaRuntime(bin!, async () => scratch)
+  const options = { attachments: [], resolveAttachment: async () => undefined, assertActive: (signal?: AbortSignal) => signal?.throwIfAborted(),
+    checkArtifact: async () => (await store.prepare(workspace, 'path-test')).status === 'ready', runSignal: new AbortController().signal,
+    artifactPath: join(workspace, artifact.relativePath), artifactRelativePath: artifact.relativePath, authorize: async () => true }
+  const policy = runtimeFileToolPolicy(effectivePermissionPolicy({ preset: 'full-local' }), workspace, { fullFileAccess: true })
+  const host = runtime.bind({ ...options, readPathSource: bindConversationMediaPath(`${pasted}删除这个 MP4 的前两秒`, policy) })
+  t.after(() => host.dispose())
+  assert.equal(host.pathImport, true)
+  const { attachmentId, displayName, kind } = await host.execute({ operation: 'import_path', path: pasted }) as { attachmentId: string; displayName: string; kind: string }
+  assert.equal(displayName, '有声 正文.mp4')
+  assert.equal(kind, 'video')
+  assert.match(attachmentId, /^path_[a-f0-9]+$/)
+  assert.equal((await host.execute({ operation: 'probe', attachmentId }) as { durationSeconds: number }).durationSeconds, 5)
+  const { file, durationSeconds } = await host.execute({ operation: 'trim', attachmentId, start: 2, end: 5 }) as { file: string; durationSeconds: number }
+  assert.ok(Math.abs(durationSeconds - 3) < 0.05)
+  assert.deepEqual(await store.scan(workspace, 'path-test'), [file])
+  assert.deepEqual(await readFile(source), original)
+  const nextTurn = runtime.bind(options)
+  t.after(() => nextTurn.dispose())
+  await assert.rejects(nextTurn.execute({ operation: 'import_path', path: pasted }), /不允许从路径导入/)
+  await assert.rejects(nextTurn.execute({ operation: 'probe', attachmentId }), /添加图片或音视频附件/)
+  await host.dispose()
+  assert.deepEqual(await readdir(scratch), [])
+})
 
 test('native subtitle export preserves a delayed audio timeline, overlaps windows and publishes only completed SRTs', { skip: skipNative }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-media-test-')))

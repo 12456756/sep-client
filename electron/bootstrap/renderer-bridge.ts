@@ -28,24 +28,60 @@ export class RendererBridge implements RendererPort {
     if (!window || window.isDestroyed()) return
 
     const contents = window.webContents
-    const publishExpansion = () => {
-      if (this.currentWindow() !== window || contents.isDestroyed()) return
-      this.send(EVENT_CHANNELS.WINDOW_EXPANDED_CHANGED, window.isMaximized() || window.isFullScreen())
+    let expanded = window.isMaximized() || window.isFullScreen()
+    let lastPublished: boolean | undefined
+    let htmlFullscreen = false
+    let restoringFromHtmlFullscreen = false
+    let pendingExpansion: NodeJS.Immediate | undefined
+    const scheduleExpansion = () => {
+      if (pendingExpansion) return
+      // Native events can precede both the HTML event and the new window state.
+      pendingExpansion = setImmediate(() => {
+        pendingExpansion = undefined
+        if (this.currentWindow() !== window || contents.isDestroyed()) return
+        const fullscreen = window.isFullScreen()
+        if (!htmlFullscreen && !(restoringFromHtmlFullscreen && fullscreen)) {
+          expanded = window.isMaximized() || fullscreen
+          restoringFromHtmlFullscreen = false
+        }
+        if (expanded === lastPublished) return
+        lastPublished = expanded
+        this.send(EVENT_CHANNELS.WINDOW_EXPANDED_CHANGED, expanded)
+      })
     }
-    window.on('maximize', publishExpansion)
-    window.on('unmaximize', publishExpansion)
-    window.on('enter-full-screen', publishExpansion)
-    window.on('leave-full-screen', publishExpansion)
+    const enterHtmlFullscreen = () => { htmlFullscreen = true }
+    const leaveHtmlFullscreen = () => {
+      htmlFullscreen = false
+      // On some platforms the native exit finishes after the HTML event.
+      restoringFromHtmlFullscreen = true
+      scheduleExpansion()
+    }
+    window.on('maximize', scheduleExpansion)
+    window.on('unmaximize', scheduleExpansion)
+    // Windows can restore the window after HTML fullscreen without emitting unmaximize.
+    window.on('resize', scheduleExpansion)
+    window.on('enter-full-screen', scheduleExpansion)
+    window.on('leave-full-screen', scheduleExpansion)
+    window.on('enter-html-full-screen', enterHtmlFullscreen)
+    window.on('leave-html-full-screen', leaveHtmlFullscreen)
     // Preload starts afresh on reload, including when the window is already expanded.
-    contents.on('did-finish-load', publishExpansion)
+    const onLoad = () => {
+      lastPublished = undefined
+      scheduleExpansion()
+    }
+    contents.on('did-finish-load', onLoad)
     this.stopWatchingExpansion = () => {
+      if (pendingExpansion) clearImmediate(pendingExpansion)
       if (!window.isDestroyed()) {
-        window.removeListener('maximize', publishExpansion)
-        window.removeListener('unmaximize', publishExpansion)
-        window.removeListener('enter-full-screen', publishExpansion)
-        window.removeListener('leave-full-screen', publishExpansion)
+        window.removeListener('maximize', scheduleExpansion)
+        window.removeListener('unmaximize', scheduleExpansion)
+        window.removeListener('resize', scheduleExpansion)
+        window.removeListener('enter-full-screen', scheduleExpansion)
+        window.removeListener('leave-full-screen', scheduleExpansion)
+        window.removeListener('enter-html-full-screen', enterHtmlFullscreen)
+        window.removeListener('leave-html-full-screen', leaveHtmlFullscreen)
       }
-      if (!contents.isDestroyed()) contents.removeListener('did-finish-load', publishExpansion)
+      if (!contents.isDestroyed()) contents.removeListener('did-finish-load', onLoad)
     }
   }
 
@@ -88,6 +124,10 @@ export class RendererBridge implements RendererPort {
 
   planningRecordChanged(change: PlanningRecordChange): void {
     this.send(EVENT_CHANNELS.ARRANGEMENT_RECORD_CHANGED, change)
+  }
+
+  scheduledCreationsChanged(): void {
+    this.send(EVENT_CHANNELS.SCHEDULE_CREATIONS_CHANGED)
   }
 
   approvalRequest(request: ToolAuthorizationRequest): void {

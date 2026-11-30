@@ -11,6 +11,7 @@ import type { MediaAssetView, MediaGenerationInput, MediaJobView, MediaPreview, 
 import type { VideoGenerationInput, VideoJobView, VideoTaskView } from './video-host'
 import type { EnterpriseOrganization } from './platform-supplement-contracts'
 import type { ModelCatalogEntry } from './model-catalog-contracts'
+import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
 import type { MultimediaSettings } from './multimedia-settings'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
 import type {
@@ -312,6 +313,17 @@ export interface WindowChromeRuntime {
 
 export interface ElectronAPI {
   getConnectorState(id: import('./connectors').ConnectorId): Promise<{ success: boolean; data?: import('./connectors').ConnectorState; error?: IpcError }>
+  getWechatState(): Promise<IpcCommandResult & { data?: WechatConnectorState }>
+  configureWechatWorkspace(taskId: string, enable: boolean): Promise<IpcCommandResult & { data?: WechatConnectorState }>
+  listWechatMedia(taskId: string): Promise<IpcCommandResult & { data?: WechatMediaInfo[] }>
+  saveWechatMedia(taskId: string, id: string): Promise<IpcCommandResult & { cancelled?: boolean }>
+  sendWechatMedia(taskId: string, kind: WechatMediaKind): Promise<IpcCommandResult & { cancelled?: boolean }>
+  beginWechatScan(scanId: string): Promise<IpcCommandResult & { data?: WechatScanDisplay }>
+  pollWechatScan(scanId: string, pin?: string): Promise<IpcCommandResult & { data?: WechatScanProgress }>
+  openWechatBackup(scanId: string): Promise<IpcCommandResult>
+  cancelWechatScan(scanId: string): Promise<IpcCommandResult>
+  confirmWechatBinding(scanId: string, modelId: string, allowScannedAccount: true): Promise<IpcCommandResult & { data?: WechatConnectorState }>
+  disconnectWechat(): Promise<IpcCommandResult>
   connectConnector(id: import('./connectors').ConnectorId): Promise<{ success: boolean; error?: IpcError }>
   connectQQMail(credentials: import('./connectors').QQMailCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectGitHub(credentials: import('./connectors').GitHubCredentials): Promise<{ success: boolean; error?: IpcError }>
@@ -331,6 +343,7 @@ export interface ElectronAPI {
   cancelScheduledCreation: (value: { id: string; expectedRevision: number }) => Promise<IpcCommandResult & { data?: import('./scheduled-creation').ScheduledCreation }>
   deleteScheduledCreation: (value: { id: string; expectedRevision: number }) => Promise<IpcCommandResult & { data?: import('./scheduled-creation').ScheduledCreation }>
   listScheduledTasks: () => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledSnapshot }>
+  onScheduledCreationsChanged: (callback: () => void) => () => void
   interpretScheduleTime: (value: import('./scheduled-tasks').ScheduleTimeRequest) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduleTimeResult }>
   createScheduledTask: (value: { requestId: string; input: import('./scheduled-tasks').ScheduleInput }) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   editScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation & { input: import('./scheduled-tasks').ScheduleInput }) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
@@ -491,6 +504,7 @@ export interface ElectronAPI {
   getTaskStats: () => Promise<TaskStatsResult>
   selectDirectory: (currentPath?: string) => Promise<SelectDirectoryResult>
   getDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
+  prepareDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>
   resultArchiveSettings: (action: 'get' | 'choose' | 'use-default' | 'open') => Promise<IpcCommandResult & { data?: ResultArchiveSettings }>
   localMediaSettings: (action: LocalMediaSettingsAction) => Promise<IpcCommandResult & { data?: LocalMediaSettings }>
   selectDefaultWorkspaceDirectory: () => Promise<DefaultWorkspaceDirectoryResult>

@@ -193,7 +193,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
   })
 }
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const runs = new TaskRunStore(root)
@@ -209,9 +209,13 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const liveSkill = mode === 'skill-alias' || mode === 'skill-alias-changed'
     const missingWorkspaceRead = mode === 'missing-workspace-read'
     const dailyReport = mode === 'daily-report-read-fallback'
+    const dateDirectory = mode === 'date-directory'
+    const dateManifest = [{ id: 'article', path: '成果/2026-11-30/实际标题.md' }, { id: 'social', path: '成果/2026-11-30/朋友圈文案.md' }]
     const reportPath = dailyReport ? '销售1每日统计-20-12-00.md' : missingWorkspaceRead ? '钉钉发送结果.md' : liveSkill ? 'deliverables/金价日报.md' : 'report.txt'
-    const scheduledAt = mode === 'empty-file' || dailyReport ? Date.parse('2026-11-20T04:00:00Z') : 2000
-    const workPlan = mode === 'empty-file' ? { ...plan, instruction: '按本次运行开始时间生成空白文本文件，文件名使用 yyyyMMdd-HHmm.txt。',
+    const scheduledAt = dateDirectory ? Date.parse('2026-11-30T06:00:00Z') : mode === 'empty-file' || dailyReport ? Date.parse('2026-11-20T04:00:00Z') : 2000
+    const workPlan = dateDirectory ? { ...plan, instruction: '保存两份 Markdown，目录按执行当天确定。', deliverables: dateManifest.map(({ id, path }) => ({
+      ...plan.deliverables[0]!, id, format: 'md', path: path.replace('2026-11-30', 'YYYY-MM-DD').replace('实际标题', '今日公众号文章'), scheduledFilenameTime: 'started' as const,
+    })) } : mode === 'empty-file' ? { ...plan, instruction: '按本次运行开始时间生成空白文本文件，文件名使用 yyyyMMdd-HHmm.txt。',
       deliverables: [{ ...plan.deliverables[0], path: 'yyyyMMdd-HHmm.txt', acceptanceCriteria: ['文件大小为 0 字节。'] }] }
       : liveSkill || missingWorkspaceRead || dailyReport ? { ...plan, deliverables: [{ ...plan.deliverables[0],
         path: dailyReport ? '销售1每日统计-dd-HH-mm.md' : reportPath, format: 'md', ...(dailyReport ? { scheduledFilenameTime: 'scheduled' as const } : {}) }] } : plan
@@ -220,13 +224,14 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let requests = 0
     const eventTypes: string[] = []
     const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied'
-    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport
+    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
     const reportContent = 'Verified research findings'
     let aliasAdvertised = false
     let leakedSkillPath = false
     let readSkillContent = false
     let sawMissingFile = false
+    let sawExpandedDatePath = false
     const queryCalls: string[][] = []
     const readResponses: string[] = []
     let recordedSkillLabel: unknown
@@ -257,6 +262,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           if (round === 1) {
             aliasAdvertised = payload.includes('@skill/report-research')
             leakedSkillPath = payload.includes('approved-skill')
+            if (dateDirectory) sawExpandedDatePath = payload.includes('成果/2026-11-30/今日公众号文章.md') && payload.includes('成果/2026-11-30/朋友圈文案.md')
             if (mode === 'skill-alias-changed') await writeFile(skillEntry, skillContent + '\nChanged outside this run.')
           }
           if (payload.includes('Unique skill instruction: include verified findings.')) readSkillContent = true
@@ -265,9 +271,10 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
             const body = JSON.parse(payload) as { messages: { role: string; content: string }[] }
             readResponses.push(body.messages.filter(message => message.role === 'tool').at(-1)?.content ?? '')
           }
-          const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: reportPath }] })
+          const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: dateDirectory ? dateManifest : [{ id: 'report', path: reportPath }] })
           // A write prepared before a denied read must not run in the same Pi tool batch.
-          const toolCalls = liveSkill ? round === 1 && mode === 'skill-alias' ? [{ name: 'read', args: { path: '@skill/report-research/../private.txt' } }]
+          const toolCalls = dateDirectory ? round === 1 ? dateManifest.map(({ path }) => ({ name: 'write', args: { path, content: reportContent } })) : []
+            : liveSkill ? round === 1 && mode === 'skill-alias' ? [{ name: 'read', args: { path: '@skill/report-research/../private.txt' } }]
             : round <= 2 ? [{ name: 'read', args: { path: '@skill/report-research' } }]
               : round === 3 ? [{ name: 'write', args: { path: reportPath, content: reportContent } }] : []
             : missingWorkspaceRead ? round === 1 ? [{ name: 'read', args: { path: reportPath } }]
@@ -406,7 +413,18 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     }
     await service.scan()
     occurrence = (await service.list()).occurrences[0]
-    assert.equal(occurrence.status, mode === 'success' || mode === 'empty-file' || mode === 'skill-alias' || missingWorkspaceRead || dailyReport ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    assert.equal(occurrence.status, mode === 'success' || mode === 'empty-file' || mode === 'skill-alias' || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    if (dateDirectory) {
+      assert.equal(sawExpandedDatePath, true)
+      assert.equal(validations, 1)
+      assert.ok(!eventTypes.includes('tool_call_blocked'))
+      const task = await tasks.getTask(occurrence.taskId)
+      for (const { path } of dateManifest) assert.equal(await readFile(join(task!.workDir!, path), 'utf8'), reportContent)
+      assert.deepEqual((await workPlans.get(scope, occurrence.taskId))?.nodes[0]?.deliverables?.map(file => file.path),
+        ['成果/2026-11-30/今日公众号文章.md', '成果/2026-11-30/朋友圈文案.md'])
+      assert.deepEqual((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.finalFiles.map(({ id, path }) => ({ id, path })), dateManifest)
+      return
+    }
     if (mode === 'publication-denied' || mode === 'publication-interrupted') {
       assert.equal(occurrence.error?.code, mode === 'publication-denied' ? 'SCHEDULED_OUTPUT_NOT_DELIVERED' : 'SCHEDULED_OUTPUT_UNCERTAIN')
       assert.deepEqual(occurrence.operations?.map(({ tool, target, status }) => ({ tool, target, status })), [{

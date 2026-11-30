@@ -38,7 +38,10 @@ export class TaskCreationGate {
       finish(success) {
         if (finished) return
         finished = true
-        if (!success && taskId) state.failed.add(taskId)
+        if (taskId) {
+          if (success) state.failed.delete(taskId)
+          else state.failed.add(taskId)
+        }
         state.pending.delete(pending)
         state.version += 1
         release()

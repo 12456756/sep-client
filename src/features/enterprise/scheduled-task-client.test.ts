@@ -150,6 +150,28 @@ test('creation progress polls while a command is waiting and ignores a late lowe
   assert.equal(client.getSnapshot().data?.creations?.[0].stage, 'cancelled')
 })
 
+test('everything stays in creation progress until the enabled definition can be shown with the completed record', async () => {
+  const enabling = { ...creation(4, 'enabling'), definitionId: definition.id }
+  const completed = { ...enabling, stage: 'completed' as const, revision: 5 }
+  let data = { ...snapshot, definitions: [definition], creations: [enabling] }
+  const client = new ScheduledTaskClient(async () => ({ success: true, data }))
+  await client.refresh()
+  let finish!: (value: { success: true; data: ScheduledCreation }) => void
+  const sending = client.submitCreation(request, () => new Promise(resolve => { finish = resolve }))
+  assert.equal(client.getSnapshot().pendingCreations[0]?.sending, true)
+  const pairs: Array<[string | undefined, boolean | undefined]> = []
+  client.subscribe(() => {
+    const current = client.getSnapshot().data
+    pairs.push([current?.creations?.[0].stage, current?.definitions[0].enabled])
+  })
+  data = { ...snapshot, definitions: [{ ...definition, enabled: true, revision: 2 }], creations: [completed] }
+  finish({ success: true, data: completed })
+  await sending
+  assert.ok(pairs.every(([stage, enabled]) => stage !== 'completed' || enabled))
+  assert.deepEqual(pairs.at(-1), ['completed', true])
+  assert.deepEqual(client.getSnapshot().pendingCreations, [])
+})
+
 test('ordinary commands do not suppress progress polling', async () => {
   let finish!: () => void
   let reads = 0

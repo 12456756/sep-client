@@ -94,13 +94,21 @@ void app.whenReady().then(async () => {
   invoke('release', service.release.bind(service))
   const revealCalls: unknown[] = []
   invoke('reveal', async (input: Parameters<typeof service.reveal>[0]) => { revealCalls.push(input); await service.reveal(input) })
+  invoke('document-preview', async (input: Parameters<typeof service.withFile>[0]) => service.withFile(input, async file => ({
+    name: file.name, format: 'md', version: file.version, source: 'verified-original', content: { kind: 'markdown', text: await readFile(file.path, 'utf8') },
+  })))
+  const openCalls: Array<{ action: string; path: string }> = []
   invoke('action', async raw => {
     const input = resultFileActionSchema.parse(raw)
-    if (input.action !== 'copy-path') throw new Error('Unexpected fixture action')
-    await service.copyPath(input.file, path => clipboard.writeText(path))
+    if (input.action === 'copy-path') await service.copyPath(input.file, path => clipboard.writeText(path))
+    else if (input.action === 'open') await service.openDefault(input.file, async path => { openCalls.push({ action: input.action, path }); return '' })
+    else if (input.action === 'open-with') return { cancelled: !await service.openWith(input.file, async path => {
+      openCalls.push({ action: input.action, path }); return false
+    }) }
+    else throw new Error('Unexpected fixture action')
   })
   const blockedRequests: string[] = []
-  ipcMain.handle('result-test:state', () => ({ revealed, revealCalls, requests, blockedRequests, imagePath: conversation.imagePath, videoPath: conversation.videoPath }))
+  ipcMain.handle('result-test:state', () => ({ revealed, revealCalls, openCalls, requests, blockedRequests, imagePath: conversation.imagePath, videoPath: conversation.videoPath }))
   ipcMain.handle('result-test:images', (_event, taskId: string) => ({ success: true, data: taskId === 'conversation-test' ? conversation.images
     : taskId === 'conversation-replay-image' ? conversation.replayImages
       : { capabilities: null, unavailableReason: null, assets: [], selectedReferenceIds: [], jobs: [], archived: false } }))

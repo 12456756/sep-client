@@ -11,6 +11,8 @@ import { ConversationRecoveryError } from '../runtime/conversation-recovery-erro
 
 interface Options {
   scope: ScopeSource
+  /** Set only on the queue instance owned by the current WeChat binding. */
+  wechatBindingId?: string
   store: ConversationQueueStorePort
   getTask(taskId: string): Promise<ClientTask | null>
   isBusy?(taskId: string): boolean
@@ -40,6 +42,10 @@ export class ConversationQueueService {
     this.loaded.clear()
   }
 
+  waitForWrites(owner: TaskOwnerScope, taskId: string): Promise<void> {
+    return this.writes.run(JSON.stringify([owner.enterpriseId, owner.memberId, taskId]), async () => {})
+  }
+
   start(): void {
     if (this.controller.signal.aborted) this.controller = new AbortController()
   }
@@ -61,8 +67,8 @@ export class ConversationQueueService {
     void (async () => {
       try {
         const task = await this.options.getTask(taskId)
-        if (!current() || !task || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId
-          || task.status !== 'pending' || task.activeRunId || task.executionHealth === 'start-failed') return
+        if (!current() || !task || task.wechatOrigin || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId
+          || task.status !== 'pending' || !task.prompt.trim() || task.activeRunId || task.executionHealth === 'start-failed') return
         await start(taskId, signal, fullFileAccess)
       } catch (error) {
         if (!current()) return
@@ -97,13 +103,14 @@ export class ConversationQueueService {
       const task = await this.options.getTask(taskId)
       assert()
       if (!task || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId) throw new AppError('NOT_FOUND')
+      if (task.wechatOrigin?.bindingId !== this.options.wechatBindingId) throw new AppError('INVALID_STATE')
       const saved = await this.options.store.get(scope, taskId)
       assert()
       const record: ConversationQueueRecord = saved ?? { version: 1, taskId, owner: { ...scope }, paused: ['failed', 'interrupted', 'paused'].includes(task.status) || task.executionHealth === 'start-failed', entries: [] }
       if (!this.loaded.has(key)) {
         // A new process/login must never replay a previously active message automatically.
         if (saved && record.entries.some(entry => ['waiting', 'active', 'failed'].includes(entry.status))) {
-          record.paused = true
+          record.paused = !this.options.wechatBindingId
           for (const entry of record.entries) if (entry.status === 'active') entry.status = task.lastRunId === entry.runId && task.status === 'completed' ? 'completed' : 'failed'
           await this.options.store.save(scope, record)
           assert()
@@ -148,12 +155,13 @@ export class ConversationQueueService {
     return this.access(taskId, async (record, task) => this.viewOf(record, task))
   }
 
-  async enqueue(taskId: string, input: { id: string; prompt: string; requestKey?: string }, prepare: () => Promise<Partial<Prepared>>): Promise<ConversationQueueView & { queued: boolean }> {
+  async enqueue(taskId: string, input: Pick<ConversationQueueEntry, 'id' | 'prompt' | 'requestKey' | 'wechat'>, prepare: () => Promise<Partial<Prepared>>): Promise<ConversationQueueView & { queued: boolean }> {
     const lifecycle = this.controller.signal
     const view = await this.access(taskId, async (record, task, assert) => {
       const duplicate = record.entries.find(entry => entry.id === input.id)
       if (duplicate) {
-        if (duplicate.prompt !== input.prompt || duplicate.requestKey !== input.requestKey) throw new AppError('INVALID_ARGUMENT')
+        if (duplicate.prompt !== input.prompt || duplicate.requestKey !== input.requestKey || duplicate.wechat?.bindingId !== input.wechat?.bindingId ||
+            duplicate.wechat?.revision !== input.wechat?.revision || duplicate.wechat?.image !== input.wechat?.image) throw new AppError('INVALID_ARGUMENT')
         return { ...this.viewOf(record, task), queued: duplicate.status === 'waiting' }
       }
       if (record.entries.filter(entry => entry.status === 'waiting').length >= CONVERSATION_QUEUE_LIMIT) throw new AppError('CONVERSATION_QUEUE_FULL')
@@ -161,7 +169,7 @@ export class ConversationQueueService {
       assert()
       if (!task.activeRunId && !record.entries.some(entry => ['waiting', 'active', 'failed'].includes(entry.status)) && !['failed', 'interrupted'].includes(task.status) && task.executionHealth !== 'start-failed') record.paused = false
       const queued = !!task.activeRunId || this.initialStarts.has(taskId) || !!this.options.isBusy?.(taskId)
-        || record.paused || task.status === 'pending' && !task.lastRunId || task.executionHealth === 'start-failed'
+        || record.paused || this.awaitingStoredPrompt(task) || task.executionHealth === 'start-failed'
         || record.entries.some(entry => ['waiting', 'active', 'failed'].includes(entry.status))
       record.entries.push({ ...prepared, ...input, runId: input.id, createdAt: Date.now(), status: 'waiting', attachmentNames: prepared.attachmentNames ?? [] })
       await this.options.store.save(record.owner, record)
@@ -176,7 +184,7 @@ export class ConversationQueueService {
 
   private async advance(record: ConversationQueueRecord, task: ClientTask, assert: () => void, signal: AbortSignal, retryFailed = false): Promise<void> {
     if (record.paused || task.activeRunId || this.initialStarts.has(task.id) || this.options.isBusy?.(task.id)
-      || task.status === 'pending' && !task.lastRunId || !retryFailed && task.executionHealth === 'start-failed'
+      || this.awaitingStoredPrompt(task) || !retryFailed && task.executionHealth === 'start-failed'
       || record.entries.some(entry => entry.status === 'active')) return
     const entry = (retryFailed ? record.entries.find(item => item.status === 'failed') : undefined) ?? record.entries.find(item => item.status === 'waiting')
     if (!entry) return
@@ -188,14 +196,19 @@ export class ConversationQueueService {
       assert()
     } catch (error) {
       assert()
-      entry.status = 'failed'; record.paused = true
+      entry.status = 'failed'; record.paused = !this.options.wechatBindingId
       entry.recoveryConfirmationRequired = error instanceof ConversationRecoveryError && error.code === 'RECOVERY_CONFIRMATION_REQUIRED'
       await this.options.store.save(record.owner, record)
       if (!entry.recoveryConfirmationRequired) this.options.onFailure?.(task.id, entry, error, record.owner, task.subscriptionId ?? task.id)
     }
   }
 
-  private drain(taskId: string): Promise<void> {
+  private awaitingStoredPrompt(task: ClientTask): boolean {
+    return !this.options.wechatBindingId && task.status === 'pending' && !task.lastRunId && Boolean(task.prompt.trim())
+  }
+
+  /** The binding owner calls this to drain waiting entries after reconnect; active entries are never replayed. */
+  drain(taskId: string): Promise<void> {
     return this.access(taskId, (record, task, assert, signal) => this.advance(record, task, assert, signal))
   }
 
@@ -216,7 +229,7 @@ export class ConversationQueueService {
       const priorityInterrupt = record.priorityInterruptRunId === runId && task.status === 'interrupted'
       if (record.priorityInterruptRunId === runId) delete record.priorityInterruptRunId
       if (priorityInterrupt) record.paused = false
-      else if (!this.skippedRun(record, task) && ['failed', 'interrupted'].includes(task.status)) record.paused = true
+      else if (!this.options.wechatBindingId && !this.skippedRun(record, task) && ['failed', 'interrupted'].includes(task.status)) record.paused = true
       await this.options.store.save(record.owner, record)
       assert()
       await this.advance(record, task, assert, signal)
@@ -232,9 +245,9 @@ export class ConversationQueueService {
       if (failed?.recoveryConfirmationRequired && !recovery) throw new AppError('RECOVERY_CONFIRMATION_REQUIRED')
       const skipped = !failed && this.skippedRun(record, task)
       if (skipped && options.retryOriginal) throw new AppError('INVALID_STATE', { message: '这轮已跳过，请发送新消息继续对话。' })
-      const unstarted = task.status === 'pending' && !task.lastRunId && task.executionHealth !== 'start-failed'
+      const unstarted = this.awaitingStoredPrompt(task) && task.executionHealth !== 'start-failed'
       const retryOriginal = !skipped && !unstarted && !failed && (['failed', 'interrupted'].includes(task.status) || task.executionHealth === 'start-failed'
-        || options.retryOriginal && !record.entries.some(item => item.status === 'waiting'))
+        || options.retryOriginal && Boolean(task.prompt.trim()) && !record.entries.some(item => item.status === 'waiting'))
       if (failed || retryOriginal) {
         await this.options.assertReplayAllowed?.(record.owner, task, failed?.runId ?? task.lastRunId)
         assert()

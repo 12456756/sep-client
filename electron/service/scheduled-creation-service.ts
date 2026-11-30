@@ -14,6 +14,7 @@ import type { ScheduledTaskService } from './scheduled-task-service'
 import type { AttachmentService } from './attachment-service'
 import type { ConversationCreationReview } from '../runtime/conversation-schedule'
 import { redactText } from '../common/redact'
+import { assertWechatWorkspace } from '../data/wechat-workspace'
 
 type CreationReview = ConversationCreationReview & { reissueSource?: ScheduledCreation; turnId?: string }
 const draftRef = (item: ScheduledCreation): ConversationScheduleDraft => ({ id: item.id, revision: item.revision })
@@ -210,7 +211,11 @@ export class ScheduledCreationService {
     const actionTime = review?.draftAction?.kind === 'review' ? review.draftAction.time : undefined
     if (review && expectedRevision !== undefined && ((!clock && !retry && !proposal && !review.draftAction) || submitted.referenceFiles)) throw new AppError('INVALID_ARGUMENT')
     const signal = review ? AbortSignal.any([controller.signal, review.signal]) : controller.signal
-    const guard = () => { this.assertScope(scope, generation); signal.throwIfAborted() }
+    const localIdentity = review?.localWorkspaceIdentity
+    const guard = () => {
+      this.assertScope(scope, generation); signal.throwIfAborted()
+      if (localIdentity) assertWechatWorkspace({ path: submitted.workDir, identity: localIdentity })
+    }
     const referenceFiles = resumeFromProgress === 'retry' ? undefined : submitted.referenceFiles
     const prior = referenceFiles ? (await this.options.repository.read(scope)).creations?.find(item => item.id === requestId) : undefined
     guard()
@@ -226,6 +231,7 @@ export class ScheduledCreationService {
       const records = data.creations ??= []
       const existing = records.find(item => item.id === requestId)
       if (existing) {
+        if (existing.localWorkspaceIdentity !== localIdentity) throw new AppError('INVALID_STATE')
         if (resumeFromProgress) {
           if (existing.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
           if (scheduledCreationProgressAction(existing) !== resumeFromProgress) throw new AppError('INVALID_STATE')
@@ -261,6 +267,7 @@ export class ScheduledCreationService {
         ...sources, messageWithReferences].slice(-20) : reissue ? history : [messageWithReferences]
       const created: ScheduledCreation = { id: requestId, revision: 1, request: reissue?.request ?? submitted, submissionKey,
         ...(review ? { fromConversation: true } : {}),
+        ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
         ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
         ...(review?.turnId ? { conversationTurnId: review.turnId } : {}),
         ...(sourceIds.length ? { contextSourceTurns: sourceIds } : {}),
@@ -399,6 +406,13 @@ export class ScheduledCreationService {
         if (savedInput.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
         configured = savedInput
       }
+      if (localIdentity) {
+        if (configured.mode !== 'general' || configured.workDir !== submitted.workDir || configured.outputDirectory || configured.actions ||
+            configured.permissions.preset !== 'workspace-edit' || configured.permissions.approvalMode !== 'confirm-each') {
+          throw new AppError('INVALID_ARGUMENT', { message: '微信只能创建使用通用助手的本地定时任务。' })
+        }
+        configured = { ...configured, localWorkspaceIdentity: localIdentity }
+      }
       if (configured.recurrence?.frequency === 'cron' && configured.scheduledAt <= this.now() && !definition) {
         configured = { ...configured, scheduledAt: cronPreview(configured.recurrence.expression, configured.timezone, this.now(), 1)[0]! }
       }
@@ -456,7 +470,7 @@ export class ScheduledCreationService {
       guard()
       if (!linked || linked.stage === 'cancelled') throw new AppError('INVALID_STATE')
       record = linked
-      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal) }
+      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard, { id: record.id, revision: record.revision }) }
       catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_ARGUMENT') throw error
         await change(item => {

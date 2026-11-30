@@ -6,6 +6,7 @@ import { conversationQueueItemSchema } from '../../src/shared/conversation-queue
 import { conversationScheduleDraftActionSchema } from '../../src/shared/scheduled-creation'
 import { diagnoseJsonWithBackup, writeJsonAtomic } from './atomic-file'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
+import { wechatConversationInput } from '../domain/wechat-inbox'
 
 const entrySchema = conversationQueueItemSchema.extend({
   requestKey: z.string().length(64).optional(),
@@ -16,6 +17,7 @@ const entrySchema = conversationQueueItemSchema.extend({
   scheduleDraftAction: conversationScheduleDraftActionSchema.optional(),
   mode: z.enum(['strict', 'confirm_rebuild', 'auto_rebuild_from_task_history']).optional(),
   confirmed: z.boolean().optional(),
+  wechat: wechatConversationInput.optional(),
 })
 const queueSchema = z.object({
   version: z.literal(1), taskId: z.string(), owner: z.object({ memberId: z.string(), enterpriseId: z.string() }),

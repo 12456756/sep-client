@@ -17,6 +17,7 @@ import type { VideoStorePort } from '../domain/video-media'
 import { archiveSourceStamp } from './result-archive-store'
 import { resolveWorkspaceResult } from './workspace-result-path'
 import { resolveConversationResult } from './conversation-result-file'
+import { arrangementOutputVersion, resolveArrangementOutput } from './arrangement-output-files'
 
 type VerifiedVideoStore = VideoStorePort & {
   verifiedAssetPath(scope: { enterpriseId: string; memberId: string; subscriptionId: string }, taskId: string, jobId: string, outputId: string): Promise<string>
@@ -143,6 +144,9 @@ export class ResultFileStore implements ResultFileStorePort {
       return { path, name: `视频${extname(path)}`, format: output.mimeType.slice(output.mimeType.indexOf('/') + 1), version: `${asset.localAssetId}:${output.sha256}:${asset.relativePath}`, expected: { size: output.byteLength, sha256: output.sha256.toLowerCase() } }
     }
     if ('fileId' in input) {
+      const output = await resolveArrangementOutput(scope, task, input.fileId)
+      if (output) return { path: output.path, name: basename(output.path), format: extname(output.path).slice(1).toLowerCase(),
+        version: arrangementOutputVersion(output.stat) }
       const file = await resolveConversationResult(scope, task, input.fileId)
       if (!file) throw new AppError('NOT_FOUND')
       const expected = file.external ? file.receipt : undefined

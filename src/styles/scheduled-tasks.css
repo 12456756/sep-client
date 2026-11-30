@@ -89,6 +89,10 @@
 .ent-sch-nav-new { width: 100%; display: flex; align-items: center; gap: 9px; padding: 10px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ent-ink-2); text-align: left; cursor: pointer; font: inherit; font-size: 14px; }
 .ent-sch-nav-new:hover { background: var(--ent-panel); color: var(--ent-ink); }
 .ent-sch-nav-new[aria-current=page] { background: var(--ent-brand-soft); color: var(--ent-brand); }
+.ent-sch-nav-progress { display: flex; align-items: center; gap: 4px; }
+.ent-sch-nav-progress > .ent-sch-nav-new { flex: 1; min-width: 0; }
+.ent-sch-nav-progress > .ent-sch-close[aria-expanded=false] svg { transform: rotate(-90deg); }
+.ent-sch-nav-progress > .ent-sch-close:hover { background: var(--ent-panel); }
 .ent-sch-nav-scroll { flex: 1; min-height: 0; overflow-y: auto; margin-top: 10px; }
 .ent-sch-nav-row { position: relative; }
 .ent-sch-nav-task { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 11px 10px; margin-bottom: 3px; border: 0; border-radius: 6px; background: transparent; color: var(--ent-ink-2); cursor: pointer; text-align: left; font: inherit; }

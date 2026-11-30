@@ -27,7 +27,7 @@ export interface DocumentPreview {
   name: string
   format: string
   version: string
-  source: 'snapshot' | 'recovered-snapshot' | 'verified-original' | 'conversation-file' | 'attachment'
+  source: 'snapshot' | 'recovered-snapshot' | 'verified-original' | 'conversation-file' | 'arrangement-output' | 'attachment'
   content: DocumentPreviewContent
 }
 

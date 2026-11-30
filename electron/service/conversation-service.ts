@@ -66,6 +66,7 @@ export class ConversationService {
     if (!task || !task.subscriptionId) {
       throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基员工绑定。' })
     }
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE')
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行记录不能追加对话，请在定时任务中处理。' })
     const plan = await this.deps.workPlans?.get(scope, input.taskId)
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
@@ -136,6 +137,7 @@ export class ConversationService {
     }
     const task = await this.deps.taskManager.getTask(taskId)
     if (!task) throw new AppError('NOT_FOUND')
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE')
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行不能中途更换员工，请修改任务配置。' })
     if (task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
     const plan = await this.deps.workPlans?.get(scope, taskId)
@@ -196,6 +198,7 @@ export class ConversationService {
       }
       assertScope()
       const task = await this.deps.taskManager.getTask(taskId)
+      if (task?.wechatOrigin) throw new AppError('INVALID_STATE')
       if (!task) throw new AppError('NOT_FOUND')
       if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行不能中途更换模型，请修改任务配置。' })
       if (task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') {
@@ -231,7 +234,12 @@ export class ConversationService {
     const { taskId, action } = input
     if (!this.deps.queue) throw new AppError('INTERNAL_ERROR')
     const scope = requireScope(this.deps.scope)
-    const type = (await this.deps.tasks.get(taskId)).workType
+    const task = await this.deps.tasks.get(taskId)
+    if (task.wechatOrigin) {
+      if (action !== 'get') throw new AppError('INVALID_STATE')
+      return { preparing: false, paused: false, items: [], failed: null }
+    }
+    const type = task.workType
     if (type.state !== 'resolved' || type.kind !== 'conversation') throw new AppError('INVALID_ARGUMENT')
     const current = requireScope(this.deps.scope)
     if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')

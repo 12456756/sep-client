@@ -74,12 +74,50 @@ test('scheduled delivery binds timestamps in the configured timezone without cha
     { ...node.deliverables![0]!, id: 'fixed', path: 'yyyyMMdd/fixed.yyyyMMdd', format: 'yyyyMMdd', scheduledFilenameTime: undefined },
   ] }
   assert.deepEqual(resolveScheduledDeliveryNodes([daily], times, false)[0]?.deliverables?.map(file => file.path),
-    ['yyyyMMdd/销售1每日统计-20261120.md', 'yyyyMMdd/fixed.yyyyMMdd'])
-  assert.equal(resolveScheduledDeliveryNodes([daily], times, true)[0]?.deliverables?.[0]?.path, 'yyyyMMdd/销售1每日统计-20261121.md')
-  daily.deliverables.push({ ...daily.deliverables[0], id: 'collision', path: 'yyyyMMdd/销售1每日统计-20261120.md' })
+    ['20261120/销售1每日统计-20261120.md', '20261120/fixed.yyyyMMdd'])
+  assert.equal(resolveScheduledDeliveryNodes([daily], times, true)[0]?.deliverables?.[0]?.path, '20261121/销售1每日统计-20261121.md')
+  daily.deliverables.push({ ...daily.deliverables[0], id: 'collision', path: '20261120/销售1每日统计-20261120.md' })
   assert.throws(() => resolveScheduledDeliveryNodes([daily], times, false), error => classifyScheduledError(error).code === 'DELIVERY_CONTRACT_INVALID')
   node.deliverables!.push({ ...node.deliverables![0]!, id: 'collision', path: 'OUT/20261121-0002.txt', scheduledFilenameTime: undefined })
   assert.throws(() => resolveScheduledDeliveryNodes([node], times, false), error => classifyScheduledError(error).code === 'DELIVERY_CONTRACT_INVALID')
+})
+
+test('ordinary scheduled paths compose calendar and clock fields without changing literal names or extensions', () => {
+  const times = { scheduledAt: Date.parse('2026-02-03T16:05:07Z'), startedAt: Date.parse('2026-02-04T16:06:08Z'), timezone: 'Asia/Shanghai' }
+  const cases = [
+    ['成果/YYYY-MM-DD/今日公众号文章.md', '成果/2026-02-04/今日公众号文章.md'],
+    ['成果/YYYY-MM/朋友圈文案.md', '成果/2026-02/朋友圈文案.md'],
+    ['YYYY/MM/DD/报告-HHmmss.md', '2026/02/04/报告-000507.md'],
+    ['YYYYMMDD/YYYY-MM-DDTHH-mm-ss/report.md', '20260204/2026-02-04T00-05-07/report.md'],
+    ['yyyy年M月d日/报告_H时m分s秒.md', '2026年2月4日/报告_0时5分7秒.md'],
+    ['yyyy_MM_dd/报告-YY.MM.DD.md', '2026_02_04/报告-26.02.04.md'],
+    ['yyyy.MM.dd/报告-dd-HH-mm.md', '2026.02.04/报告-04-00-05.md'],
+    ['归档{YYYY-MM}/{M}/{d}/report{HH-mm-ss}.md', '归档2026-02/2/4/report00-05-07.md'],
+    ['MM-DD-YY/MMDDyy/report-MM-DD.md', '02-04-26/020426/report-02-04.md'],
+    ['成果\\YYYY-MM\\报告-yyyy-MM-dd.md', '成果\\2026-02\\报告-2026-02-04.md'],
+    ['MD/MMdata/SUMMARY-20260204.md', 'MD/MMdata/SUMMARY-20260204.md'],
+    ['SalesyyyyMMdd-HHmm.md', 'Sales20260204-0005.md'],
+  ] as const
+  const node: ArrangementNode = { id: 'node', subscriptionId: 'sub', modelId: 'model', title: 'Files', instruction: 'Create files', expectedOutput: 'Files', dependsOn: [], skillIds: [], requiresUserConfirmation: false,
+    deliverables: cases.map(([path], index) => ({ id: String(index), name: 'File', format: 'md', path, contentOutline: ['Text'], acceptanceCriteria: ['Saved'] })) }
+  const [resolved] = resolveScheduledDeliveryNodes([node], times, false)
+  assert.deepEqual(resolved?.deliverables?.map(file => file.path), cases.map(([, path]) => path))
+  assert.deepEqual(node.deliverables?.map(file => file.path), cases.map(([path]) => path))
+  assert.ok(resolved?.instruction.includes('成果/2026-02-04/今日公众号文章.md'))
+
+  const article = node.deliverables![0]!
+  const legacy = { ...node, instruction: '日期按 Asia/Shanghai 执行当天确定。', deliverables: [article] }
+  assert.equal(resolveScheduledDeliveryNodes([legacy], times, true)[0]?.deliverables?.[0]?.path, '成果/2026-02-05/今日公众号文章.md')
+  for (const [clock, expected] of [['started', '2026-02-05'], ['scheduled', '2026-02-04']] as const) {
+    const explicit = { ...legacy, deliverables: [{ ...article, scheduledFilenameTime: clock }] }
+    assert.equal(resolveScheduledDeliveryNodes([explicit], times, true)[0]?.deliverables?.[0]?.path, '成果/' + expected + '/今日公众号文章.md')
+  }
+  const media = { ...node, deliverables: [{ ...article, path: 'YYYY-MM/yyyyMMdd-HHmm.png', format: 'png', artifact: { kind: 'image' as const } }] }
+  assert.equal(resolveScheduledDeliveryNodes([media], times, false)[0]?.deliverables?.[0]?.path, 'YYYY-MM/20260204-0005.png')
+  for (const path of ['../YYYY-MM-DD/报告.md', 'D:/YYYY-MM-DD/报告.md', 'YYYY-MM-DD/CON.md', 'YYYY-MM-DD/../报告.md']) {
+    assert.throws(() => resolveScheduledDeliveryNodes([{ ...node, deliverables: [{ ...article, path }] }], times, false),
+      error => classifyScheduledError(error).code === 'DELIVERY_CONTRACT_INVALID', path)
+  }
 })
 
 test('scheduled authorization failures remain distinct and wait for user action', () => {

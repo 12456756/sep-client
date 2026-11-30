@@ -50,7 +50,7 @@ export interface ScheduledRepository {
 export class ScheduledTaskStore implements ScheduledRepository {
   private readonly paths: ScopePath
   private readonly writes = new WriteChain()
-  constructor(userDataDir: string) { this.paths = new ScopePath(userDataDir) }
+  constructor(userDataDir: string, private readonly onCreationsChanged?: (scope: TaskOwnerScope) => void) { this.paths = new ScopePath(userDataDir) }
   file(scope: TaskOwnerScope): string { return join(this.paths.ownerRoot(scope), 'scheduled', 'state.json') }
   async saveTemplate(scope: TaskOwnerScope, plan: WorkPlan): Promise<void> {
     validateScheduledSource(plan, scope)
@@ -96,10 +96,14 @@ export class ScheduledTaskStore implements ScheduledRepository {
   async update<T>(scope: TaskOwnerScope, mutate: (snapshot: ScheduledSnapshot) => T): Promise<T> {
     return this.writes.run(this.paths.scopeKey(scope), async () => {
       const snapshot = await this.read(scope)
+      const revisions = new Map(snapshot.creations?.map(item => [item.id, item.revision]))
       const result = mutate(snapshot)
       const value = envelope.parse({ version: 1, owner: scope, ...snapshot })
       await mkdir(join(this.paths.ownerRoot(scope), 'scheduled'), { recursive: true })
       await writeJsonAtomic(this.file(scope), value, { durable: true, restoreBackupOnFailure: false })
+      if ((value.creations?.length ?? 0) !== revisions.size || value.creations?.some(item => revisions.get(item.id) !== item.revision)) {
+        this.onCreationsChanged?.(scope)
+      }
       return structuredClone(result)
     })
   }

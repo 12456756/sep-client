@@ -23,6 +23,7 @@ import { cleanupRun } from './run-cleanup'
 import type {
   EmployeeRuntimeConfig,
   QueuedTaskRun,
+  QueuedRun,
   SessionRecoveryMode,
   TaskWorkerPort,
   ControlIntent,
@@ -53,6 +54,7 @@ import type { TaskLifecycleRuntimeEvidence } from '../domain/task-lifecycle'
 import type { ModelTraceFactory } from '../domain/model-trace'
 import { readTaskSessionHistory } from '../data/task-session-history'
 import { sessionContextUsage } from '../pi/sdk/pi-context-usage'
+import { wechatRunId, wechatText } from '../domain/wechat-inbox'
 
 const log = logger.child('task-runtime')
 
@@ -88,7 +90,7 @@ export interface TaskRuntimeOptions {
   onArtifact?: ConversationExecutorOptions['onArtifact']
   beforeNodeCompletion?: ArrangementExecutionOptions['beforeNodeCompletion']
   connectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope) => Promise<import('../domain/connectors').ConnectorBinding | undefined>
-  onConversationSettled?: (taskId: string, runId: string, owner: { memberId: string; enterpriseId: string }) => Promise<void>
+  onConversationSettled?: (taskId: string, runId: string, owner: { memberId: string; enterpriseId: string }, wechat?: true) => Promise<void>
   createModelTrace?: ModelTraceFactory
   taskManager: TaskManager
   getRefreshToken: () => string
@@ -198,6 +200,7 @@ export class TaskRuntime {
     })
     this.createWorker = workerOptions => {
       const context = workerOptions.context
+      if (context.isolatedTextOnly) return options.createWorker?.(workerOptions) ?? new PiTaskWorker(workerOptions)
       const modelTrace = context.modelTrace ?? options.createModelTrace?.({ taskId: context.taskId, runId: context.runId,
         title: context.taskTitle ?? '对话任务', phase: context.tracePhase ?? (context.arrangementNodeId ? `节点：${context.nodeTitle ?? context.arrangementNodeId}` : '对话执行') })
       const owner = this.taskManager.getCurrentUserScope()
@@ -346,6 +349,7 @@ export class TaskRuntime {
     const task = await this.taskManager.getTask(taskId)
     assertCurrent()
     if (!task) throw new Error('Task not found.')
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE')
     if (task.status === TaskStatus.COMPLETED || task.status === TaskStatus.FAILED) {
       throw new Error('Terminal tasks cannot be executed.')
     }
@@ -483,6 +487,38 @@ export class TaskRuntime {
     void this.pump()
   }
 
+  /** Only the host-side binding may start a connector-owned turn. Never exposed to the renderer. */
+  async startWechatConversation(input: { taskId: string; bindingId: string; runId: string; text: string; receivedAt: number;
+    signal: AbortSignal; assertBindingCurrent: () => void; image?: { data: string; mimeType: string };
+    workspace?: NonNullable<QueuedRun['wechatBinding']>['workspace']; approve?: NonNullable<QueuedRun['wechatBinding']>['approve'] }): Promise<void> {
+    const { taskId, bindingId, runId, workspace, approve } = input
+    const signal = workspace ? AbortSignal.any([input.signal, workspace.signal]) : input.signal
+    if (workspace && (!approve || input.image)) throw new AppError('INVALID_STATE')
+    if (!wechatRunId.safeParse(runId).success || !this.taskRunStore) throw new AppError('INVALID_STATE')
+    const parsed = wechatText.safeParse(input.text)
+    if (!parsed.success) throw new AppError('INVALID_ARGUMENT')
+    const scope = this.taskManager.getCurrentUserScope()
+    const assertCurrent = () => {
+      signal.throwIfAborted()
+      input.assertBindingCurrent()
+      const current = this.taskManager.getCurrentUserScope()
+      if (!scope || current?.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
+    }
+    assertCurrent()
+    const task = await this.taskManager.getTask(taskId)
+    assertCurrent()
+    if (!task?.wechatOrigin || task.wechatOrigin.bindingId !== bindingId || !task.subscriptionId) throw new AppError('INVALID_STATE')
+    const employee = await this.authorizeModel?.(task.wechatOrigin.modelId, task.subscriptionId)
+    assertCurrent()
+    if (!employee || employee.subscriptionId !== task.subscriptionId || employee.modelId !== task.wechatOrigin.modelId) throw new AppError('MODEL_NOT_ALLOWED')
+    if (input.image && employee.vision !== true) throw new AppError('MODEL_NOT_ALLOWED')
+    if (task.lastRunId === runId || task.activeRunId === runId || await this.taskRunStore.get(scope!, taskId, runId)) throw new AppError('INVALID_STATE')
+    await this.taskManager.admitTask(taskId, runId, assertCurrent, bindingId)
+    this.admission.push({ taskId, runId, subscriptionId: employee.subscriptionId, employee, prompt: parsed.data,
+      conversation: true, messageId: runId, messageReceivedAt: input.receivedAt, signal, wechatBinding: { id: bindingId, assertCurrent, image: input.image, workspace, approve } })
+    void this.pump()
+  }
+
   async getContextUsage(taskId: string): Promise<import('../../src/shared/context-usage').ContextUsage | null> {
     const scope = this.taskManager.getCurrentUserScope()
     if (!scope || !this.taskRunStore) return null
@@ -503,10 +539,10 @@ export class TaskRuntime {
     taskId: string,
     prompt: string,
     recovery: { mode?: SessionRecoveryMode; confirmed?: boolean; inputSnapshot?: InputSnapshotRef; attachmentRefs?: import('../../src/shared/attachment-contracts').AttachmentRef[]; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; runId?: string; signal?: AbortSignal; messageId?: string; messageReceivedAt?: number;
-      scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction } = {},
+      scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn'] } = {},
   ): Promise<void> {
     this.startLifecycleAudit()
-    const knowledge = recovery.knowledge ?? await this.latestKnowledgeSelection(taskId)
+    const knowledge = recovery.wechatTurn ? { mode: 'none' as const, knowledgeBaseIds: [] } : recovery.knowledge ?? await this.latestKnowledgeSelection(taskId)
     return this.conversationExecutor.continue(taskId, prompt, {
       ...recovery,
       ...(knowledge ? { knowledge } : {}),
@@ -527,6 +563,7 @@ export class TaskRuntime {
     options.signal?.throwIfAborted()
     const task = await this.taskManager.getTask(taskId)
     if (!task) throw new Error('Task not found.')
+    if (task.wechatOrigin) throw new AppError('INVALID_STATE')
     const scope = this.taskManager.getCurrentUserScope()
     const arrangement = scope && this.workPlanStore ? await this.workPlanStore.get(scope, taskId) : null
     options.signal?.throwIfAborted()
@@ -936,7 +973,7 @@ export class TaskRuntime {
             await this.conversationSettled(queued, task)
             continue
           }
-          if (!queued.arrangement?.scheduledOrigin?.execution && !this.resolveEmployee(queued.subscriptionId)) {
+          if (!queued.wechatBinding && !queued.arrangement?.scheduledOrigin?.execution && !this.resolveEmployee(queued.subscriptionId)) {
             if (!this.admission.take(queued.runId)) continue
             log.warn('dropped queued run', {
               taskId: queued.taskId,
@@ -952,7 +989,7 @@ export class TaskRuntime {
             await this.conversationSettled(queued, task)
             continue
           }
-          const releaseWorkspace = this.locks.acquire(queued.runId, task.workDir)
+          const releaseWorkspace = this.locks.acquire(queued.runId, queued.wechatBinding?.workspace?.path ?? task.workDir)
           if (!releaseWorkspace) continue
           if (!this.admission.take(queued.runId)) {
             releaseWorkspace()
@@ -975,7 +1012,7 @@ export class TaskRuntime {
     releaseWorkspace: () => void,
   ): Promise<void> {
     try {
-      if (queued.arrangement && queued.arrangement.mode !== 'conversation') {
+      if (queued.arrangement && queued.arrangement.mode !== 'conversation' && !task.wechatOrigin) {
         await this.startArrangementRun(queued, task, releaseWorkspace)
         return
       }
@@ -993,7 +1030,9 @@ export class TaskRuntime {
 
   private async conversationSettled(queued: QueuedTaskRun, task: NonNullable<Awaited<ReturnType<TaskManager['getTask']>>>): Promise<void> {
     if (!queued.conversation) return
-    await this.onConversationSettled?.(queued.taskId, queued.runId, { memberId: task.ownerId, enterpriseId: task.ownerEnterpriseId })
+    const owner = { memberId: task.ownerId, enterpriseId: task.ownerEnterpriseId }
+    if (task.wechatOrigin) await this.onConversationSettled?.(queued.taskId, queued.runId, owner, true)
+    else await this.onConversationSettled?.(queued.taskId, queued.runId, owner)
       .catch(error => log.warn('conversation queue settlement failed', { taskId: queued.taskId, error }))
   }
 
@@ -1036,7 +1075,7 @@ export class TaskRuntime {
       arrangement = new ArrangementExecutor({
         fullFileAccess: queued.fullFileAccess,
         scheduledTools,
-        resolveConnectorBinding: scheduledTools && scope && origin?.connectorRevision && this.connectorBinding ? async () => {
+        resolveConnectorBinding: scheduledTools && scope && origin?.connectorRevision && !origin.localOnly && this.connectorBinding ? async () => {
           const binding = await this.connectorBinding!(scope)
           if (binding && binding.revision === origin.connectorRevision) return binding
           return undefined

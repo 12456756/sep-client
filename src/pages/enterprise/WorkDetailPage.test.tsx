@@ -20,6 +20,8 @@ import { IMAGE_MISSING_TARGET_MESSAGE } from '../../shared/media-failure';
 import * as mediaRetry from '../../shared/media-retry';
 import { ArrangementMediaPanel } from '../../components/workspace/ArrangementMediaPanel';
 import { DocumentPreviewButton } from '../../components/workspace/DocumentPreviewButton';
+import { ResultFileOpenMenu } from '../../components/workspace/ResultFileOpenMenu';
+import { supportsDocumentPreview } from '../../shared/document-preview';
 import { SaveWordCopyButton } from '../../components/workspace/SaveWordCopyButton';
 import { useResultFilePreview } from '../../features/enterprise/use-result-file-preview';
 import * as contentCopy from '../../components/ContentCopyMenu';
@@ -47,6 +49,7 @@ const cardSource = ts.transpileModule(readFileSync(cardFilename, 'utf8'), { comp
 const cardModule = { exports: {} };
 const cardDependencies: Record<string, unknown> = { react: React, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons,
   '../../features/enterprise/use-result-file-preview': { useResultFilePreview }, './DocumentPreviewButton': { DocumentPreviewButton },
+  './ResultFileOpenMenu': { ResultFileOpenMenu }, '../../shared/document-preview': { supportsDocumentPreview },
   './SaveWordCopyButton': { SaveWordCopyButton }, '../ContentCopyMenu': contentCopy,
   '../feedback/FeedbackProvider': { useFeedback },
   './file-menu-actions': fileMenuActions,
@@ -66,6 +69,7 @@ const dependencies: Record<string, unknown> = {
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
   '../../components/enterprise/WorkTalkDrawer': { WorkConversation: () => null, WorkTalkDrawer: () => null },
+  '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
   '../../components/enterprise/IconHint': { IconHint: ({ children, label }: { children: React.ReactNode; label: string }) => React.createElement('span', { 'data-hint': label }, children) },
   '../../components/enterprise/WorkIndicators': { WorkStatusIcon: ({ work }: { work: WorkItem }) => <span data-work-status={work.status} />, WorkTypeTag: () => null },
   '../../components/enterprise/WorkSkills': { WorkSkills: () => null },
@@ -764,6 +768,16 @@ describe('WorkDetailPage media entry', () => {
     const html = renderDetail(flow);
     assert.match(html, /暂无产出结果/);
     assert.doesNotMatch(html, /员工还没有产出文件|尚无视频任务/);
+  });
+
+  it('lists saved files under a separate unverified group even when the work failed', () => {
+    const flow: WorkItem = { ...work, kind: 'flow', status: 'failed', workType: { state: 'resolved', kind: 'arrangement' },
+      arrangementExecution: { activeRunId: null, status: 'failed', nodes: [], updatedAt: 1 },
+      deliverables: [{ id: 'output-draft', name: '朋友圈文案.md', path: 'C:\\work\\朋友圈文案.md', note: '', format: 'md', category: 'unverified' }] };
+    const html = renderDetail(flow);
+    assert.match(html, /已产出 · 未验收/);
+    assert.match(html, /预览文档：朋友圈文案\.md/);
+    assert.doesNotMatch(html, /暂无产出结果|最终产物/);
   });
 
   it('offers accepted node documents while parallel arrangement nodes are still running', () => {

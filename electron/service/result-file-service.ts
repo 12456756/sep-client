@@ -34,6 +34,7 @@ function archiveIdentity(file: ResultFileRequest): string {
 export class ResultFileService {
   private readonly leases = new Map<string, Lease>()
   private readonly openCopies = new Set<() => Promise<void>>()
+  private openWithRequest: AbortController | null = null
   private epoch = 0
   private readonly saving = new Map<string, Promise<void>>()
   // When the ledger itself cannot be written, keep the failure visible for this session.
@@ -42,6 +43,7 @@ export class ResultFileService {
 
   clear(): void {
     this.epoch++
+    this.openWithRequest?.abort()
     this.unrecordedFailures.clear()
     for (const [url] of this.leases) this.dispose(url)
     for (const dispose of this.openCopies) void dispose()
@@ -345,17 +347,43 @@ export class ResultFileService {
   }
 
   async openDefault(raw: ResultFileRequest, launch: (path: string) => Promise<string>): Promise<void> {
-    await this.withFile(raw, async (file, _scope, assert) => {
+    await this.withOpenableFile(raw, async path => {
+      if (await launch(path)) throw new AppError('INTERNAL_ERROR', { message: '无法在默认应用中打开，请检查系统文件关联。' })
+      return true
+    })
+  }
+
+  async openWith(raw: ResultFileRequest, launch: (path: string, signal: AbortSignal, recheck: () => Promise<void>) => Promise<boolean>): Promise<boolean> {
+    if (this.openWithRequest) throw new AppError('INVALID_STATE', { message: '请先关闭已打开的应用选择窗口。' })
+    const controller = new AbortController()
+    this.openWithRequest = controller
+    try { return await this.withOpenableFile(raw, (path, recheck) => launch(path, controller.signal, recheck)) }
+    finally { if (this.openWithRequest === controller) this.openWithRequest = null }
+  }
+
+  private async withOpenableFile(raw: ResultFileRequest, launch: (path: string, recheck: () => Promise<void>) => Promise<boolean>): Promise<boolean> {
+    return this.withFile(raw, async (file, scope, assert) => {
       if (!canOpenResultFile(file.name) || (!file.temporaryOpen && !canOpenResultFile(file.path))) {
-        throw new AppError('INVALID_ARGUMENT', { message: '此格式不能在默认应用中打开。' })
+        throw new AppError('INVALID_ARGUMENT', { message: '此格式不能在外部应用中打开。' })
       }
       const copy = file.temporaryOpen ? await createResultOpenCopy(file) : null
       try {
         assert()
-        if (await launch(copy?.path ?? file.path)) throw new AppError('INTERNAL_ERROR', { message: '无法在默认应用中打开，请检查系统文件关联。' })
+        const opened = await launch(copy?.path ?? file.path, async () => {
+          assert()
+          const current = await this.options.store.actionFile(scope, raw)
+          assert()
+          if (current.path !== file.path || current.version !== file.version) throw new AppError('INVALID_STATE', { message: '源文件已改变，请重新选择文件。' })
+        })
         assert()
-        if (copy) this.openCopies.add(copy.dispose)
-      } catch (error) { await copy?.dispose(); throw error }
+        if (copy && opened) this.openCopies.add(copy.dispose)
+        else await copy?.dispose()
+        return opened
+      } catch (error) {
+        await copy?.dispose()
+        assert()
+        throw error
+      }
     })
   }
 

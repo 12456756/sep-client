@@ -89,8 +89,14 @@ export interface PiAgentSessionConfig {
   /** 任务级策略；缺省表示兼容旧的普通任务审批行为。 */
   toolPolicy?: import('../../../pi-extension/guard').ToolPolicy
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
+  /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
+  isolatedTextOnly?: boolean
+  isolatedImageInput?: boolean
+  /** Host grant: opt into only managed workspace tools in an otherwise isolated session. */
+  isolatedWorkspace?: { signal: AbortSignal; assertCurrent(): void; allowWorkspaceWritesWithoutApproval?: boolean }
   /** Planner-only escape hatch: do not advertise any Pi tools. */
   disableTools?: boolean
+  disablePython?: boolean
 }
 
 export interface PiAgentRuntime {

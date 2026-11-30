@@ -822,7 +822,7 @@ describe('TaskRuntime public surface', () => {
       declared.sort(),
       [
         'cancelTask', 'confirmArrangementNodes', 'continueConversation', 'executeTask', 'getContextUsage', 'hasConversationRun', 'interruptConversation', 'pauseTask',
-        'pendingApproval', 'releaseTaskResources', 'respondToApproval', 'retryTask', 'stopAll', 'stopArrangement', 'switchConversationEmployee',
+        'pendingApproval', 'releaseTaskResources', 'respondToApproval', 'retryTask', 'startWechatConversation', 'stopAll', 'stopArrangement', 'switchConversationEmployee',
       ],
       'public method set changed: runtime must expose only the documented methods',
     )

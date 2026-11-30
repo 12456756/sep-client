@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 import * as ts from 'typescript'
@@ -282,23 +283,90 @@ describe('auto-update IPC contract', () => {
 })
 
 describe('native window expansion IPC', () => {
-  it('publishes the state on load and native transitions, and stops when detached', () => {
+  it('publishes the settled state on load and native transitions, and stops when detached', async () => {
     const { bridge, window, contents, calls, state, attach } = bridgeFixture()
     state.maximized = true
     attach()
     contents.emit('did-finish-load')
+    await nextTurn()
     state.maximized = false
     window.emit('unmaximize')
+    await nextTurn()
     state.fullscreen = true
     window.emit('enter-full-screen')
+    await nextTurn()
     contents.emit('did-finish-load')
-    state.fullscreen = false
+    await nextTurn()
     window.emit('leave-full-screen')
+    state.fullscreen = false
+    await nextTurn()
     state.maximized = true
     window.emit('maximize')
+    await nextTurn()
+    window.emit('enter-full-screen')
     bridge.attach(null)
+    await nextTurn()
     assert.deepEqual(window.eventNames(), [])
     assert.deepEqual(contents.eventNames(), [])
     assert.deepEqual(calls, [true, false, true, true, false, true].map(expanded => [EVENT_CHANNELS.WINDOW_EXPANDED_CHANGED, expanded]))
+  })
+
+  for (const maximized of [false, true]) {
+    it(`preserves typography during video fullscreen from a ${maximized ? 'maximized' : 'normal'} window`, async () => {
+      const { window, contents, calls, state, attach } = bridgeFixture()
+      state.maximized = maximized
+      attach()
+      contents.emit('did-finish-load')
+      await nextTurn()
+
+      // Entering video fullscreen may emit the native event first; on exit
+      // the native event may fire before the window restores its bounds.
+      state.fullscreen = true
+      state.maximized = false
+      window.emit('enter-full-screen')
+      window.emit('enter-html-full-screen')
+      await nextTurn()
+      contents.emit('did-finish-load')
+      await nextTurn()
+
+      window.emit('leave-full-screen')
+      state.fullscreen = false
+      state.maximized = maximized
+      window.emit('leave-html-full-screen')
+      await nextTurn()
+
+      assert.deepEqual(calls.map(([, expanded]) => expanded), [maximized, maximized])
+
+      state.maximized = !maximized
+      window.emit(maximized ? 'resize' : 'maximize')
+      await nextTurn()
+      assert.deepEqual(calls.at(-1), [EVENT_CHANNELS.WINDOW_EXPANDED_CHANGED, !maximized])
+      const count = calls.length
+      window.emit('resize')
+      await nextTurn()
+      assert.equal(calls.length, count, 'unchanged expansion state does not send another IPC event')
+    })
+  }
+
+  it('ignores native fullscreen until a delayed HTML fullscreen exit restores the window', async () => {
+    const { window, contents, calls, state, attach } = bridgeFixture()
+    attach()
+    contents.emit('did-finish-load')
+    await nextTurn()
+    window.emit('enter-html-full-screen')
+    state.fullscreen = true
+    window.emit('enter-full-screen')
+    await nextTurn()
+    window.emit('leave-html-full-screen')
+    await nextTurn()
+    state.fullscreen = false
+    window.emit('leave-full-screen')
+    await nextTurn()
+    assert.ok(calls.every(([, expanded]) => expanded === false))
+
+    state.fullscreen = true
+    window.emit('enter-full-screen')
+    await nextTurn()
+    assert.deepEqual(calls.at(-1), [EVENT_CHANNELS.WINDOW_EXPANDED_CHANGED, true])
   })
 })

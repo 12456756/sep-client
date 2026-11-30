@@ -20,6 +20,10 @@ export const localMediaSpeed = { min: 0.5, max: 2 }
 export const localMediaFreezeMax = 15
 export const localMediaOverlaySize = { min: 0.1, max: 0.5 }
 export const localMediaAnalysisModes = ['silence', 'scenes', 'both'] as const
+export const localMediaPathLimit = 4096
+export const localMediaImportPathOperation = z.object({ operation: z.literal('import_path'),
+  path: z.string().min(1).max(localMediaPathLimit),
+}).strict()
 const transcodeOptions = {
   maxBytes: z.number().int().min(1).max(localMediaMaxBytes).optional(),
   maxDimension: z.literal(localMediaExportDimensions).optional(),
@@ -76,5 +80,6 @@ export const localMediaOperation = z.discriminatedUnion('operation', [
 export type LocalMediaOperation = z.infer<typeof localMediaOperation>
 
 export interface LocalMediaTool {
+  readonly pathImport?: true
   execute(input: unknown, signal?: AbortSignal, onProgress?: (progress: LocalMediaProgress) => void): Promise<unknown>
 }

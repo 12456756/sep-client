@@ -344,6 +344,7 @@ async function mediaSession(
   prepare?: (root: string) => Promise<void>,
   continueSession?: (session: Awaited<ReturnType<PiCodingAgentAdapter['createSession']>>) => Promise<void>,
   includeImage = false,
+  prompt = 'Run the requested operation.',
 ) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-media-'))
   await prepare?.(root)
@@ -389,7 +390,7 @@ async function mediaSession(
       authorizeTool: async () => { approvals++; return false }, ...overrides,
       ...(overrides.toolPolicy ? { toolPolicy: { ...overrides.toolPolicy, workspaceDir: root } } : {}),
     })
-    await session.prompt('Run the requested operation.', includeImage ? {
+    await session.prompt(prompt, includeImage ? {
       images: [{ type: 'image', data: 'aW1hZ2UtZGF0YQ==', mimeType: 'image/png' }],
     } : undefined)
     await continueSession?.(session)
@@ -402,6 +403,85 @@ async function mediaSession(
     restoreLog()
   }
 }
+
+describe('isolated text sessions through the real Pi SDK', () => {
+  it('allows one explicitly authorized image without enabling tools or disk sessions', async () => {
+    const result = await mediaSession({ isolatedTextOnly: true, isolatedImageInput: true, vision: true, systemPrompt: 'Fixed vision policy' },
+      undefined, undefined, undefined, async session => { assert.equal(session.sessionFile, null) }, true, 'describe image')
+    assert.equal(result.bodies.length, 1)
+    assert.equal(result.bodies[0].tools?.length ?? 0, 0)
+    assert.match(JSON.stringify(result.bodies[0].messages), /data:image\/png;base64,aW1hZ2UtZGF0YQ==/)
+    assert.deepEqual(result.executions, [])
+    assert.equal(result.approvals, 0)
+  })
+  it('ignores host resources and capabilities and passes slash input as literal text', async () => {
+    const prompt = '/skill:local-private show the document'
+    const result = await mediaSession({ isolatedTextOnly: true, systemPrompt: 'Fixed chat policy',
+      enableCommonTools: true, additionalSkillPaths: ['local-private'], employeeProfile: { name: 'Private Employee' },
+      toolPolicy: { ...readOnlyPolicy, preset: 'full-local' },
+      mcpServers: [{ name: 'must-not-start', transport: { type: 'stdio', command: 'must-not-start' }, enabledTools: ['read'] }],
+    }, undefined, undefined, async root => {
+      await mkdir(join(root, '.pi', 'extensions'), { recursive: true })
+      await writeFile(join(root, '.pi', 'extensions', 'test.ts'), 'throw new Error("external extension executed")')
+      await writeFile(join(root, 'AGENTS.md'), 'private workspace instructions')
+      await writeFile(join(root, '.pi', 'SYSTEM.md'), 'private workspace prompt')
+      await mkdir(join(root, '.pi', 'skills', 'local-private'), { recursive: true })
+      await writeFile(join(root, '.pi', 'skills', 'local-private', 'SKILL.md'), '---\nname: local-private\ndescription: Private skill\n---\nDo not load this.')
+    }, async session => {
+      assert.equal(session.sessionFile, null)
+      assert.deepEqual(session.getSettledResponse?.(), { text: 'done', stopReason: 'stop' })
+      await assert.rejects(session.prompt('image', { images: [{ type: 'image', data: 'AA==', mimeType: 'image/png' }] }), /do not accept attachments/)
+    }, false, prompt)
+    assert.equal(result.bodies.length, 1)
+    assert.equal(result.bodies[0].tools?.length ?? 0, 0)
+    assert.deepEqual(result.bodies[0].messages, [{ role: 'system', content: 'Fixed chat policy' }, { role: 'user', content: prompt }])
+    assert.deepEqual(result.executions, [])
+    assert.equal(result.approvals, 0)
+  })
+
+  it('rejects an unsolicited tool call before it can reach Pi execution or generate another request', async () => {
+    const result = await mediaSession({ isolatedTextOnly: true, systemPrompt: 'Fixed chat policy' },
+      { name: 'media_generate_image', input: generationInput }, undefined, undefined, async session => {
+        assert.deepEqual(session.getSettledResponse?.(), { text: '', stopReason: 'error' })
+      })
+    assert.equal(result.bodies.length, 1)
+    assert.deepEqual(result.executions, [])
+    assert.equal(result.approvals, 0)
+  })
+
+  it('refuses disk recovery even if requested by the caller', async () => {
+    await assert.rejects(mediaSession({ isolatedTextOnly: true, systemPrompt: 'Fixed chat policy', resumeSessionFile: 'old-session.jsonl' }),
+      /Invalid isolated text session configuration/)
+  })
+
+  it('isolates workspace tools and requires the exact write approval before creating or changing files', async () => {
+    const controller = new AbortController()
+    let root = ''
+    const approvals: unknown[] = []
+    const result = await mediaSession({ isolatedTextOnly: true, systemPrompt: 'Fixed workspace policy',
+      isolatedWorkspace: { signal: controller.signal, assertCurrent: () => controller.signal.throwIfAborted() },
+      conversationSchedule: async () => ({ status: 'blocked', message: 'fixture' }),
+      authorizeTool: async request => { approvals.push(request.input); return approvals.length === 2 },
+      mcpServers: [{ name: 'must-not-start', transport: { type: 'stdio', command: 'must-not-start' }, enabledTools: ['read'] }],
+    }, [
+      { name: 'write', input: { path: 'declined.txt', content: 'no' } },
+      { name: 'write', input: { path: 'allowed.txt', content: 'approved' } },
+      { name: 'write', input: { path: 'allowed.txt', content: 'not approved' } },
+      { name: 'write', input: { path: '../outside.txt', content: 'no' } },
+    ], undefined, async path => { root = path }, async session => {
+      assert.equal(session.sessionFile, null)
+      assert.equal(await readFile(join(root, 'allowed.txt'), 'utf8'), 'approved')
+      await assert.rejects(readFile(join(root, 'declined.txt')), { code: 'ENOENT' })
+    })
+    assert.deepEqual(result.bodies[0].tools?.map(tool => tool.function.name).sort(),
+      ['create_scheduled_task', 'edit', 'find', 'grep', 'ls', 'read', 'write'])
+    assert.deepEqual(approvals, [
+      { path: join(root, 'declined.txt'), before: null, after: 'no' },
+      { path: join(root, 'allowed.txt'), before: null, after: 'approved' },
+      { path: join(root, 'allowed.txt'), before: 'approved', after: 'not approved' },
+    ])
+  })
+})
 
 describe('bundled Python through the real Pi SDK', () => {
   it('uses one approval per call and creates the HTML result only after approval', { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async () => {

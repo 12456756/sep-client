@@ -75,6 +75,7 @@ export const systemRoutes = [
     return { success: true }
   }, { ...trusted, errorShape: 'ipc' }),
   route(INVOKE_CHANNELS.WORKSPACE_GET_DEFAULT_DIRECTORY, NO_INPUT, async ctx => ({ success: true, path: await ctx.tasks.getDefaultWorkspaceDirectory() }), { ...trusted, errorShape: 'ipc' }),
+  route(INVOKE_CHANNELS.WORKSPACE_PREPARE_DIRECTORY, NO_INPUT, async ctx => ({ success: true, path: await ctx.tasks.prepareDirectorySelection() }), { ...trusted, errorShape: 'ipc' }),
   route(INVOKE_CHANNELS.WORKSPACE_SELECT_DEFAULT_DIRECTORY, NO_INPUT, async ctx => {
     const window = ctx.window()
     if (!window) throw appError('INTERNAL_ERROR', { details: { reason: 'main window unavailable' } })

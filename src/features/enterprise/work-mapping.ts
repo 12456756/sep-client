@@ -9,6 +9,7 @@
 import { runtimeKey } from '../../shared/work-activity';
 import { arrangementInputRequestSchema } from '../../shared/arrangement-input';
 import { arrangementEmployeeReplacementSchema } from '../../shared/arrangement-employee-replacement';
+import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector';
 import type { ArrangementExecutionSnapshot, ArrangementFinalFileSnapshot, ArrangementPlanSnapshot, TaskExecutionEvent, ClientTask, ClientTaskMessage } from '../../shared/types';
 import { GENERAL_ASSISTANT_ID } from './general-assistant';
 import type {
@@ -244,13 +245,15 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
 
   const progress = plan && plan.mode !== 'conversation' && steps.length
     ? steps.filter(step => step.state === 'done').length / steps.length * 100 : legacyProgress;
-  const currentEmployeeId = scheduledGeneral || (plan?.mode === 'conversation' && plan.conversation?.kind === 'general') ? GENERAL_ASSISTANT_ID : activeEmployeeId
+  // A WeChat subscription authorizes the model, but is not a participant.
+  const currentEmployeeId = task.wechatOrigin ? '' : scheduledGeneral || (plan?.mode === 'conversation' && plan.conversation?.kind === 'general') ? GENERAL_ASSISTANT_ID : activeEmployeeId
     ?? steps.find(step => step.state === 'running' || step.state === 'waiting-user' || step.state === 'waiting-employee')?.employeeId
     ?? task.subscriptionId
     ?? steps[0]?.employeeId
     ?? '';
 
-  const deliverables = kind === 'flow' && (effectiveExecution?.nodes.some(node => node.finalFiles.length)
+  const currentEmployeeName = task.wechatOrigin ? WECHAT_CONNECTOR_NAME : nameOf(currentEmployeeId);
+  const deliverables = kind === 'flow' && (effectiveExecution?.outputFiles !== undefined || effectiveExecution?.nodes.some(node => node.finalFiles.length)
     || plan?.nodes.some(node => node.deliverables?.length))
     ? finalDeliverables(plan, effectiveExecution, task.workDir ?? plan?.workspace.path ?? null)
     : task.files.flatMap((file, index) => file ? [{
@@ -263,6 +266,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
   return {
     id: task.id,
     ...(task.scheduledOrigin ? { scheduledOrigin: task.scheduledOrigin } : {}),
+    ...(task.wechatOrigin ? { fromWechat: true } : {}),
     executionGroup: task.executionGroup,
     knowledge: plan?.knowledge,
     title: task.title,
@@ -281,9 +285,9 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     lastRunEndedAt: task.lastRunEndedAt ?? null,
     progress,
     currentEmployeeId,
-    modelId: plan?.conversation?.kind === 'general' ? plan.conversation.modelId
-      : plan?.conversation?.participants.find(item => item.subscriptionId === currentEmployeeId)?.modelId,
-    currentEmployeeName: nameOf(currentEmployeeId),
+    modelId: task.wechatOrigin?.modelId ?? (plan?.conversation?.kind === 'general' ? plan.conversation.modelId
+      : plan?.conversation?.participants.find(item => item.subscriptionId === currentEmployeeId)?.modelId),
+    currentEmployeeName,
     steps,
     nextUserAction: effectiveExecution?.nodes.find(node => node.inputRequest)?.inputRequest?.question ??
       (effectiveExecution?.nodes.some(node => node.status === 'waiting-employee') ? '部分节点等待替代员工，可申请推荐员工或重新查找'
@@ -292,11 +296,11 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     startedAt: task.startedAt,
     completedAt: task.completedAt,
     updatedAt: task.completedAt ?? task.lastRunEndedAt ?? task.currentRunStartedAt ?? task.queuedAt ?? task.startedAt ?? task.createdAt,
-    participants: currentEmployeeId === GENERAL_ASSISTANT_ID ? [GENERAL_ASSISTANT_ID] : meta?.participants.length ? meta.participants : [currentEmployeeId].filter(Boolean),
+    participants: task.wechatOrigin ? [] : currentEmployeeId === GENERAL_ASSISTANT_ID ? [GENERAL_ASSISTANT_ID] : meta?.participants.length ? meta.participants : [currentEmployeeId].filter(Boolean),
     deliverables,
     arrangementExecution: kind === 'flow' ? effectiveExecution : undefined,
-    timeline: buildTimeline(task, kind, nameOf(currentEmployeeId)),
-    messages: buildMessages(task, messages, streamingText, currentEmployeeId, nameOf(currentEmployeeId), streamingRunId),
+    timeline: buildTimeline(task, kind, currentEmployeeName),
+    messages: buildMessages(task, messages, streamingText, currentEmployeeId, currentEmployeeName, streamingRunId),
     activities: status === 'completed' || status === 'failed' || status === 'paused'
       ? activities.map(activity => activity.state === 'running' ? { ...activity, state: status === 'completed' ? 'completed' : 'failed', endedAt: task.completedAt ?? task.createdAt } : activity)
       : activities,
@@ -367,7 +371,7 @@ function buildMessages(
         runId: message.runId,
         attachments: message.attachments,
       }))
-    : [{ id: `${task.id}-goal`, role: 'user', content: decodeWorkMeta(task.prompt)?.goal ?? readableGoal(task.prompt), createdAt: task.createdAt }];
+    : task.prompt.trim() ? [{ id: `${task.id}-goal`, role: 'user', content: decodeWorkMeta(task.prompt)?.goal ?? readableGoal(task.prompt), createdAt: task.createdAt }] : [];
 
   if (streamingText) {
     source.push({ id: `${task.id}-streaming`, role: 'employee', employeeId, employeeName, content: streamingText, createdAt: Date.now(), runId: streamingRunId });
@@ -450,7 +454,7 @@ function executionFromEvents(plan: ArrangementPlanSnapshot | undefined, events: 
     activeRunId = event.runId
     updatedAt = Math.max(updatedAt, event.occurredAt)
   }
-  return changed ? { activeRunId, status, nodes, updatedAt } : persisted ?? null
+  return changed ? { ...persisted, activeRunId, status, nodes, updatedAt } : persisted ?? null
 }
 
 function isFinalFile(value: unknown): value is ArrangementFinalFileSnapshot {
@@ -461,19 +465,21 @@ function isFinalFile(value: unknown): value is ArrangementFinalFileSnapshot {
 }
 
 function finalDeliverables(plan: ArrangementPlanSnapshot | undefined, execution: ArrangementExecutionSnapshot | null, workspace: string | null): WorkDeliverable[] {
-  if (!plan || !execution) return []
+  if (!execution) return []
   const files: WorkDeliverable[] = []
-  const finalEmployeeId = plan.nodes.at(-1)?.subscriptionId
-  for (const node of plan.nodes) {
+  const finalEmployeeId = plan?.nodes.at(-1)?.subscriptionId
+  const fullPath = (path: string) => workspace && !/^(?:[A-Za-z]:[\\/]|[\\/])/.test(path)
+    ? `${workspace.replace(/[\\/]+$/, '')}${workspace.includes('\\') ? '\\' : '/'}${path.replace(/[\\/]/g, workspace.includes('\\') ? '\\' : '/')}`
+    : path
+  const key = (path: string) => path.replaceAll('\\', '/')
+  for (const node of plan?.nodes ?? []) {
     const state = execution.nodes.find(item => item.nodeId === node.id)
     if (state?.status !== 'completed') continue
     for (const file of state?.finalFiles ?? []) files.push({
       id: `${node.id}:${file.id}`,
       name: file.path.split(/[\\/]/).pop() || file.path,
       category: node.subscriptionId === finalEmployeeId ? 'final' : 'intermediate',
-      path: workspace && !/^(?:[A-Za-z]:[\\/]|[\\/])/.test(file.path)
-        ? `${workspace.replace(/[\\/]+$/, '')}${workspace.includes('\\') ? '\\' : '/'}${file.path.replace(/[\\/]/g, workspace.includes('\\') ? '\\' : '/')}`
-        : file.path,
+      path: fullPath(file.path),
       note: `节点最终交付物 · ${node.title}`,
       nodeId: node.id,
       nodeTitle: node.title,
@@ -482,6 +488,14 @@ function finalDeliverables(plan: ArrangementPlanSnapshot | undefined, execution:
       previewVersion: `${file.nodeRunId}:${file.snapshot?.sha256 ?? file.sha256}`,
       sourceArtifact: file.sourceArtifact,
     })
+  }
+  const verifiedPaths = new Set(files.map(file => key(file.path)))
+  for (const file of execution.outputFiles ?? []) {
+    const path = fullPath(file.path)
+    if (verifiedPaths.has(key(path))) continue
+    files.push({ id: file.id, name: file.path.split('/').pop() || file.path, path,
+      category: 'unverified', note: '工作区原文件，未作为验收交付登记',
+      format: /\.([^./]+)$/.exec(file.path)?.[1].toLowerCase() ?? '', previewVersion: file.version })
   }
   return files
 }

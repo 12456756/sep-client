@@ -123,6 +123,8 @@ export interface ClientTask {
   ownerEnterpriseId: string
   subscriptionId?: string | null
   activeRunId: string | null
+  /** A connector-owned, read-only desktop conversation. IDs here are not credentials. */
+  wechatOrigin?: { bindingId: string; modelId: string }
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin
   scheduledAdmission?: { runId: string; admittedAt: number }
   stateRevision?: number
@@ -519,11 +521,18 @@ export interface ArrangementNodeExecutionSnapshot {
 
 export type ArrangementEmployeeReplacement = import('./arrangement-employee-replacement').ArrangementEmployeeReplacement
 
+export interface ArrangementOutputFile {
+  id: string
+  path: string
+  version: string
+}
+
 export interface ArrangementExecutionSnapshot {
   activeRunId: string | null
   status: 'queued' | 'running' | 'waiting-user' | 'waiting-employee' | 'interrupted' | 'completed' | 'stopped' | 'failed'
   nodes: ArrangementNodeExecutionSnapshot[]
   media?: ArrangementMediaSummary[]
+  outputFiles?: ArrangementOutputFile[]
   updatedAt: number
 }
 

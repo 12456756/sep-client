@@ -21,6 +21,7 @@ export interface TaskNotifier {
  */
 export interface RendererPort extends TaskNotifier {
   planningRecordChanged?(change: PlanningRecordChange): void
+  scheduledCreationsChanged?(): void
   /** SEP platform notification updates. Optional for existing task-only ports. */
   notificationUpdated?(update: NotificationUpdate): void
   /** run 的执行事件流。 */

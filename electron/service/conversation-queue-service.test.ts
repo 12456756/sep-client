@@ -13,7 +13,7 @@ import { AppError } from '../errors/app-error'
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'conversation-queue-'))
   let scope: { memberId: string; enterpriseId: string } | null = { memberId: 'member', enterpriseId: 'enterprise' }
-  const task = { id: 'task', ownerId: 'member', ownerEnterpriseId: 'enterprise', subscriptionId: 'employee', status: 'running', activeRunId: 'initial' } as ClientTask
+  const task = { id: 'task', prompt: 'initial', ownerId: 'member', ownerEnterpriseId: 'enterprise', subscriptionId: 'employee', status: 'running', activeRunId: 'initial' } as ClientTask
   const started: string[] = []
   let prepares = 0
   const store = new ConversationQueueStore(root)

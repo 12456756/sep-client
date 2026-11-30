@@ -6,6 +6,7 @@ import { useConnectors } from '../../features/enterprise/use-connectors';
 import { connectorPreparationText } from '../../features/enterprise/connector-preparation';
 import { QQMailConnectDialog } from '../../components/enterprise/QQMailConnectDialog';
 import { GitHubConnectDialog } from '../../components/enterprise/GitHubConnectDialog';
+import { WechatConnectorCard, wechatConnectorName, wechatConnectorCategory, wechatConnectorDescription } from '../../components/enterprise/WechatConnectorCard';
 import '../../styles/connectors.css';
 
 function ConnectorLogo({ connector }: { connector: ConnectorDefinition }): React.JSX.Element {
@@ -51,16 +52,17 @@ function ConnectorEntry({ connector: selected, query }: { connector: ConnectorDe
       </article>;
 }
 
-export function ConnectorsPage(): React.JSX.Element {
+export function ConnectorsPage({ onOpenConversation }: { onOpenConversation?: (taskId: string) => void }): React.JSX.Element {
   const [query, setQuery] = useState('');
   const filtered = CONNECTOR_CATALOG.filter(connector => `${connector.name} ${connector.category} ${connector.description}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const showWechat = `${wechatConnectorName} ${wechatConnectorCategory} ${wechatConnectorDescription}`.toLowerCase().includes(query.trim().toLowerCase());
   return <main className="ent-page connectors-page">
     <header className="connectors-heading"><h1>连接器</h1></header>
     <div className="connectors-toolbar">
-      <h2>全部连接器 <span>{CONNECTOR_CATALOG.length}</span></h2>
+      <h2>全部连接器 <span>{CONNECTOR_CATALOG.length + 1}</span></h2>
       <label className="connectors-search"><Search size={16} aria-hidden /><input type="search" aria-label="搜索连接器" placeholder="搜索连接器" value={query} onChange={event => setQuery(event.target.value)} /></label>
     </div>
-    <div className="connectors-grid">{CONNECTOR_CATALOG.map(connector => <ConnectorEntry key={connector.id} connector={connector} query={query} />)}</div>
-    {!filtered.length ? <div className="connectors-empty" role="status"><Search size={26} aria-hidden /><h3>没有找到匹配的连接器</h3><button type="button" className="ent-btn ghost" onClick={() => setQuery('')}>清除搜索</button></div> : null}
+    <div className="connectors-grid">{CONNECTOR_CATALOG.map(connector => <ConnectorEntry key={connector.id} connector={connector} query={query} />)}{showWechat ? <WechatConnectorCard onOpenConversation={onOpenConversation} /> : null}</div>
+    {!filtered.length && !showWechat ? <div className="connectors-empty" role="status"><Search size={26} aria-hidden /><h3>没有找到匹配的连接器</h3><button type="button" className="ent-btn ghost" onClick={() => setQuery('')}>清除搜索</button></div> : null}
   </main>;
 }

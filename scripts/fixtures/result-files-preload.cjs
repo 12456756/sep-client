@@ -2,10 +2,15 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('electronAPI', {
+  platform: 'win32',
+  previewArrangementDocument: input => ipcRenderer.invoke('result-test:document-preview', input),
   previewResultFile: input => ipcRenderer.invoke('result-test:preview', input),
   releaseResultFilePreview: input => ipcRenderer.invoke('result-test:release', input),
   revealResultFile: input => ipcRenderer.invoke('result-test:reveal', input),
-  runResultFileAction: input => ipcRenderer.invoke('result-test:action', input),
+  runResultFileAction: async input => {
+    const result = await ipcRenderer.invoke('result-test:action', input)
+    return input.action === 'open-with' && result.success ? { success: true, cancelled: result.data.cancelled } : result
+  },
   getTaskMedia: taskId => ipcRenderer.invoke('result-test:images', taskId),
   getTaskVideo: taskId => ipcRenderer.invoke('result-test:videos', taskId),
   beginAttachmentImport: async ({ target }) => ({ success: true, data: { schemaVersion: 1, sessionId: 'result-test-attachment', owner: { memberId: 'member', enterpriseId: 'enterprise' }, target, status: 'open', createdAt: Date.now(), expiresAt: Date.now() + 3600000, attachments: [], revision: 0 } }),

@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { Value } from 'typebox/value'
+import { localMediaTool } from './pi-local-media'
 import { SharedPiSession } from './pi-shared-session'
 import type { PiAgentEvent, PiAgentRuntime, PiAgentSession, PiAgentSessionConfig } from './pi-agent-runtime'
 
@@ -70,6 +72,31 @@ describe('SharedPiSession', () => {
       assert.equal(configs[1].localMedia, undefined)
       await adapter.open({ ...config, runId: 'fourth', localMedia: { execute: async () => 'new binding' } })
       await assert.rejects(configs[0].localMedia!.execute({}), /本轮无法使用/)
+    } finally { await adapter.dispose() }
+  })
+  it('gates path import in shared session schemas and dispatches it to the current turn', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession(`session-${configs.length}`) } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'model', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'token', authorizeTool: async () => false }
+    const input = { operation: 'import_path', path: 'C:/work/clip.mp4' }
+    const receipt = { attachmentId: 'path_clip', displayName: 'clip.mp4', kind: 'video' }
+    const localMedia = { execute: async () => assert.fail('Inactive turn host executed') }
+    try {
+      const first = await adapter.open({ ...config, localMedia })
+      assert.equal(Value.Check(localMediaTool(configs[0].localMedia!).parameters, input), false)
+      const enabled = await adapter.open({ ...config, runId: 'enabled', localMedia: { ...localMedia, pathImport: true } })
+      assert.notEqual(enabled, first)
+      const tool = localMediaTool(configs[1].localMedia!)
+      assert.ok(Value.Check(tool.parameters, input))
+      assert.equal(await adapter.open({ ...config, runId: 'second', localMedia: { pathImport: true, async execute(received) {
+        assert.deepEqual(received, input)
+        return receipt
+      } } }), enabled)
+      const result = await tool.execute('path-call', input, undefined, undefined, {} as never)
+      assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(receipt) }])
+      await adapter.open({ ...config, runId: 'disabled', localMedia })
+      assert.equal(Value.Check(localMediaTool(configs[2].localMedia!).parameters, input), false)
+      await assert.rejects(tool.execute('stale-path-call', input, undefined, undefined, {} as never), /本轮无法使用/)
     } finally { await adapter.dispose() }
   })
   it('changes model while resuming the same conversation file', async () => {

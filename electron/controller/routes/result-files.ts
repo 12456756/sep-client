@@ -2,6 +2,7 @@ import { clipboard, dialog, shell } from 'electron'
 import { resultFileRequestSchema, resultFileReleaseSchema, resultFileActionSchema } from '../../../src/shared/result-files'
 import { AppError } from '../../errors/app-error'
 import { INVOKE_CHANNELS } from '../channels'
+import { openResultWithApplication } from '../result-file-open-with'
 import { route } from '../router'
 
 export const resultFileRoutes = [
@@ -14,6 +15,12 @@ export const resultFileRoutes = [
   route(INVOKE_CHANNELS.RESULT_FILE_ACTION, resultFileActionSchema, async (ctx, input) => {
     switch (input.action) {
       case 'open': await ctx.resultFiles.openDefault(input.file, path => shell.openPath(path)); break
+      case 'open-with': {
+        const window = ctx.window()
+        if (!window || window.isDestroyed()) throw new AppError('INVALID_STATE')
+        const opened = await ctx.resultFiles.openWith(input.file, (path, signal, recheck) => openResultWithApplication(window, path, signal, recheck))
+        return { success: true, cancelled: !opened }
+      }
       case 'copy-path': await ctx.resultFiles.copyPath(input.file, path => clipboard.writeText(path)); break
       case 'retry-archive': await ctx.resultFiles.retryArchive(input.file); break
       case 'retry-archive-elsewhere': await ctx.resultFiles.retryArchive(input.file, input.confirmation); break
