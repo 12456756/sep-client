@@ -769,6 +769,16 @@ describe('WorkDetailPage media entry', () => {
     assert.doesNotMatch(html, /员工还没有产出文件|尚无视频任务/);
   });
 
+  it('lists saved files under a separate unverified group even when the work failed', () => {
+    const flow: WorkItem = { ...work, kind: 'flow', status: 'failed', workType: { state: 'resolved', kind: 'arrangement' },
+      arrangementExecution: { activeRunId: null, status: 'failed', nodes: [], updatedAt: 1 },
+      deliverables: [{ id: 'output-draft', name: '朋友圈文案.md', path: 'C:\\work\\朋友圈文案.md', note: '', format: 'md', category: 'unverified' }] };
+    const html = renderDetail(flow);
+    assert.match(html, /已产出 · 未验收/);
+    assert.match(html, /预览文档：朋友圈文案\.md/);
+    assert.doesNotMatch(html, /暂无产出结果|最终产物/);
+  });
+
   it('offers accepted node documents while parallel arrangement nodes are still running', () => {
     const flow = { ...work, kind: 'flow' as const, status: 'running' as const,
       workType: { state: 'resolved' as const, kind: 'arrangement' as const },

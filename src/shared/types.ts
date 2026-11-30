@@ -519,11 +519,18 @@ export interface ArrangementNodeExecutionSnapshot {
 
 export type ArrangementEmployeeReplacement = import('./arrangement-employee-replacement').ArrangementEmployeeReplacement
 
+export interface ArrangementOutputFile {
+  id: string
+  path: string
+  version: string
+}
+
 export interface ArrangementExecutionSnapshot {
   activeRunId: string | null
   status: 'queued' | 'running' | 'waiting-user' | 'waiting-employee' | 'interrupted' | 'completed' | 'stopped' | 'failed'
   nodes: ArrangementNodeExecutionSnapshot[]
   media?: ArrangementMediaSummary[]
+  outputFiles?: ArrangementOutputFile[]
   updatedAt: number
 }
 

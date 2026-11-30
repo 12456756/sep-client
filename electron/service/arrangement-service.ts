@@ -49,6 +49,7 @@ import { requiredArrangementMediaTools, unknownArrangementMediaTools, type Arran
 import { planningRecordSummary, type PlanningRecordChange, type PlanningProgressSnapshot, type PlanningRecordSnapshot, type PlanningRecordSummary } from '../../src/shared/auto-planning'
 import type { ArrangementProgressStorePort } from '../data/arrangement-progress-store'
 import { WriteChain } from '../data/write-chain'
+import { listArrangementOutputFiles } from '../data/arrangement-output-files'
 
 export interface ArrangementServiceDependencies {
   scope: ScopeSource
@@ -436,10 +437,19 @@ export class ArrangementService {
 
   async getExecution(taskId: string): Promise<ArrangementExecutionSnapshot | null> {
     const scope = requireScope(this.deps.scope)
+    const generation = this.generation
     if (!this.deps.arrangementCheckpoints) return null
     const checkpoint = await this.deps.arrangementCheckpoints.get(scope, taskId)
     if (!checkpoint) return null
-    const media = await this.mediaSummary(scope, taskId, checkpoint.state)
+    const [media, outputFiles] = await Promise.all([
+      this.mediaSummary(scope, taskId, checkpoint.state),
+      this.deps.taskManager.getTask(taskId).then(task => {
+        this.assertPlanningScope(scope, generation)
+        return task?.ownerId === scope.memberId && task.ownerEnterpriseId === scope.enterpriseId
+          ? listArrangementOutputFiles(task) : []
+      }),
+    ])
+    this.assertPlanningScope(scope, generation)
     return {
       activeRunId: checkpoint.activeRunId,
       status: checkpoint.state.status,
@@ -453,6 +463,7 @@ export class ArrangementService {
         finalFiles: node.delivery?.finalFiles ? structuredClone(node.delivery.finalFiles) : [],
       })),
       ...(media.length ? { media } : {}),
+      outputFiles,
     }
   }
 

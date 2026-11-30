@@ -250,7 +250,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     ?? steps[0]?.employeeId
     ?? '';
 
-  const deliverables = kind === 'flow' && (effectiveExecution?.nodes.some(node => node.finalFiles.length)
+  const deliverables = kind === 'flow' && (effectiveExecution?.outputFiles !== undefined || effectiveExecution?.nodes.some(node => node.finalFiles.length)
     || plan?.nodes.some(node => node.deliverables?.length))
     ? finalDeliverables(plan, effectiveExecution, task.workDir ?? plan?.workspace.path ?? null)
     : task.files.flatMap((file, index) => file ? [{
@@ -450,7 +450,7 @@ function executionFromEvents(plan: ArrangementPlanSnapshot | undefined, events: 
     activeRunId = event.runId
     updatedAt = Math.max(updatedAt, event.occurredAt)
   }
-  return changed ? { activeRunId, status, nodes, updatedAt } : persisted ?? null
+  return changed ? { ...persisted, activeRunId, status, nodes, updatedAt } : persisted ?? null
 }
 
 function isFinalFile(value: unknown): value is ArrangementFinalFileSnapshot {
@@ -461,19 +461,21 @@ function isFinalFile(value: unknown): value is ArrangementFinalFileSnapshot {
 }
 
 function finalDeliverables(plan: ArrangementPlanSnapshot | undefined, execution: ArrangementExecutionSnapshot | null, workspace: string | null): WorkDeliverable[] {
-  if (!plan || !execution) return []
+  if (!execution) return []
   const files: WorkDeliverable[] = []
-  const finalEmployeeId = plan.nodes.at(-1)?.subscriptionId
-  for (const node of plan.nodes) {
+  const finalEmployeeId = plan?.nodes.at(-1)?.subscriptionId
+  const fullPath = (path: string) => workspace && !/^(?:[A-Za-z]:[\\/]|[\\/])/.test(path)
+    ? `${workspace.replace(/[\\/]+$/, '')}${workspace.includes('\\') ? '\\' : '/'}${path.replace(/[\\/]/g, workspace.includes('\\') ? '\\' : '/')}`
+    : path
+  const key = (path: string) => path.replaceAll('\\', '/')
+  for (const node of plan?.nodes ?? []) {
     const state = execution.nodes.find(item => item.nodeId === node.id)
     if (state?.status !== 'completed') continue
     for (const file of state?.finalFiles ?? []) files.push({
       id: `${node.id}:${file.id}`,
       name: file.path.split(/[\\/]/).pop() || file.path,
       category: node.subscriptionId === finalEmployeeId ? 'final' : 'intermediate',
-      path: workspace && !/^(?:[A-Za-z]:[\\/]|[\\/])/.test(file.path)
-        ? `${workspace.replace(/[\\/]+$/, '')}${workspace.includes('\\') ? '\\' : '/'}${file.path.replace(/[\\/]/g, workspace.includes('\\') ? '\\' : '/')}`
-        : file.path,
+      path: fullPath(file.path),
       note: `节点最终交付物 · ${node.title}`,
       nodeId: node.id,
       nodeTitle: node.title,
@@ -482,6 +484,14 @@ function finalDeliverables(plan: ArrangementPlanSnapshot | undefined, execution:
       previewVersion: `${file.nodeRunId}:${file.snapshot?.sha256 ?? file.sha256}`,
       sourceArtifact: file.sourceArtifact,
     })
+  }
+  const verifiedPaths = new Set(files.map(file => key(file.path)))
+  for (const file of execution.outputFiles ?? []) {
+    const path = fullPath(file.path)
+    if (verifiedPaths.has(key(path))) continue
+    files.push({ id: file.id, name: file.path.split('/').pop() || file.path, path,
+      category: 'unverified', note: '工作区原文件，未作为验收交付登记',
+      format: /\.([^./]+)$/.exec(file.path)?.[1].toLowerCase() ?? '', previewVersion: file.version })
   }
   return files
 }

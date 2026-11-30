@@ -278,7 +278,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             ) : showEmptyResults ? <div className="ent-wk-results-empty" role="status">
               <span><Inbox size={18} aria-hidden /></span>
               <strong>暂无产出结果</strong>
-              <p>该工作还没有生成可查看的文件。</p>
+              <p>该工作目前没有可查看的文件。</p>
             </div> : null}
             </FileAttachmentTarget.Provider>
           </section>
@@ -584,11 +584,11 @@ function WorkActivityRow({ activity }: { activity: WorkActivity }) {
 function groupDeliverables(files: WorkItem['deliverables'], isConversation: boolean): Array<{ key: string; title: string; files: WorkItem['deliverables'] }> {
   const groups: Array<{ key: string; title: string; files: WorkItem['deliverables'] }> = [];
   if (!isConversation) {
-    for (const category of ['final', 'intermediate'] as const) {
+    for (const category of ['final', 'intermediate', 'unverified'] as const) {
       const categorizedFiles = files.filter(file => file.category === category);
       if (categorizedFiles.length) groups.push({
         key: category,
-        title: category === 'final' ? '最终产物' : '中间产物',
+        title: category === 'final' ? '最终产物' : category === 'intermediate' ? '中间产物' : '已产出 · 未验收',
         files: categorizedFiles,
       });
     }

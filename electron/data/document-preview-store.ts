@@ -12,6 +12,7 @@ import { AppError } from '../errors/app-error'
 import { resultFileSystemError } from '../errors/result-file-path-error'
 import { resolveWorkspaceResult } from './workspace-result-path'
 import { resolveConversationResult } from './conversation-result-file'
+import { resolveArrangementOutput } from './arrangement-output-files'
 
 export async function writeWordCopy(path: string, bytes: Uint8Array, format: string): Promise<void> {
   if (!isAbsolute(path)) throw new AppError('INVALID_ARGUMENT')
@@ -57,7 +58,7 @@ export class DocumentPreviewStore {
   }
 
   async getConversationPath(scope: TaskOwnerScope, task: TaskReadView, fileId: string) {
-    return (await resolveConversationResult(scope, task, fileId))?.path ?? null
+    return (await resolveArrangementOutput(scope, task, fileId) ?? await resolveConversationResult(scope, task, fileId))?.path ?? null
   }
 
   read(scope: TaskOwnerScope, taskId: string, file: FinalDeliveryFile, workspace: string) {
@@ -65,13 +66,16 @@ export class DocumentPreviewStore {
   }
 
   async readConversation(scope: TaskOwnerScope, task: TaskReadView, fileId: string) {
-    const source = await resolveConversationResult(scope, task, fileId)
+    const arrangement = await resolveArrangementOutput(scope, task, fileId)
+    const source = arrangement ? { ...arrangement, name: basename(arrangement.path), external: false as const }
+      : await resolveConversationResult(scope, task, fileId)
     if (!source) return null
     const format = extname(source.name).slice(1).toLowerCase()
     if (!supportsDocumentPreview(format)) return null
-    const bytes = source.external ? source.bytes : await readWorkspaceFile(source.root, relative(source.root, source.path)).catch((error: unknown) => {
+    const bytes = source.external ? source.bytes : await readWorkspaceFile(source.root, relative(source.root, source.path), undefined, !!arrangement).catch((error: unknown) => {
       throw resultFileSystemError(error) ?? error
     })
-    return { name: basename(source.path), format, bytes, version: createHash('sha256').update(bytes).digest('hex') }
+    return { name: basename(source.path), format, bytes, version: createHash('sha256').update(bytes).digest('hex'),
+      ...(arrangement ? { source: 'arrangement-output' as const } : {}) }
   }
 }

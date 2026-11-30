@@ -335,6 +335,20 @@ describe('arrangement retry display regressions', () => {
     const work = buildWorkItem({ task: { ...task, files: ['/work/process.log'] }, employees: [], plan: structuredPlan })
     assert.deepEqual(work.deliverables, [])
   })
+
+  it('keeps workspace outputs after a failure event and prefers the verified entry for the same path', () => {
+    const nodes = [{ ...plan.nodes[0]!, id: 'node-a' }, { ...plan.nodes[0]!, id: 'node-b' }]
+    const work = buildWorkItem({ task: { ...task, workDir: 'C:\\work' }, employees: [], plan: { ...plan, nodes },
+      arrangementExecution: { activeRunId: 'run-a', status: 'running', updatedAt: 4,
+        nodes: [{ nodeId: 'node-a', status: 'completed', finalFiles: [finalFile] }, { nodeId: 'node-b', status: 'running', finalFiles: [] }],
+        outputFiles: [{ id: 'output-same', path: finalFile.path, version: '1' }, { id: 'output-draft', path: '成果/朋友圈文案.md', version: '2' }] },
+      arrangementEvents: [{ ...failed, type: 'arrangement_node_failed', occurredAt: 5, data: { nodeId: 'node-b', status: 'FAILED' } }],
+    })
+    assert.deepEqual(work.deliverables.map(file => [file.id, file.category, file.path]), [
+      ['node-a:report', 'final', 'C:\\work\\deliverables\\report.md'], ['output-draft', 'unverified', 'C:\\work\\成果\\朋友圈文案.md'],
+    ])
+    assert.equal(work.arrangementExecution?.nodes[1]?.status, 'failed')
+  })
 })
 
 describe('conversation display regressions', () => {

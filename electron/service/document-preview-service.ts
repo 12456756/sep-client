@@ -11,7 +11,7 @@ interface Options {
   getConversationPath?(scope: TaskOwnerScope, taskId: string, fileId: string): Promise<string | null>
   openFileDirectory(filePath: string): Promise<void>
   read(scope: TaskOwnerScope, taskId: string, file: FinalDeliveryFile, workspace: string): Promise<{ bytes: Uint8Array; source: DocumentPreview['source'] }>
-  readConversation?(scope: TaskOwnerScope, taskId: string, fileId: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array } | null>
+  readConversation?(scope: TaskOwnerScope, taskId: string, fileId: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array; source?: 'arrangement-output' } | null>
   readAttachment?(taskId: string, attachmentId: string, sha256: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array }>
   writeCopy?(path: string, bytes: Uint8Array, format: string): Promise<void>
   render(format: string, bytes: Uint8Array, validate: () => void): Promise<DocumentPreviewContent>
@@ -56,13 +56,13 @@ export class DocumentPreviewService {
         try {
           const file = await this.options.readConversation?.(scope, input.taskId, input.fileId)
           assert()
-          if (!file) throw new AppError('NOT_FOUND', { message: '此文件不在当前对话成果列表中，或暂不支持预览。' })
+          if (!file) throw new AppError('NOT_FOUND', { message: '此文件不在当前工作产出中，或暂不支持预览。' })
           if (!supportsDocumentPreview(file.format)) throw new AppError('INVALID_ARGUMENT', { message: '此格式暂不支持文档预览，可复制路径查看原文件。' })
           return file
         } catch (error) {
           assert()
           if (error instanceof AppError) throw error
-          throw new AppError('NOT_FOUND', { message: '对话成果暂不可读取，请确认文件仍保存在原位置。' })
+          throw new AppError('NOT_FOUND', { message: '产出文件暂不可读取，请确认文件仍保存在原位置。' })
         }
       }
       const file = await read()
@@ -70,9 +70,9 @@ export class DocumentPreviewService {
       const content = await this.convert(key, file.format, file.bytes, assert)
       const current = await read()
       if (current.version !== file.version || current.name !== file.name || current.format !== file.format) {
-        throw new AppError('INVALID_STATE', { message: '对话成果文件已更新，请重新打开预览。' })
+        throw new AppError('INVALID_STATE', { message: '产出文件已更新，请重新打开预览。' })
       }
-      return { name: file.name, format: file.format, version: file.version, source: 'conversation-file', content }
+      return { name: file.name, format: file.format, version: file.version, source: file.source ?? 'conversation-file', content }
     }
     const delivery = await this.options.getDelivery(scope, input.taskId, input.nodeId, input.deliverableId)
     assert()
