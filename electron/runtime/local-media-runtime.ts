@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { copyFile, link, lstat, mkdtemp, realpath, rm, rmdir, statfs, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFile, link, lstat, mkdtemp, open, realpath, rm, rmdir, statfs, unlink, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, parse } from 'node:path'
 import { z } from 'zod'
 import type { ResolvedAttachmentInput } from '../domain/attachment-input'
 import { localMediaExecutable, localMediaH264Args } from '../domain/local-media-platform'
-import { localMediaOperation, type LocalMediaOperation, type LocalMediaTool } from '../domain/local-media-tools'
+import { localMediaImportPathOperation, localMediaOperation, type LocalMediaOperation, type LocalMediaTool } from '../domain/local-media-tools'
 import { compositionFilters, compositionFps, compositionInputLimits, compositionInputs, compositionLoudness, resolveComposition } from './local-media-composition'
 import { localMediaCandidates, measuredLoudness } from './local-media-analysis'
 import { exportPlan, lowerVideoBitrate, verifyExport } from './local-media-export'
@@ -14,6 +14,8 @@ import { generateSubtitles, subtitleMaxSeconds, subtitleOutputLimit, subtitleSam
 import type { SubtitleRecognizer } from '../domain/timed-speech'
 import { logger } from '../common/logger'
 import { attachmentAudioVideoType } from '../../src/shared/attachment-media-formats'
+import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import type { bindConversationMediaPath } from './conversation-media-path'
 
 const log = logger.child('local-media')
 const MiB = 1024 ** 2
@@ -86,13 +88,33 @@ async function sameMediaVolume(temp: string, output: string): Promise<boolean> {
 
 interface BindOptions {
   attachments: readonly ResolvedAttachmentInput[]
-  resolveAttachment: (input: ResolvedAttachmentInput) => Promise<ResolvedAttachmentInput | undefined>
+  readPathSource?: ReturnType<typeof bindConversationMediaPath>
+  resolveAttachment: (input: ResolvedAttachmentInput, signal: AbortSignal) => Promise<ResolvedAttachmentInput | undefined>
   assertActive: (signal?: AbortSignal) => void
   runSignal: AbortSignal
   artifactPath: string
   artifactRelativePath: string
   checkArtifact: () => Promise<boolean>
   authorize: (input: unknown) => Promise<boolean>
+}
+
+interface MediaBinding extends BindOptions {
+  importPath?: (path: string, signal: AbortSignal) => Promise<unknown>
+}
+
+async function mediaDigest(path: string, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256')
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk)
+    return hash.digest('hex')
+  } finally { await handle.close() }
+}
+
+async function removePathSnapshot(directory: string, file: string): Promise<void> {
+  if (await realpath(directory).catch(() => '') !== directory) return
+  await unlink(file).catch(() => undefined)
+  await rmdir(directory).catch(() => undefined)
 }
 
 export function localMediaInput(input: ResolvedAttachmentInput): boolean {
@@ -105,9 +127,60 @@ export class LocalMediaRuntime {
   constructor(private readonly binDir: string, private readonly prepareTemp: () => Promise<string>,
     private readonly createSubtitleRecognizer?: () => Promise<SubtitleRecognizer>) {}
 
-  bind(options: BindOptions): LocalMediaTool {
+  bind(options: BindOptions): LocalMediaTool & { dispose(): Promise<void> } {
     const enabled = new Map(options.attachments.filter(localMediaInput).map(input => [input.attachmentId, input]))
-    return { execute: (input, signal, onProgress) => this.execute(input, signal, options, enabled, onProgress) }
+    const imported = new Map<string, { directory: string; input: ResolvedAttachmentInput & { readPath: string } }>()
+    let disposed = false
+    let pendingImport: Promise<unknown> | undefined
+    const assertActive = (signal?: AbortSignal) => {
+      options.assertActive(AbortSignal.any([options.runSignal, ...(signal ? [signal] : [])]))
+      if (disposed) throw new Error('素材所属的运行已结束。')
+    }
+    const readPathSource = options.readPathSource
+    const importPath = readPathSource && (async (path: string, signal: AbortSignal) => {
+      if (pendingImport) throw new Error('正在导入素材，请稍后重试。')
+      if (imported.size >= attachmentImportLimits.maxImportFiles) throw new Error('本轮导入素材数量已达上限。')
+      pendingImport = (async () => {
+        const { bytes, ext, displayName, mediaType } = await readPathSource(path, signal)
+        assertActive(signal)
+        const directory = await mkdtemp(join(await realpath(await this.prepareTemp()), 'csep-path-media-'))
+        const readPath = join(directory, `source${ext}`)
+        try {
+          assertActive(signal)
+          await writeFile(readPath, bytes, { flag: 'wx', signal })
+          assertActive(signal)
+          const attachmentId = `path_${randomUUID().replace(/-/g, '')}`
+          const sha256 = createHash('sha256').update(bytes).digest('hex')
+          const input = { attachmentId, readPath, sha256, displayName, mediaType, byteLength: bytes.length, extractionStatus: 'not-required' }
+          imported.set(attachmentId, { directory, input })
+          enabled.set(attachmentId, input)
+          return { attachmentId, displayName, kind: inputKind(input) }
+        } catch (error) {
+          await removePathSnapshot(directory, readPath)
+          throw error
+        }
+      })()
+      try { return await pendingImport } finally { pendingImport = undefined }
+    })
+    const ctx: MediaBinding = { ...options, assertActive, importPath, resolveAttachment: async (original, signal) => {
+      const snapshot = imported.get(original.attachmentId)
+      if (!snapshot) return options.resolveAttachment(original, signal)
+      const { directory, input } = snapshot
+      if (await realpath(directory).catch(() => '') !== directory) return undefined
+      const stat = await lstat(input.readPath).catch(() => undefined)
+      return stat?.isFile() && stat.nlink === 1 && stat.size === input.byteLength && await mediaDigest(input.readPath, signal) === input.sha256 ? input : undefined
+    } }
+    return {
+      ...(importPath && { pathImport: true as const }),
+      execute: (input, signal, onProgress) => this.execute(input, signal, ctx, enabled, onProgress),
+      async dispose() {
+        disposed = true
+        await pendingImport?.catch(() => undefined)
+        await Promise.all([...imported.values()].map(({ directory, input }) => removePathSnapshot(directory, input.readPath)))
+        imported.clear()
+        enabled.clear()
+      },
+    }
   }
 
   private async hasExecutables(): Promise<boolean> {
@@ -118,13 +191,21 @@ export class LocalMediaRuntime {
     return files.every(Boolean)
   }
 
-  private async execute(input: unknown, toolSignal: AbortSignal | undefined, ctx: BindOptions,
+  private async execute(input: unknown, toolSignal: AbortSignal | undefined, ctx: MediaBinding,
     available: ReadonlyMap<string, ResolvedAttachmentInput>, onProgress: Parameters<LocalMediaTool['execute']>[2]): Promise<unknown> {
+    const signal = toolSignal ? AbortSignal.any([toolSignal, ctx.runSignal]) : ctx.runSignal
+    ctx.assertActive(signal)
+    if (typeof input === 'object' && input !== null && 'operation' in input && input.operation === 'import_path') {
+      const request = localMediaImportPathOperation.safeParse(input)
+      if (!request.success) throw new Error('路径素材参数不正确。')
+      if (!ctx.importPath) throw new Error('当前会话不允许从路径导入素材。')
+      if (!await this.hasExecutables()) throw new Error(missingComponentMessage)
+      ctx.assertActive(signal)
+      return ctx.importPath(request.data.path, signal)
+    }
     const parsed = localMediaOperation.safeParse(input)
     if (!parsed.success) throw new Error('音视频参数不正确。')
     const op = parsed.data
-    const signal = toolSignal ? AbortSignal.any([toolSignal, ctx.runSignal]) : ctx.runSignal
-    ctx.assertActive(signal)
     if (op.operation === 'list') {
       const files = [...available.values()].map(item => ({ attachmentId: item.attachmentId, displayName: item.displayName, kind: inputKind(item) }))
       if (!files.length) return { files, message: missingAttachmentMessage }
@@ -198,7 +279,7 @@ export class LocalMediaRuntime {
       for (const [index, original] of originals.entries()) {
         const cached = probed.get(original.attachmentId)
         if (cached) { paths.push(cached.path); probes.push(cached.probe); continue }
-        const item = await ctx.resolveAttachment(original)
+        const item = await ctx.resolveAttachment(original, signal)
         ctx.assertActive(signal)
         if (!item?.readPath || !isAbsolute(item.readPath)) throw new Error('素材无法读取。')
         const probe = await this.probe(item.readPath, signal, images[index], op.operation !== 'join')

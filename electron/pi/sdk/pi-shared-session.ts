@@ -14,7 +14,7 @@ export class SharedPiSession {
   private modelId: string | undefined
   private managedFileTools = false
   private connectorRevision: string | undefined
-  private localMediaBinding?: { host: NonNullable<PiAgentSessionConfig['localMedia']> }
+  private localMediaBinding?: { host: NonNullable<PiAgentSessionConfig['localMedia']>; pathImport: true | undefined }
   private scheduleBinding?: { submit: NonNullable<PiAgentSessionConfig['conversationSchedule']> }
   private scheduleManagementBinding?: { manage: NonNullable<PiAgentSessionConfig['conversationScheduleManagement']> }
   private approvalBinding?: { authorize: PiAgentSessionConfig['authorizeTool'] }
@@ -41,8 +41,11 @@ export class SharedPiSession {
       if (this.disposed) throw new Error('Shared Pi session adapter has been disposed.')
       this.browserOwner.resume()
       if (this.session && this.browserPolicyKey !== this.browserPolicy(config)) await this.disposeCurrent()
+      // The registered media schema is fixed for the lifetime of the AgentSession.
+      const sameLocalMedia = !!this.localMediaBinding === !!config.localMedia &&
+        this.localMediaBinding?.pathImport === config.localMedia?.pathImport
       // Tools close over the current run's file grants and created-file identities.
-      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && !!this.localMediaBinding === !!config.localMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserTaskStateDir === config.browserTaskStateDir) {
+      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserTaskStateDir === config.browserTaskStateDir) {
         if (this.localMediaBinding && config.localMedia) this.localMediaBinding.host = config.localMedia
         if (this.scheduleBinding && config.conversationSchedule) this.scheduleBinding.submit = config.conversationSchedule
         if (this.scheduleManagementBinding && config.conversationScheduleManagement) this.scheduleManagementBinding.manage = config.conversationScheduleManagement
@@ -144,11 +147,11 @@ export class SharedPiSession {
 
   private bindLocalMedia(config: PiAgentSessionConfig): PiAgentSessionConfig {
     if (!config.localMedia) return config
-    const binding = { host: config.localMedia }
+    const binding = { host: config.localMedia, pathImport: config.localMedia.pathImport }
     this.localMediaBinding = binding
-    return { ...config, localMedia: { execute: async (input, signal) => {
+    return { ...config, localMedia: { pathImport: binding.pathImport, execute: async (input, signal, onProgress) => {
       if (this.localMediaBinding !== binding) throw new Error('本轮无法使用本地音视频处理。')
-      return binding.host.execute(input, signal)
+      return binding.host.execute(input, signal, onProgress)
     } } }
   }
 
