@@ -140,6 +140,36 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaisesRegex(p.ReleaseError, 'already exists'):
             self.publish()
 
+    def test_same_version_rebuild_publishes_to_a_new_directory(self):
+        old_directory = self.root / '1.2.3'
+        old_directory.mkdir()
+        old_installer = old_directory / self.plan['artifacts'][0]['name']
+        old_installer.write_bytes(b'original installer')
+        (self.root / 'client-release.json').write_bytes(self.files['client-release.json'])
+        release_directory = '1.2.3-r1234-2'
+        self.plan['releaseDirectory'] = self.request['releaseDirectory'] = release_directory
+        for artifact in self.plan['artifacts']:
+            artifact['destination'] = release_directory + '/' + artifact['name']
+            artifact['url'] = p.FEED + artifact['destination']
+        for download in self.plan['downloads']:
+            download['url'] = release_directory + '/' + download['url'].split('/')[-1]
+        name = 'client-release.json'
+        data = self.files[name].replace(b'/1.2.3/', b'/1.2.3-r1234-2/')
+        self.files[name] = data
+        next(item for item in self.plan['manifests'] if item['name'] == name).update(
+            size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        self.make_archive()
+        with self.assertRaisesRegex(p.ReleaseError, 'release directory'):
+            p.validate_plan(self.plan, {**self.request, 'releaseDirectory': '1.2.3-r1234-1'})
+        with self.assertRaisesRegex(p.ReleaseError, 'current public version'):
+            (self.root / name).write_text('{"version":"9.0.0"}')
+            self.publish()
+        (self.root / name).write_text('{"version":"1.2.3"}')
+        self.assertEqual(self.publish(precheck=lambda plan: p.validate_client_release(data, plan))['version'], '1.2.3')
+        self.assertEqual(old_installer.read_bytes(), b'original installer')
+        self.assertEqual(len(list((self.root / release_directory).iterdir())), 10)
+        self.assertEqual((self.root / name).read_bytes(), data)
+
     def test_bad_size_checksum_and_wrong_identity_fail_before_publication(self):
         for field, value in [('archiveSize', 1), ('archiveSha256', 'b' * 64), ('planSha256', 'b' * 64), ('commit', 'b' * 40)]:
             request = {**self.request, field: value}

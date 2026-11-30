@@ -11,14 +11,26 @@ const platforms = [
   ['windows-x64', 'win-x64.exe', 'Windows · 64 位', 'x64', 'Windows 10 64 位或更高版本'],
 ]
 
-export function createClientRelease({ version, feed, artifacts }) {
+export function rebuildReleaseDirectory(version, env) {
+  if (env.SEP_RELEASE_REBUILD !== 'true') return undefined
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[1-9]\d*$/.test(env.GITHUB_RUN_ID ?? '') || !/^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT ?? '')) {
+    throw new Error('Invalid same-version rebuild identity')
+  }
+  return `${version}-r${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`
+}
+
+export function createClientRelease({ version, feed, artifacts, releaseDirectory }) {
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) throw new Error('Invalid website catalog version')
   if (!['https://sep.longdaoec.com/sep-client/stable/', 'https://sep.longdaoec.com/sep-client/beta/'].includes(feed)) throw new Error('Invalid website catalog feed')
+  const directory = releaseDirectory ?? version
+  if (releaseDirectory !== undefined && (typeof directory !== 'string' || !directory.startsWith(`${version}-r`) || !/^[1-9]\d*-[1-9]\d*$/.test(directory.slice(version.length + 2)))) {
+    throw new Error('Invalid website catalog release directory')
+  }
   return { version, artifacts: platforms.map(([platform, suffix, label, architecture, minimumOsVersion]) => {
     const fileName = `SEP-Client-${version}-${suffix}`
-    const url = `${feed}${version}/${fileName}`
+    const url = `${feed}${directory}/${fileName}`
     const matches = artifacts.filter(item => item.name === fileName)
-    if (matches.length !== 1 || matches[0].destination !== `${version}/${fileName}` || matches[0].url !== url) throw new Error('Website catalog installer is missing or differs from verified plan')
+    if (matches.length !== 1 || matches[0].destination !== `${directory}/${fileName}` || matches[0].url !== url) throw new Error('Website catalog installer is missing or differs from verified plan')
     return { platform, label, fileName, url, architecture, minimumOsVersion }
   }) }
 }

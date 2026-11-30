@@ -137,7 +137,9 @@ class SepVideoGateway implements VideoGatewayPort {
       throw new AppError('SPEC_CONFLICT', { details: { field: 'effectiveSpec', source: 'platform', stage: 'video-quote' } })
     }
     return { quoteId: value.quoteId, requestHash: value.semanticSha256.toLowerCase(), expiresAt: Date.parse(value.expiresAt), status: value.pricingStatus, amount: value.amountCny, currency: value.mock ? 'MOCK' : 'CNY',
-      ...(!value.mock ? { amountUsd: value.amountUsd, pricingVersion: value.pricingVersion, usdToCnyRate: value.usdToCnyRate, funding: value.funding,
+      ...(!value.mock ? { pricingVersion: value.pricingVersion, funding: value.funding,
+        ...(value.amountUsd === null ? {} : { amountUsd: value.amountUsd }),
+        ...(value.usdToCnyRate === null ? {} : { usdToCnyRate: value.usdToCnyRate }),
         ...(value.protocolVersion === 3 ? { protocolVersion: 3 as const, specRevision: value.specRevision, effectiveSpec: value.effectiveSpec } : {}) } : {}) }
   }
 

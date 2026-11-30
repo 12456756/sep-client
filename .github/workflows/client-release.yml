@@ -12,6 +12,10 @@ on:
         required: true
         default: false
         type: boolean
+      rebuild:
+        description: Republish the current stable version at new download URLs
+        default: false
+        type: boolean
       transfer:
         description: Server download (recommended), or manual SSH upload fallback
         required: true
@@ -38,6 +42,9 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
+      - name: Validate same-version rebuild options
+        if: inputs.rebuild && (inputs.publish != true || inputs.transfer != 'server-pull')
+        run: exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -84,6 +91,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check download server SSH access
         env:
+          SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
           SEP_UPLOAD_HOST: ${{ secrets.SEP_UPLOAD_HOST || '121.37.128.126' }}
           SEP_UPLOAD_USER: ${{ secrets.SEP_UPLOAD_USER || 'root' }}
           SEP_UPLOAD_ROOT: ${{ secrets.SEP_UPLOAD_ROOT || '/www/sep/downloads/sep-client/stable' }}
@@ -296,6 +304,7 @@ jobs:
       actions: read
     timeout-minutes: 60
     env:
+      SEP_RELEASE_REBUILD: ${{ inputs.rebuild && 'true' || 'false' }}
       SEP_RELEASE_TRANSFER: ${{ inputs.transfer || 'server-pull' }}
     needs: [validate, preflight, build-mac, build-win]
     if: >-

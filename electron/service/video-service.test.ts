@@ -44,6 +44,65 @@ async function finish(service: VideoService, job: LocalVideoJob): Promise<LocalV
 }
 
 describe('VideoService mock submission, disk recovery and original delivery', () => {
+  it('persists and recovers a CNY-only V3 video job without resubmitting', async () => {
+    const f = await fixture()
+    const requestedSpec = { durationSeconds: 4, resolution: '480p', aspectRatio: '16:9' }
+    const generation = { ...input(), profileId: 'seedance-2-0', protocolVersion: 3 as const, specRevision: 1, requestedSpec, parameters: requestedSpec,
+      parameterSources: { durationSeconds: 'user', resolution: 'user', aspectRatio: 'model' } as const }
+    const billingDimensions = { model: 'seedance-2-0', operation: generation.operation, durationSeconds: 4, resolution: '480p' }
+    const funding = { paymentMode: 'ENTERPRISE_ONLY', creditCny: '1.000000', memberWalletCny: '0.000000', personalCny: '0.000000' }
+    const spec = { protocolVersion: 3, semanticHashVersion: 3, specRevision: 1, effectiveSpec: requestedSpec, billingDimensions }
+    const requests: string[] = []
+    let clientRequestId: string | undefined
+    const gateway = new SepRealVideoGateway({ mock: false, baseUrl: 'https://sep.invalid/api', subscriptionId: scope.subscriptionId,
+      token: async () => 'test-token', fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname
+        const endpoint = path.split('/video-real/')[1]
+        requests.push(`${init?.method} ${endpoint}`)
+        const json = (value: unknown, status: number) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+        if (endpoint === 'quotes') {
+          return json({ ...spec, mock: false, quoteId: 'cny-quote', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            semanticSha256: 'a'.repeat(64), pricingStatus: 'quoted', pricingVersion: 'cny-v1',
+            amountCny: '1.000000', amountUsd: null, usdToCnyRate: null, billingStatus: 'NOT_RESERVED', funding }, 201)
+        }
+        if (endpoint === 'requests') {
+          const body = JSON.parse(String(init?.body))
+          assert.equal(body.quoteId, 'cny-quote')
+          clientRequestId = body.clientRequestId
+        } else {
+          assert.equal(endpoint, 'requests/cny-receipt')
+        }
+        assert.ok(clientRequestId)
+        return json({ ...spec, mock: false, receiptId: 'cny-receipt', clientRequestId,
+          profileId: generation.profileId, configVersion: generation.configVersion, operation: generation.operation,
+          status: 'RUNNING', pollAfterMs: 2000, outputs: [], deliveryStatus: 'unknown', errorCode: null,
+          paymentMode: funding.paymentMode, amountCny: '1.000000', amountUsd: null, billingStatus: 'RESERVED',
+          receiptVersion: 2, fileStatus: 'pending',
+          execution: { requestId: 'cny-request', taskId: 'cny-task', submissionStatus: 'accepted', generationStatus: 'in_progress',
+            isFinal: false, observedAt: Date.now(), statusSource: 'upstream', billing: { status: 'pending', actualCostCny: null } },
+          clientActions: { submissionFinished: true, generationFinished: false, shouldPoll: true, pollPurpose: 'generation',
+            canStartNewRequest: false, canRetryDownload: false },
+          recovery: { canQuery: true, canCancel: false, canDownload: false } }, endpoint === 'requests' ? 202 : 200)
+      } })
+    const service = new VideoService({ scope, store: f.store, gateway, executionMode: 'real' })
+    const job = await service.generate('task-a', generation)
+    assert.equal(job.submission, 'RECEIPTED')
+    assert.equal(job.quote.amount, '1.000000')
+    assert.equal(job.quote.currency, 'CNY')
+    assert.equal(job.quote.amountUsd, undefined)
+    assert.equal(job.quote.usdToCnyRate, undefined)
+    assert.deepEqual(job.quote.funding, funding)
+    assert.equal(job.receipt?.mock, false)
+    assert.deepEqual(job.receipt && !job.receipt.mock && [job.receipt.amountUsd, job.receipt.paymentMode], [undefined, funding.paymentMode])
+
+    const reopened = new VideoService({ scope, store: new VideoStore(f.root), gateway, executionMode: 'real' })
+    const resumed = await reopened.resume('task-a', job.jobId)
+    assert.equal(resumed.submission, 'RECEIPTED')
+    assert.equal(resumed.receipt?.receiptId, job.receipt?.receiptId)
+    assert.equal(resumed.receipt?.status, 'RUNNING')
+    assert.deepEqual(requests, ['POST quotes', 'POST requests', 'GET requests/cny-receipt'])
+  })
+
   it('honors the initial receipt polling deadline after restart before its first GET', async context => {
     const f = await fixture()
     const submit = f.gateway.submit.bind(f.gateway), get = f.gateway.getReceipt.bind(f.gateway)

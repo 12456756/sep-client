@@ -381,12 +381,14 @@ const videoReceiptBaseSchema = z.object({
 }).strict()
 const decimalCny = z.string().regex(/^\d+\.\d{6}$/)
 const decimalUsd = z.string().regex(/^\d+(?:\.\d{1,12})?$/)
+export const videoPaymentModeSchema = z.enum(['AUTO', 'ENTERPRISE_ONLY', 'PERSONAL_ONLY'])
 export const videoRealBillingStatusSchema = z.enum(['NOT_RESERVED', 'RESERVED', 'SETTLED', 'RELEASED', 'RECONCILING'])
 export const videoBillingStatusSchema = z.union([z.literal('MOCK_NOT_CHARGED'), videoRealBillingStatusSchema])
 export const videoMockReceiptSchema = videoReceiptBaseSchema.extend({ mock: z.literal(true), billingStatus: z.literal('MOCK_NOT_CHARGED') }).strict()
 export const videoRealReceiptSchema = videoReceiptBaseSchema.extend({
-  mock: z.literal(false), billingStatus: videoRealBillingStatusSchema,
-  amountCny: decimalCny.optional(), actualCostCny: decimalCny.optional(), amountUsd: decimalUsd.optional(),
+  mock: z.literal(false), billingStatus: videoRealBillingStatusSchema, paymentMode: videoPaymentModeSchema.optional(),
+  amountCny: decimalCny.optional(), actualCostCny: decimalCny.optional(),
+  amountUsd: decimalUsd.nullable().transform(value => value ?? undefined).optional(),
 }).strict()
 export const videoReceiptSchema = z.discriminatedUnion('mock', [videoMockReceiptSchema, videoRealReceiptSchema]).superRefine((value, context) => {
   if (value.receiptVersion === 2) {
@@ -424,7 +426,7 @@ export interface VideoQuote {
   amountUsd?: string
   pricingVersion?: string
   usdToCnyRate?: number
-  funding?: { creditCny: string; memberWalletCny: string; personalCny: string }
+  funding?: { creditCny: string; memberWalletCny: string; personalCny: string; paymentMode?: z.infer<typeof videoPaymentModeSchema> }
   protocolVersion?: 3
   specRevision?: number
   effectiveSpec?: VideoRequestedSpec
@@ -450,8 +452,9 @@ export const videoMockQuoteResponseSchema = z.object({
   billingStatus: z.literal('MOCK_NOT_CHARGED'),
 }).strict()
 export const videoRealQuoteResponseSchema = videoMockQuoteResponseSchema.omit({ mock: true, amountCny: true, pricingVersion: true, billingStatus: true }).extend({
-  mock: z.literal(false), amountCny: decimalCny, amountUsd: decimalUsd, pricingVersion: z.string().min(1).max(128),
-  usdToCnyRate: z.number().finite().positive(), funding: z.object({ creditCny: decimalCny, memberWalletCny: decimalCny, personalCny: decimalCny }).strict(),
+  mock: z.literal(false), amountCny: decimalCny, amountUsd: decimalUsd.nullable(), pricingVersion: z.string().min(1).max(128),
+  usdToCnyRate: z.number().finite().positive().nullable(),
+  funding: z.object({ creditCny: decimalCny, memberWalletCny: decimalCny, personalCny: decimalCny, paymentMode: videoPaymentModeSchema.optional() }).strict(),
   billingStatus: z.literal('NOT_RESERVED'),
   protocolVersion: z.literal(3).optional(), semanticHashVersion: z.literal(3).optional(), specRevision: mediaSpecMetadataSchema.shape.specRevision.optional(), effectiveSpec: videoRequestedSpecSchema.optional(),
   billingDimensions: z.object({

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { mediaGenerationState } from '../../src/shared/media-execution'
 import { z } from 'zod'
-import { videoOutputSchema, videoReceiptSchema, videoSpecFailureSchema, videoRequestWithIdentitySchema } from '../../src/shared/video-media'
+import { videoOutputSchema, videoPaymentModeSchema, videoReceiptSchema, videoSpecFailureSchema, videoRequestWithIdentitySchema } from '../../src/shared/video-media'
 import type { VideoOutput, VideoReceipt } from '../../src/shared/video-media'
 import { isVideoSubmissionRejectionCode } from '../../src/shared/video-errors'
 import { mediaFailureSchema, mediaSubmissionRejected } from '../../src/shared/media-failure'
@@ -23,7 +23,7 @@ export const videoStoredQuoteSchema = z.object({
   amount: z.string().max(128).nullable(), currency: z.string().max(32).nullable(),
   amountUsd: z.string().regex(/^\d+(?:\.\d+)?$/).optional(), pricingVersion: z.string().min(1).max(256).optional(),
   usdToCnyRate: z.number().finite().positive().optional(),
-  funding: z.object({ creditCny: z.string(), memberWalletCny: z.string(), personalCny: z.string() }).strict().optional(),
+  funding: z.object({ creditCny: z.string(), memberWalletCny: z.string(), personalCny: z.string(), paymentMode: videoPaymentModeSchema.optional() }).strict().optional(),
   protocolVersion: z.literal(3).optional(), specRevision: mediaSpecMetadataSchema.shape.specRevision.optional(), effectiveSpec: videoRequestedSpecSchema.optional(),
 }).strict()
 export const videoSaveStatusSchema = z.enum(['PENDING', 'SAVING', 'SAVED', 'SAVE_FAILED', 'MISSING'])

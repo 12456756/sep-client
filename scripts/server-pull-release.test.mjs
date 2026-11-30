@@ -11,6 +11,7 @@ import { PassThrough } from 'node:stream'
 import yaml from 'js-yaml'
 import { artifactIdentity, githubRequest, main, preparePullBundle, publishByServerPull, runRemote, validateArtifactMetadata, validateDownloadUrl } from './server-pull-release.mjs'
 import { createClientRelease } from './client-release-manifest.mjs'
+import { prepareDownloadUpdate } from './prepare-download-update.mjs'
 
 const env = { GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2', GITHUB_SHA: 'a'.repeat(40), GITHUB_REPOSITORY: 'example/client' }
 
@@ -83,6 +84,17 @@ test('bundle includes only verified installers, connectors and prepared manifest
   assert.deepEqual(result.manifests.map(item => item.name), plan.publishLast)
   for (const item of result.manifests) assert.equal(createHash('sha256').update(await readFile(join(output, item.name))).digest('hex'), item.sha256)
   assert.equal((await main(['--prepare', source, prepared, `${output}-cli`], env)).version, version)
+  const rebuildEnv = { ...env, SEP_RELEASE_REBUILD: 'true' }
+  const releaseNotesDir = join(root, 'notes')
+  await mkdir(releaseNotesDir)
+  await writeFile(join(releaseNotesDir, `${version}.md`), 'Includes the same-version fix.\n')
+  const rebuilt = await prepareDownloadUpdate({ source, channel: 'stable', output: `${prepared}-rebuild`, releaseNotesDir, env: rebuildEnv })
+  const rebuiltBundle = await preparePullBundle({ source, prepared: rebuilt.output, output: `${output}-rebuild`, env: rebuildEnv })
+  assert.equal(rebuiltBundle.version, version)
+  assert.equal(rebuiltBundle.releaseDirectory, `${version}-r1234-2`)
+  assert.ok(rebuiltBundle.downloads.every(item => item.url.startsWith(`${version}-r1234-2/SEP-Client-${version}-`)))
+  assert.equal(JSON.parse(await readFile(join(rebuilt.output, 'client-release.json'), 'utf8')).version, version)
+  await assert.rejects(preparePullBundle({ source, prepared: rebuilt.output, output: `${output}-wrong-attempt`, env: { ...rebuildEnv, GITHUB_RUN_ATTEMPT: '3' } }), /release directory/)
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify({ ...createClientRelease(plan), version: '1.2.2' }))
   await assert.rejects(preparePullBundle({ source, prepared, output: `${output}-stale`, env }), /catalog/)
   await writeFile(join(prepared, 'client-release.json'), JSON.stringify(createClientRelease(plan)))
