@@ -2,12 +2,14 @@ import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { AppError } from '../errors/app-error'
+import { videoToolFailureFrom } from '../errors/video-tool-error'
+import { toEnvelope } from '../errors/error-mapper'
 import * as fixture from '../../src/shared/fixtures/media-video-v1.json'
 import { videoReceiptSchema, videoRequestSchema, videoRequestWithIdentitySchema } from '../../src/shared/video-media'
 import { SEP_MEDIA_MOCK_PNG_BASE64 } from '../common/platform/sep-media-gateway-contract'
 import { config } from '../common/config'
 import { SepMockVideoGateway, SepRealVideoGateway, SepVideoGatewayError } from './sep-video-media-gateway'
-import { referenceImages } from './media-reference.test-helper'
+import { pngWithByteLength, referenceImages } from './media-reference.test-helper'
 
 const signal = new AbortController().signal
 const bytes = Buffer.from('non-fixture video output')
@@ -47,6 +49,73 @@ test('uploads one original video as authenticated multipart with profile/version
   assert.equal(result.referenceId, 'sep-video')
   assert.equal(progress.at(-1), 100)
 })
+
+test('accepts a 12 MiB image-to-video reference and blocks images over 16 MiB before fetch', async () => {
+  const bytes = pngWithByteLength(12 * 1024 * 1024)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  let uploads = 0
+  const adapter = gateway(async (_url, init) => {
+    uploads++
+    assert.ok(init?.body instanceof FormData)
+    const file = init.body.get('file')
+    assert.ok(file instanceof Blob)
+    assert.equal(file.size, bytes.length)
+    return json({ mock: false, referenceId: 'large-reference', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      mimeType: 'image/png', byteLength: bytes.length, sha256, width: 1, height: 1 })
+  })
+  assert.equal((await adapter.uploadReference(bytes, signal)).referenceId, 'large-reference')
+  await assert.rejects(adapter.uploadReference(pngWithByteLength(16 * 1024 * 1024 + 1), signal), { code: 'INVALID_ARGUMENT' })
+  assert.equal(uploads, 1)
+})
+
+test('reports image-to-video reference upload size errors without replacing the platform message', async () => {
+  const message = '图生视频参考图片不能超过 16 MiB（单张原始文件大小）'
+  const adapter = gateway(async url => {
+    assert.equal(new URL(String(url)).pathname, '/api/gateway/v1/media/video-real/references')
+    return json({ code: 'FILE_TOO_LARGE', message, maxBytes: 16777216, requestId: 'image-ref-limit',
+      error: { code: 'FILE_TOO_LARGE', message: '  ', param: 'file' } }, 413)
+  })
+  await assert.rejects(adapter.uploadReference(referenceImages[0].bytes, signal), error => {
+    const result = videoToolFailureFrom(error).error
+    assert.equal(result.message, message)
+    assert.equal(result.businessCode, 'FILE_TOO_LARGE')
+    assert.equal(result.maxBytes, 16777216)
+    assert.equal(result.requestId, 'image-ref-limit')
+    assert.equal(result.httpStatus, 413)
+    return true
+  })
+})
+
+for (const limitScope of ['file', 'request'] as const) {
+  test(`preserves the reference video ${limitScope} upload limit in tool and IPC errors`, async () => {
+    const maxBytes = limitScope === 'file' ? 94371840 : 96468992
+    const message = limitScope === 'file' ? '单个参考视频不能超过 90 MiB（94371840 字节）' : '参考视频上传请求总大小不能超过 92 MiB（96468992 字节）'
+    const adapter = gateway(async () => json({ message: '上传错误', code: 'VIDEO_REFERENCE_TOO_LARGE', maxBytes, limitScope, requestId: 'video-upload-id',
+      error: { message, code: 'VIDEO_REFERENCE_TOO_LARGE', source: 'platform', param: limitScope === 'file' ? 'file' : null,
+        maxBytes, limitScope, requestId: 'video-upload-id' } }, 413))
+    const input = { file: new Blob(['video'], { type: 'video/mp4' }), sha256: createHash('sha256').update('video').digest('hex'), profileId: 'video-profile', configVersion: 'cfg' }
+    await assert.rejects(adapter.uploadVideoReference(input, signal), error => {
+      assert.ok(error instanceof AppError)
+      assert.equal(error.message, message)
+      const tool = videoToolFailureFrom(error).error
+      const ipc = toEnvelope(error, { feedbackOperation: 'videoImport' })
+      for (const result of [tool, ipc]) {
+        assert.equal(result.message, message)
+        assert.equal(result.maxBytes, maxBytes)
+        assert.equal(result.limitScope, limitScope)
+        assert.equal(result.requestId, 'video-upload-id')
+        assert.equal(result.field, limitScope === 'file' ? 'file' : undefined)
+      }
+      assert.equal(tool.submissionState, undefined)
+      assert.equal(tool.httpStatus, 413)
+      assert.equal(tool.businessCode, 'VIDEO_REFERENCE_TOO_LARGE')
+      assert.equal(ipc.statusCode, 413)
+      assert.equal(ipc.platformCode, 'VIDEO_REFERENCE_TOO_LARGE')
+      assert.equal(ipc.retryable, undefined)
+      return true
+    })
+  })
+}
 
 test('rejects mismatched video reference receipts and preserves upstream upload errors', async () => {
   const input = { file: new Blob(['video'], { type: 'video/mp4' }), sha256: createHash('sha256').update('video').digest('hex'), profileId: 'video-profile', configVersion: 'cfg' }
@@ -244,7 +313,7 @@ test('real PNG upload is bounded and verifies the returned byte hash and dimensi
       sha256: wrongHash ? '0'.repeat(64) : createHash('sha256').update(png).digest('hex'), width: 1, height: 1,
       expiresAt: new Date(Date.now() + 60_000).toISOString() })
   })
-  for (const invalid of [Buffer.from('not PNG'), png.subarray(0, 30), Buffer.alloc(10 * 1024 * 1024 + 1)]) await assert.rejects(adapter.uploadReference(invalid, signal))
+  for (const invalid of [Buffer.from('not PNG'), png.subarray(0, 30)]) await assert.rejects(adapter.uploadReference(invalid, signal))
   assert.equal(calls, 0)
   assert.equal((await adapter.uploadReference(png, signal)).mock, false)
   wrongHash = true

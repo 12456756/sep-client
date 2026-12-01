@@ -184,7 +184,7 @@ export function MediaCreationForm({ profiles, protocolVersion, defaultProfileId,
   const parameters = profile ? choices.binding === binding ? choices.parameters : {} : null
   const selectedIds = selected
   const selectedAssets = selectedIds.flatMap(assetId => references.find(asset => asset.localAssetId === assetId) ?? [])
-  const support = profile ? imageReferenceSupport(profile, negotiated) : undefined
+  const support = profile ? imageReferenceSupport(profile, negotiated, operation) : undefined
   const referenceProblem = selectedAssets.length !== selectedIds.length ? '所选参考图已不可用，请重新选择。' : support ? mediaReferenceProblem(selectedAssets, support) : null
   const problem = archived ? '任务已归档，只可查看已有成果' : referenceProblem ?? (profile && !parameters ? '当前配置没有可用的图片规格' : mediaInputProblem(profile, operation, selectedIds.length, brief, negotiated))
   useEffect(() => {

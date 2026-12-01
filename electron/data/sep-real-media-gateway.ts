@@ -7,10 +7,12 @@ import { platformSourceHeaders } from '../common/platform/platform-source-header
 import { AppError } from '../errors/app-error'
 import { isErrorCode, type ErrorCode } from '../errors/error-codes'
 import { inspectMediaImage } from './media-image'
+import { MAX_REFERENCE_IMAGE_UPLOAD_BYTES } from '../../src/shared/media-references'
 import { imageEffectiveSpecMatches, imageRequestedSpecSchema, type ImageRequestedSpec } from '../../src/shared/media-spec-contract'
 import { mediaUpstreamErrorSchema } from '../../src/shared/media-upstream-error'
 import { safeMediaUpstreamError, safeMediaUpstreamMessage } from '../common/media-upstream-error'
 import { readApiDiagnostic, transportApiDiagnostic } from '../common/platform/api-diagnostic'
+import { UploadLimitError } from '../errors/upload-limit-error'
 import { AuthApiError } from '../common/platform/platform-api'
 import { mediaExecutionFields, refineMediaExecution } from '../../src/shared/media-execution'
 import { safeMediaExecutionFields } from '../common/media-execution'
@@ -26,7 +28,7 @@ const profileSchema = z.object({ profileId: id, kind: z.literal('image'), displa
     sizes: z.array(z.enum(['1024x1024', '1536x1024', '1024x1536'])).min(1).max(3), maxWidth: z.number().int().positive(), maxHeight: z.number().int().positive() }).strict() }).strict()
 const profilesSchema = z.object({ mock: z.literal(false), protocolVersion: z.literal(1), persistence: z.literal('database'), profiles: z.array(profileSchema).max(64) }).strict()
 const referenceSchema = z.object({ mock: z.literal(false), referenceId: id, expiresAt: date, mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-  byteLength: z.number().int().positive().max(5 * 1024 * 1024), sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  byteLength: z.number().int().positive().max(MAX_REFERENCE_IMAGE_UPLOAD_BYTES), sha256: z.string().regex(/^[a-f0-9]{64}$/),
   width: z.number().int().positive().max(4096), height: z.number().int().positive().max(4096) }).strict()
 const money = z.string().regex(/^\d+\.\d{6}$/)
 // The image V3 DTO has no outputFormat. Keep the shared dimension refinements
@@ -78,7 +80,7 @@ const publicErrorMetadataSchema = z.object({
   billingState: z.enum(['not_reserved', 'reserved', 'settled', 'released', 'reconciling', 'unknown']).optional(),
   retryable: z.boolean().optional(), alternatives: z.array(imageRequestedSpecSchema.refine(spec => Object.keys(spec).length > 0)).max(8).optional(),
 })
-const SAFE_ERROR_STAGES = new Set(['image-authorization', 'image-quote', 'image-submit', 'image-query', 'image-save'])
+const SAFE_ERROR_STAGES = new Set(['image-authorization', 'image-reference', 'image-quote', 'image-submit', 'image-query', 'image-save'])
 
 export interface SepRealMediaGatewayOptions {
   baseUrl: string
@@ -106,6 +108,7 @@ export class SepRealMediaGateway implements MediaGatewayPort {
   }
 
   async uploadReference(subscriptionId: string, input: { bytes: Uint8Array; mime: ImageMime; sha256: string }, signal: AbortSignal) {
+    if (input.bytes.byteLength > MAX_REFERENCE_IMAGE_UPLOAD_BYTES) throw new AppError('INVALID_ARGUMENT')
     let inspected: ReturnType<typeof inspectMediaImage>
     try { inspected = inspectMediaImage(input.bytes) } catch { throw new AppError('INVALID_ARGUMENT') }
     if (input.bytes.byteLength === 0 || createHash('sha256').update(input.bytes).digest('hex') !== input.sha256 || inspected.mime !== input.mime) {
@@ -316,6 +319,10 @@ export class SepRealMediaGateway implements MediaGatewayPort {
     const status = response.status
     const diagnostic = await readApiDiagnostic(response, stage, { maxBytes: MAX_JSON, signal, secrets: [token] })
     signal.throwIfAborted()
+    if (stage === 'image-reference') {
+      const uploadLimit = UploadLimitError.fromDiagnostic(diagnostic, stage)
+      if (uploadLimit) return uploadLimit
+    }
     const payload = diagnostic.body
     const upstream = diagnostic.source === 'upstream'
     const top = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {}
@@ -367,7 +374,8 @@ export class SepRealMediaGateway implements MediaGatewayPort {
         throw new AppError('SERVICE_UNAVAILABLE', { details: { gatewayCode: 'IMAGE_REDIRECT_BLOCKED', statusCode: response.status } })
       }
       if (!response.ok) {
-        const stage = path.endsWith('/content') ? 'image-save' : method === 'POST' ? path === '/quotes' ? 'image-quote' : 'image-submit' : 'image-query'
+        const stage = path.endsWith('/content') ? 'image-save' : method === 'POST'
+          ? path === '/references' ? 'image-reference' : path === '/quotes' ? 'image-quote' : 'image-submit' : 'image-query'
         throw await this.httpError(response, stage, signal, token)
       }
       return { response, token }

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { fetchRateLimited } from '../rate-limit-retry'
 import { parseRetryAfter, readApiDiagnostic, transportApiDiagnostic } from './api-diagnostic'
+import { UploadLimitError } from '../../errors/upload-limit-error'
 import type { ApiDiagnostic } from '../../../src/shared/api-diagnostic'
 import { LoginFeedbackError, isTransportTimeout } from './login-error'
 import {
@@ -34,6 +35,7 @@ import {
   computePageQuerySchema, computeUsageQuerySchema, computeBreakdownDaysSchema,
 } from '../../../src/shared/compute-credit-contracts'
 import {
+  PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_SIZE_MESSAGE,
   clientProfileSchema, enterpriseLogoUploadResponseSchema, personalRechargeOrderSchema,
   personalRechargeQuerySchema, personalRechargeReconcileSchema, personalRechargeRequestSchema,
   personalRechargeStatusResponseSchema,
@@ -326,20 +328,24 @@ async function postMultipart<T>(
     },
     body: form,
   })
-  if (!response.ok) throw await parseError(response, resource, [accessToken])
+  if (!response.ok) {
+    const failure = await parseError(response, resource, [accessToken])
+    const uploadLimit = path === '/users/me/avatar' || path === '/enterprise/logo'
+      ? UploadLimitError.fromDiagnostic(failure.error.diagnostic, 'profile-upload') : undefined
+    throw uploadLimit ?? failure
+  }
   return response.json() as Promise<T>
 }
 
 function validateImageInput(input: UploadInput): UploadInput {
-  const maxBytes = 2 * 1024 * 1024
   const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp'])
   const extensions: Record<string, string[]> = {
     'image/png': ['.png'],
     'image/jpeg': ['.jpg', '.jpeg'],
     'image/webp': ['.webp'],
   }
-  if (!(input.bytes instanceof Uint8Array) || input.bytes.byteLength === 0 || input.bytes.byteLength > maxBytes) {
-    throw new Error('图片大小必须大于 0 且不超过 2 MB')
+  if (!(input.bytes instanceof Uint8Array) || input.bytes.byteLength === 0 || input.bytes.byteLength > PROFILE_IMAGE_MAX_BYTES) {
+    throw new Error(PROFILE_IMAGE_SIZE_MESSAGE)
   }
   if (!allowedTypes.has(input.contentType)) throw new Error('仅支持 PNG、JPEG 或 WebP 图片')
   if (input.filename !== input.filename.split(/[\\/]/).pop()) throw new Error('图片文件名无效')

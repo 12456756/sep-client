@@ -1,5 +1,6 @@
 import { redactText } from '../common/redact'
 import { AppError } from './app-error'
+import { UploadLimitError } from './upload-limit-error'
 import { ERROR_CODES } from './error-codes'
 import { mediaFailureSchema } from '../../src/shared/media-failure'
 import { mediaErrorReason, mediaRecoveryAdvice, mediaUpstreamReason } from '../../src/shared/media-error-messages'
@@ -12,7 +13,10 @@ export interface MediaToolFailure {
   error: { code: string; message: string } & MediaToolFailureMeta
 }
 
-export type MediaToolFailureMeta = MediaSpecFailureContext & { requestId?: string; httpStatus?: number; gatewayCode?: string; diagnostic?: ApiDiagnostic }
+export type MediaToolFailureMeta = MediaSpecFailureContext & {
+  requestId?: string; httpStatus?: number; gatewayCode?: string; diagnostic?: ApiDiagnostic
+  maxBytes?: number; limitScope?: 'file' | 'request'
+}
 
 function safeText(value: string): string {
   return redactText(value).replace(/https?:\/\/[^\s<>"']+/gi, '[redacted-url]')
@@ -59,6 +63,16 @@ export function mediaToolFailure(code: string, message: string, meta?: MediaTool
 }
 
 export function mediaToolFailureFrom(error: unknown, cancelled = false): MediaToolFailure {
+  if (error instanceof UploadLimitError) {
+    const { maxBytes, limitScope, requestId, field } = error.limit
+    const result = mediaToolFailure(error.code, error.userMessage, {
+      businessCode: error.businessCode, httpStatus: error.statusCode, stage: error.stage,
+      diagnostic: error.diagnostic, requestId, field,
+    })
+    return { ...result, error: { ...result.error,
+      ...(maxBytes === undefined ? {} : { maxBytes }), ...(limitScope === undefined ? {} : { limitScope }),
+    } }
+  }
   if (error instanceof AppError) {
     const details = error.details ?? {}
     const reason = details.source === 'upstream'

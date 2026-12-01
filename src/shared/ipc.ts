@@ -76,6 +76,10 @@ export interface IpcError {
   statusCode?: number
   code?: string
   retryAfterMs?: number
+  platformCode?: string
+  requestId?: string
+  maxBytes?: number
+  limitScope?: 'file' | 'request'
   diagnostic?: import('./api-diagnostic').ApiDiagnostic
 }
 

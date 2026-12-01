@@ -23,6 +23,7 @@ import {
 import { describeError } from '../common/redact'
 import type { AuthError } from '../../src/shared/types'
 import { AppError } from './app-error'
+import { UploadLimitError } from './upload-limit-error'
 import { ERROR_CODES, isErrorCode, type ErrorCode } from './error-codes'
 import { operationFeedback } from './operation-feedback'
 import type { FeedbackOperation } from '../../src/shared/arrangement-feedback'
@@ -42,6 +43,8 @@ export interface IpcErrorEnvelope extends MediaSpecFailureContext {
   platformCode?: string
   requestId?: string
   retryAfterMs?: number
+  maxBytes?: number
+  limitScope?: 'file' | 'request'
   reason?: LoginFeedbackReason
   diagnostic?: ApiDiagnostic
 }
@@ -121,6 +124,10 @@ function mapAuthApiError(error: AuthApiError): IpcErrorEnvelope {
  * 结果是同一个错误在两条路径上给出不同的码。
  */
 export function toEnvelope(error: unknown, context: { authenticated?: boolean; feedbackOperation?: FeedbackOperation } = {}): IpcErrorEnvelope {
+  if (error instanceof UploadLimitError) {
+    return { code: error.code, message: error.userMessage, statusCode: error.statusCode,
+      platformCode: error.businessCode, ...error.limit, diagnostic: safeApiDiagnostic(error.diagnostic) }
+  }
   const result = mapEnvelope(error, context)
   const diagnostic = safeApiDiagnostic(error instanceof AuthApiError ? error.error.diagnostic
     : error instanceof AppError || error instanceof KnowledgeApiError ? error.diagnostic : undefined)

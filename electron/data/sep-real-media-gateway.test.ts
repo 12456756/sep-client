@@ -3,9 +3,10 @@ import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { SepRealMediaGateway } from './sep-real-media-gateway'
 import { AppError } from '../errors/app-error'
+import { mediaToolFailureFrom } from '../errors/media-tool-error'
 import { toLocalMediaCapabilities } from '../common/platform/sep-media-runtime-contract'
 import { realMediaSemanticHash } from '../common/platform/real-media-semantics'
-import { referenceImages } from './media-reference.test-helper'
+import { pngWithByteLength, referenceImages } from './media-reference.test-helper'
 
 const token = 'fixture-employment-token-not-real'
 const request = { profileId: 'image-prod', configVersion: 'cfg-v1', operation: 'generate' as const, referenceIds: [], referenceHashes: [],
@@ -27,6 +28,54 @@ const signal = () => new AbortController().signal
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 const jsonBudget = 64 * 1024
 const contentBudget = 25 * 1024 * 1024
+it('accepts a matching 12 MiB reference upload receipt and blocks images over 16 MiB before fetch', async () => {
+  const bytes = pngWithByteLength(12 * 1024 * 1024)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const { gateway, calls } = create(async (_url, init) => {
+    assert.ok(init?.body instanceof FormData)
+    const file = init.body.get('file')
+    assert.ok(file instanceof Blob)
+    assert.equal(file.size, bytes.length)
+    return json({ mock: false, referenceId: 'large-reference', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      mimeType: 'image/png', byteLength: bytes.length, sha256, width: 1, height: 1 })
+  })
+  assert.equal((await gateway.uploadReference('sub-1', { bytes, mime: 'image/png', sha256 }, signal())).referenceId, 'large-reference')
+  const oversized = pngWithByteLength(16 * 1024 * 1024 + 1)
+  await assert.rejects(gateway.uploadReference('sub-1', { bytes: oversized, mime: 'image/png',
+    sha256: createHash('sha256').update(oversized).digest('hex') }, signal()), { code: 'INVALID_ARGUMENT' })
+  assert.equal(calls.length, 1)
+})
+
+it('reports the platform upload limit to the image tool without treating it as a submission failure', async () => {
+  const { bytes, mime } = referenceImages[0]
+  const message = '生图参考图片不能超过 16 MiB（单张原始文件大小）'
+  const body = { message: '上传失败', code: 'FILE_TOO_LARGE', field: 'file', maxBytes: 16777216, requestId: 'image-limit',
+    error: { message, code: 'FILE_TOO_LARGE', source: 'platform', param: 'file' } }
+  const { gateway, calls } = create(async () => json(body, 413))
+  await assert.rejects(gateway.uploadReference('sub-1', { bytes, mime, sha256: createHash('sha256').update(bytes).digest('hex') }, signal()), error => {
+    const result = mediaToolFailureFrom(error).error
+    assert.equal(result.code, 'INVALID_ARGUMENT')
+    assert.equal(result.message, message)
+    assert.equal(result.businessCode, 'FILE_TOO_LARGE')
+    assert.equal(result.httpStatus, 413)
+    assert.equal(result.maxBytes, 16777216)
+    assert.equal(result.field, 'file')
+    assert.equal(result.requestId, 'image-limit')
+    assert.equal(result.stage, 'image-reference')
+    assert.equal(result.submissionState, undefined)
+    assert.equal(result.billingState, undefined)
+    return true
+  })
+  assert.equal(calls.length, 1)
+  await assert.rejects(gateway.submit('sub-1', { ...request, quoteId: 'quote-1', clientRequestId: 'request-1' }, signal()), error => {
+    assert.ok(error instanceof AppError)
+    assert.equal(error.details?.stage, 'image-submit')
+    assert.equal(error.code, 'SERVICE_UNAVAILABLE')
+    assert.equal(mediaToolFailureFrom(error).error.maxBytes, undefined)
+    return true
+  })
+})
+
 it('uses explicit SEP non-submission evidence for every non-2xx class, not a business-code whitelist', async () => {
   for (const status of [400, 401, 402, 403, 404, 409, 410, 422, 429, 500, 502, 503, 504]) {
     const { gateway } = create(async () => json({ error: { code: 'NEW_PLATFORM_REJECTION', source: 'platform', requestId: 'sep-rejected',

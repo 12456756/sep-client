@@ -10,6 +10,7 @@ import {
 } from '../../common/platform/platform-api'
 import { AuthenticationRequiredError } from '../../common/platform/authentication-required-error'
 import {
+  PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_SIZE_MESSAGE,
   personalRechargeQuerySchema,
   personalRechargeRequestSchema,
 } from '../../../src/shared/profile-wallet-contracts'
@@ -26,7 +27,7 @@ const imageExtensions: Record<(typeof imageMimeTypes)[number], readonly string[]
 
 const uploadInputSchema = z.object({
   bytes: z.instanceof(Uint8Array)
-    .refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= 2 * 1024 * 1024, '图片大小必须大于 0 且不超过 2 MB'),
+    .refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_SIZE_MESSAGE),
   filename: z.string().trim().min(1).max(255)
     .refine(filename => filename === filename.split(/[\\/]/).pop(), '图片文件名无效'),
   contentType: z.enum(imageMimeTypes),

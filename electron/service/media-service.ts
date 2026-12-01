@@ -542,7 +542,7 @@ export class MediaService {
         references.push(asset)
         referenceHashes.push(asset.sha256)
       }
-      const referenceProblem = mediaReferenceProblem(references, imageReferenceSupport(profile, negotiated))
+      const referenceProblem = mediaReferenceProblem(references, imageReferenceSupport(profile, negotiated, input.operation))
       if (referenceProblem) throw new AppError('INVALID_ARGUMENT', { message: referenceProblem })
       const semantic = { ...(negotiated ? { protocolVersion: 3 as const, requestedSpec: input.requestedSpec,
         parameterSources: input.parameterSources, specRevision: input.specRevision } : {}), profileId: profile.profileId, configVersion: profile.configVersion, operation: input.operation,

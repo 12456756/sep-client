@@ -1,7 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowLeft, Camera, CircleUserRound, Clapperboard, ImagePlus, Mic, PanelLeft, RefreshCw, Search, Settings, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ClientProfile } from '../../shared/profile-wallet-contracts'
+import { PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_SIZE_MESSAGE, type ClientProfile } from '../../shared/profile-wallet-contracts'
 import type { UploadInput } from '../../shared/ipc'
 import { EmployeeFace } from './EmployeeFace'
 import { SpeechSettings } from '../speech/SpeechSettings'
@@ -34,7 +34,7 @@ const ACCEPTED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
 async function readImage(file: File): Promise<UploadInput> {
   if (!ACCEPTED_TYPES.has(file.type)) throw new Error('请选择 PNG、JPEG 或 WebP 图片。')
-  if (file.size === 0 || file.size > 2 * 1024 * 1024) throw new Error('图片大小必须大于 0 且不超过 2 MB。')
+  if (file.size === 0 || file.size > PROFILE_IMAGE_MAX_BYTES) throw new Error(PROFILE_IMAGE_SIZE_MESSAGE)
   return { bytes: new Uint8Array(await file.arrayBuffer()), filename: file.name, contentType: file.type }
 }
 
