@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { MAX_VIDEO_REFERENCES, MAX_VIDEO_REFERENCE_BYTES, videoReferenceSupportSchema, type VideoReferenceSupport } from './video-references'
 import { mediaExecutionFields, refineMediaExecution } from './media-execution'
 import { mediaSpecMetadataSchema, mediaSpecsEqual, videoActualSpecSchema, videoRequestedSpecSchema, type VideoRequestedSpec } from './media-spec-contract'
-import { MAX_MEDIA_REFERENCE_BYTES, MAX_MEDIA_REFERENCES, mediaReferenceSupportSchema, type MediaReferenceSupport } from './media-references'
+import { MAX_REFERENCE_IMAGE_UPLOAD_BYTES, MAX_MEDIA_REFERENCES, mediaReferenceSupportSchema, type MediaReferenceSupport } from './media-references'
 import { mediaUpstreamErrorSchema } from './media-upstream-error'
 import { mediaFailureCodeSchema } from './media-failure'
 import { readSepRuntimeV3Metadata, sepRuntimeV3ProfileMetadata, sepRuntimeV3Schema, type SepRuntimeV3ProfileMetadata } from './sep-runtime-v3-contract'
@@ -195,12 +195,13 @@ const normalizedSepVideoRuntimeV3Schema = z.object({ protocolVersion: z.literal(
   ...runtime,
   profiles: runtime.profiles.map(profile => {
     const operations = profile.operations.filter(operation => profile.authorized && profile.adapter.available && profile.adapter.supportsTaskQuery && !profile.unavailableReason && profile.adapter.operations.includes(operation))
+    const referenceSupport = { ...profile.adapter.referenceSupport, maxInputBytes: Math.min(MAX_REFERENCE_IMAGE_UPLOAD_BYTES, profile.adapter.referenceSupport.maxInputBytes) }
     const audioHint = profile.capabilityHints.find(hint => hint.field === 'audio')
     const audioModes = audioHint?.values.filter((value): value is boolean => typeof value === 'boolean') ?? []
     return { profileId: profile.profileId, kind: 'video' as const, displayName: profile.displayName, configVersion: profile.configVersion,
       operations: operations.filter((operation): operation is 'image-to-video' | 'text-to-video' => operation === 'image-to-video' || operation === 'text-to-video'), executionMode: 'async-query' as const,
-      capabilities: { supportsTextToVideo: operations.includes('text-to-video'), supportsImageToVideo: operations.includes('image-to-video'), supportsAudio: audioModes.includes(true), durationsSeconds: [], aspectRatios: [], resolutions: [], frameRates: [], maxInputBytes: profile.adapter.referenceSupport.maxInputBytes, maxReferenceCount: profile.adapter.referenceSupport.maxCount, outputFormats: [], supportsTaskQuery: true as const, supportsCancel: profile.adapter.supportsCancel, resultRetentionSeconds: 24 * 60 * 60, ...(audioHint ? { audioModes } : {}) },
-      referenceSupport: profile.adapter.referenceSupport,
+      capabilities: { supportsTextToVideo: operations.includes('text-to-video'), supportsImageToVideo: operations.includes('image-to-video'), supportsAudio: audioModes.includes(true), durationsSeconds: [], aspectRatios: [], resolutions: [], frameRates: [], maxInputBytes: referenceSupport.maxInputBytes, maxReferenceCount: referenceSupport.maxCount, outputFormats: [], supportsTaskQuery: true as const, supportsCancel: profile.adapter.supportsCancel, resultRetentionSeconds: 24 * 60 * 60, ...(audioHint ? { audioModes } : {}) },
+      referenceSupport,
       adapterId: profile.adapter.id, adapterVersion: profile.adapter.version, capabilityHints: profile.capabilityHints,
     }
   }),
@@ -229,7 +230,7 @@ const currentSepVideoRuntimeSchema = sepRuntimeV3Schema('video').transform((runt
     if (!operations.length) return []
     const referenceSupport = reference && operations.includes('image-to-video') ? {
       maxCount: Math.min(MAX_MEDIA_REFERENCES, reference.maxCount),
-      maxInputBytes: Math.min(MAX_MEDIA_REFERENCE_BYTES, reference.maxInputBytes),
+      maxInputBytes: Math.min(MAX_REFERENCE_IMAGE_UPLOAD_BYTES, reference.maxInputBytes),
       mimeTypes: reference.mimeTypes.filter(mime => ['image/jpeg', 'image/png', 'image/webp'].includes(mime)),
     } : undefined
     const audioModes = [...new Set(profile.parameters.audio?.values?.filter((value): value is boolean => typeof value === 'boolean') ?? [])]
@@ -474,7 +475,10 @@ export const videoMockReferenceSchema = z.object({
   width: z.number().int().positive().max(4096),
   height: z.number().int().positive().max(4096),
 }).strict()
-export const videoRealReferenceSchema = videoMockReferenceSchema.extend({ mock: z.literal(false), mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']) }).strict()
+export const videoRealReferenceSchema = videoMockReferenceSchema.extend({
+  mock: z.literal(false), mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+  byteLength: z.number().int().positive().max(MAX_REFERENCE_IMAGE_UPLOAD_BYTES),
+}).strict()
 export const videoReferenceSchema = z.discriminatedUnion('mock', [videoMockReferenceSchema, videoRealReferenceSchema])
 
 export const videoMockProfilesResponseSchema = z.object({

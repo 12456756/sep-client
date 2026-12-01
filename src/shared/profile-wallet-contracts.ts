@@ -1,5 +1,9 @@
 import { z } from 'zod'
 
+const PROFILE_IMAGE_MAX_MIB = 16
+export const PROFILE_IMAGE_MAX_BYTES = PROFILE_IMAGE_MAX_MIB * 1024 * 1024
+export const PROFILE_IMAGE_SIZE_MESSAGE = `图片大小必须大于 0 且不超过 ${PROFILE_IMAGE_MAX_MIB} MiB。`
+
 export const clientProfileSchema = z.object({
   user: z.object({
     id: z.string(),

@@ -1,4 +1,5 @@
 import { AppError } from './app-error'
+import { UploadLimitError } from './upload-limit-error'
 import { AuthApiError } from '../common/platform/platform-api'
 import { mediaSpecToolFailureFrom, mediaToolFailure, mediaToolFailureFrom, type MediaToolFailure } from './media-tool-error'
 import { videoErrorMessage } from '../../src/shared/video-errors'
@@ -62,6 +63,7 @@ function authFailure(error: AuthApiError): { failure: MediaToolFailure; diagnost
 }
 
 export function videoToolFailureFrom(error: unknown): MediaToolFailure {
+  if (error instanceof UploadLimitError) return mediaToolFailureFrom(error)
   if (error instanceof AuthApiError) return authFailure(error).failure
   if (!(error instanceof AppError)) return mediaToolFailure('INTERNAL_ERROR', '视频操作失败，尚未取得具体原因，请联系平台管理员；勿推断模型缺失或自动重新生成。')
   const meta = mediaToolFailureFrom(error).error

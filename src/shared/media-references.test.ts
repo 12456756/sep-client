@@ -14,7 +14,18 @@ test('reference validation honors the current profile, individual files and tota
   assert.ok(mediaReferenceProblem([{ ...assets[0]!, mime: 'image/jpeg' }], support))
   assert.ok(mediaReferenceProblem([{ ...assets[0]!, size: 1025 }], support))
   assert.ok(mediaReferenceProblem([{ ...assets[0]!, status: 'MISSING' }], support))
-  assert.ok(mediaReferenceProblem(assets.map(asset => ({ ...asset, size: 40 * 1024 * 1024 })), { ...support, maxInputBytes: 50 * 1024 * 1024 }))
+  const largeAssets = Array.from({ length: 7 }, (_, index) => ({ ...assets[0]!, localAssetId: `large-${index}`, size: 16 * 1024 * 1024 }))
+  assert.match(mediaReferenceProblem(largeAssets, { ...support, maxCount: 7, maxInputBytes: 16 * 1024 * 1024 })!, /总大小不能超过 100 MiB/)
+})
+
+test('reference image limits respect both the model limit and the 16 MiB upload ceiling', () => {
+  const mib = 1024 * 1024
+  const problem = (size: number, maxInputBytes: number) =>
+    mediaReferenceProblem([{ ...assets[0]!, size }], { ...support, maxInputBytes })
+  assert.equal(problem(12 * mib, 16 * mib), null)
+  assert.equal(problem(16 * mib, 20 * mib), null)
+  assert.match(problem(16 * mib + 1, 20 * mib)!, /16 MiB/)
+  assert.match(problem(6 * mib, 5 * mib)!, /5 MiB/)
 })
 
 test('V3 video accepts ordered multi-reference requests while legacy video remains single-reference', () => {

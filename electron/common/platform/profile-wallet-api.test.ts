@@ -2,6 +2,7 @@ import { afterEach, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import * as api from './platform-api'
 import { config } from '../config'
+import { toEnvelope } from '../../errors/error-mapper'
 
 const originalFetch = globalThis.fetch
 afterEach(() => { globalThis.fetch = originalFetch })
@@ -56,6 +57,43 @@ describe('profile and personal recharge platform APIs', () => {
       })
       assert.equal(calls, 1)
     })
+
+    it(`allows ${kind} uploads up to 16 MiB and rejects larger images before fetch`, async () => {
+      const bytes = new Uint8Array(16 * 1024 * 1024)
+      let calls = 0
+      globalThis.fetch = async (_input, init) => {
+        calls++
+        assert.ok(init?.body instanceof FormData)
+        const file = init.body.get('file')
+        assert.ok(file instanceof Blob)
+        assert.equal(file.size, bytes.length)
+        return response({ [kind]: '/api/uploads/profile.png' }, 201)
+      }
+      const upload = kind === 'avatar' ? api.uploadUserAvatar : api.uploadEnterpriseLogo
+      const input = { bytes, filename: 'profile.png', contentType: 'image/png' }
+      await upload(input, 'access')
+      await assert.rejects(upload({ ...input, bytes: new Uint8Array(bytes.length + 1) }, 'access'), /16 MiB/)
+      assert.equal(calls, 1)
+    })
+
+    it(`shows the redacted ${kind} 413 upload limit in the IPC error`, async () => {
+      const token = 'private-profile-session-token'
+      const message = kind === 'avatar' ? '个人头像不能超过 16 MiB' : '企业 Logo 不能超过 16 MiB'
+      globalThis.fetch = async () => response({ code: 'FILE_TOO_LARGE', message: '上传失败', field: 'file', requestId: 'profile-upload',
+        error: { code: 'FILE_TOO_LARGE', message: `${message} ${token}`, param: 'file', maxBytes: 16777216 } }, 413)
+      const upload = kind === 'avatar' ? api.uploadUserAvatar : api.uploadEnterpriseLogo
+      await assert.rejects(upload({ bytes: new Uint8Array([1]), filename: 'profile.png', contentType: 'image/png' }, token), error => {
+        const result = toEnvelope(error, { authenticated: true })
+        assert.equal(result.code, 'INVALID_ARGUMENT')
+        assert.equal(result.statusCode, 413)
+        assert.equal(result.platformCode, 'FILE_TOO_LARGE')
+        assert.equal(result.message, `${message} [redacted]`)
+        assert.equal(result.maxBytes, 16777216)
+        assert.equal(result.requestId, 'profile-upload')
+        assert.doesNotMatch(JSON.stringify(result), /private-profile-session-token/)
+        return true
+      })
+    })
   }
 
   it('creates, queries, and reconciles a personal recharge order', async () => {
@@ -78,7 +116,7 @@ describe('profile and personal recharge platform APIs', () => {
   it('rejects invalid upload metadata and recharge input before network calls', async () => {
     let calls = 0
     globalThis.fetch = async () => { calls++; return response({}) }
-    await assert.rejects(() => api.uploadUserAvatar({ bytes: new Uint8Array(2 * 1024 * 1024 + 1), filename: 'avatar.png', contentType: 'image/png' }, 'access'))
+    await assert.rejects(() => api.uploadUserAvatar({ bytes: new Uint8Array(), filename: 'avatar.png', contentType: 'image/png' }, 'access'))
     await assert.rejects(() => api.uploadEnterpriseLogo({ bytes: new Uint8Array([1]), filename: 'avatar.exe', contentType: 'image/png' }, 'access'))
     await assert.rejects(() => api.createPersonalRecharge({ amountCNY: 0 }, 'access'))
     assert.equal(calls, 0)

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { uploadedVideoReferenceSchema, MAX_VIDEO_REFERENCE_BYTES, type UploadedVideoReference } from '../../src/shared/video-references'
+import { MAX_REFERENCE_IMAGE_UPLOAD_BYTES } from '../../src/shared/media-references'
 import type { z } from 'zod'
 import { z as schema } from 'zod'
 import {
@@ -21,6 +22,7 @@ import type { ErrorCode } from '../errors/error-codes'
 import { isMediaSpecError, mediaSpecsEqual } from '../../src/shared/media-spec-contract'
 import { safeMediaUpstreamError, safeMediaUpstreamMessage } from '../common/media-upstream-error'
 import { readApiDiagnostic, transportApiDiagnostic } from '../common/platform/api-diagnostic'
+import { UploadLimitError } from '../errors/upload-limit-error'
 import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
 import { AuthApiError } from '../common/platform/platform-api'
 import { safeMediaExecutionFields } from '../common/media-execution'
@@ -110,7 +112,7 @@ class SepVideoGateway implements VideoGatewayPort {
   }
 
   async uploadReference(bytes: Uint8Array, signal: AbortSignal) {
-    if (this.options.mock ? !referenceBytes.equals(bytes) : bytes.length < 24 || bytes.length > 10 * 1024 * 1024) throw new SepVideoGatewayError('VIDEO_INVALID_REQUEST')
+    if (this.options.mock ? !referenceBytes.equals(bytes) : bytes.length < 24 || bytes.length > MAX_REFERENCE_IMAGE_UPLOAD_BYTES) throw new SepVideoGatewayError('VIDEO_INVALID_REQUEST')
     let dimensions: { width: number; height: number }
     let mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
     try {
@@ -344,6 +346,10 @@ class SepVideoGateway implements VideoGatewayPort {
     if (!response.ok) {
       const stage = path.endsWith('/content') ? 'video-save' : method === 'POST' ? path === '/quotes' ? 'video-quote' : path === '/requests' ? 'video-submit' : undefined : 'video-query'
       const details = await this.errorDetails(response, signal, token)
+      if (method === 'POST' && !this.options.mock && (path === '/references' || path.startsWith('/video-references?'))) {
+        const uploadLimit = UploadLimitError.fromDiagnostic(details.diagnostic, path === '/references' ? 'video-reference' : 'video-reference-upload')
+        if (uploadLimit) throw uploadLimit
+      }
       const evidence = stage === 'video-submit' ? mediaSubmissionEvidence(details.diagnostic) : {}
       const specDetails = details.specDetails
       if (details.source === 'upstream') throw new SepVideoGatewayError('VIDEO_HTTP_ERROR', response.status, stage, details)
