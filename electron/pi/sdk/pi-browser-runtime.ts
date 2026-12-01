@@ -293,9 +293,8 @@ export class BrowserModeSession {
     let window: BrowserWindowController | undefined
     try {
       const profile = profileRoot ? await withTimeout(prepareBrowserProfile(profileRoot, channel), 5_000, 'Prepare browser profile') : undefined
-      // Stage the first Windows window off screen before the controller has its PID.
-      const options = { channel, headless: false, timeout: launchTimeoutMs,
-        ...(process.platform === 'win32' ? { args: ['--window-position=-32000,-32000'] } : {}) }
+      signal.throwIfAborted()
+      const options = { channel, headless: false, timeout: launchTimeoutMs }
       let savedCookies: Awaited<ReturnType<BrowserContext['cookies']>> | undefined
       if (profile && this.unattended) {
         // Read the profile offline; the scheduled browser never loads its pages or workers.
@@ -690,7 +689,7 @@ async function createBuiltinBrowserRuntime(
           if (parsed.data.mode === 'visible' && !handoff) return result('Browser window remains visible for the user to watch automated actions. Read a fresh snapshot. Use a manual handoff before the user edits the page; use background when observation ends. Window visibility does not authorize business submissions.')
           const nextStep = detection?.evidence === 'site-login' ? 'Login was confirmed. Read a fresh snapshot before continuing.'
             : 'Read a fresh snapshot and verify login if needed.'
-          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; browser window visibility could not be confirmed.'} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
+          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; the original browser window remains visible.'} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
         } catch (error) {
           if (error instanceof BrowserLaunchError || error instanceof TimeoutError) throw error
           detection?.dispose()
