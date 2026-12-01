@@ -328,6 +328,17 @@ export class BrowserModeSession {
     finally { this.changing = undefined }
   }
 
+  async focusHandoffPage(page: Page, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted()
+    if (this.mode !== 'visible' || page.context() !== this.context || page.isClosed()) return
+    // Select the login tab first. Native activation is best-effort and must not block manual completion.
+    await settleWithTimeout(page.bringToFront(), 3_000, 'Activate browser handoff tab')
+    signal.throwIfAborted()
+    const raised = !page.isClosed() && this.window?.raiseForHandoff?.()
+    if (raised) await settleWithTimeout(raised, 4_000, 'Raise native browser window')
+    signal.throwIfAborted()
+  }
+
   private async changeMode(mode: BrowserMode, signal?: AbortSignal): Promise<boolean> {
     signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal
     signal?.throwIfAborted()
@@ -589,6 +600,8 @@ async function createBuiltinBrowserRuntime(
                 onAbort = () => reject(new Error('Manual handoff cancelled.'))
                 handoffSignal.addEventListener('abort', onAbort, { once: true })
               })
+              handoffSignal.throwIfAborted()
+              await Promise.race([browser.focusHandoffPage(page, handoffSignal), cancelled])
               handoffSignal.throwIfAborted()
               const completed = await Promise.race([waitForHuman!({ signal: handoffSignal, waitForCompletion: detection.waitForCompletion }), cancelled])
               handoffSignal.throwIfAborted()

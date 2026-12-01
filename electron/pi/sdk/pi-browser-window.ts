@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 
 export interface BrowserWindowController {
   setVisible(visible: boolean): Promise<boolean>
+  raiseForHandoff?(): Promise<boolean>
   dispose(): Promise<void>
 }
 
@@ -20,17 +21,52 @@ public static class SepBrowserWindow {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll")] static extern int GetClassName(IntPtr window, StringBuilder name, int length);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int command);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+  static bool IsBrowserWindow(IntPtr window, int pid) {
+    uint owner; GetWindowThreadProcessId(window, out owner);
+    if (owner != pid) return false;
+    var name = new StringBuilder(256); GetClassName(window, name, 256);
+    return name.ToString() == "Chrome_WidgetWin_1";
+  }
   public static int Apply(int pid, bool visible) {
     int count = 0;
     EnumWindows((window, data) => {
-      uint owner; GetWindowThreadProcessId(window, out owner);
-      var name = new StringBuilder(256); GetClassName(window, name, 256);
-      if (owner == pid && name.ToString() == "Chrome_WidgetWin_1") {
+      if (IsBrowserWindow(window, pid)) {
         ShowWindow(window, visible ? 9 : 0); count++;
       }
       return true;
     }, IntPtr.Zero);
     return count;
+  }
+  public static bool RaiseForHandoff(int pid) {
+    var target = GetForegroundWindow();
+    if (!IsBrowserWindow(target, pid) || !IsWindowVisible(target)) {
+      int count = 0;
+      EnumWindows((window, data) => {
+        if (IsBrowserWindow(window, pid) && IsWindowVisible(window)) {
+          target = window;
+          count++;
+        }
+        return count < 2;
+      }, IntPtr.Zero);
+      // Chromium selects the tab. Do not guess if several browser windows remain unselected.
+      if (count != 1) return false;
+    }
+    // Keyboard foreground is not proof of z-order. Promote, then immediately return to
+    // the top of the normal group without making the browser permanently always-on-top.
+    const uint noActivateOrResize = 0x0013; // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    const int extendedStyle = -20;
+    const int topmostStyle = 0x0008;
+    if ((GetWindowLong(target, extendedStyle) & topmostStyle) == 0) {
+      if (!SetWindowPos(target, new IntPtr(-1), 0, 0, 0, 0, noActivateOrResize)) return false; // HWND_TOPMOST
+      if (!SetWindowPos(target, new IntPtr(-2), 0, 0, 0, 0, noActivateOrResize)) return false; // HWND_NOTOPMOST
+    }
+    SetForegroundWindow(target);
+    return true;
   }
 }
 '@
@@ -43,9 +79,14 @@ try {
       $value = $line.Result
       if ($null -eq $value) { break }
       $request = ConvertFrom-Json $value
-      $visible = [bool]$request.visible
-      $count = [SepBrowserWindow]::Apply(PID_VALUE, $visible)
-      [Console]::Out.WriteLine((@{id=$request.id;ok=((-not $visible) -or $count -gt 0)} | ConvertTo-Json -Compress))
+      if ($request.raiseForHandoff) {
+        $ok = $visible -and [SepBrowserWindow]::RaiseForHandoff(PID_VALUE)
+      } else {
+        $visible = [bool]$request.visible
+        $count = [SepBrowserWindow]::Apply(PID_VALUE, $visible)
+        $ok = (-not $visible) -or $count -gt 0
+      }
+      [Console]::Out.WriteLine((@{id=$request.id;ok=$ok} | ConvertTo-Json -Compress))
       $line = [Console]::In.ReadLineAsync()
     }
     if (-not $visible) { [void][SepBrowserWindow]::Apply(PID_VALUE, $false) }
@@ -93,14 +134,17 @@ class WindowsBrowserWindow implements BrowserWindowController {
     this.child.stdin.end()
   }
 
-  async setVisible(visible: boolean): Promise<boolean> {
+  setVisible(visible: boolean): Promise<boolean> { return this.request({ visible }) }
+  raiseForHandoff(): Promise<boolean> { return this.request({ raiseForHandoff: true }) }
+
+  private async request(command: { visible: boolean } | { raiseForHandoff: true }): Promise<boolean> {
     try { await this.ready } catch { return false }
     if (this.failed) return false
     const id = ++this.sequence
     return new Promise(resolve => {
       const timer = setTimeout(() => { this.pending.delete(id); this.fail(); resolve(false) }, 3_000)
       this.pending.set(id, ok => { clearTimeout(timer); resolve(ok) })
-      this.child.stdin.write(JSON.stringify({ id, visible }) + '\n')
+      this.child.stdin.write(JSON.stringify({ id, ...command }) + '\n')
     })
   }
 

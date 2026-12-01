@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
-import type { Browser, BrowserContext, BrowserServer, Response } from 'playwright-core'
+import type { Browser, BrowserContext, BrowserServer, Page, Response } from 'playwright-core'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -127,6 +127,33 @@ describe('background browser and manual window', () => {
     } finally { await runtime.dispose() }
     // An invalid explicitly configured server still fails normally.
     await assert.rejects(createHostMcpRuntime([{ ...preset, name: '' }], tmpdir(), false))
+  })
+
+  it('activates only the handoff tab and makes a one-shot native raise without changing the visible mode', async t => {
+    const require = createRequire(import.meta.url)
+    const { chromium } = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+    const context = Object.assign(new EventEmitter(), { pages: () => [] }) as unknown as BrowserContext
+    t.mock.method(chromium, 'launchServer', async () => ({ process: () => ({ pid: 100 }), wsEndpoint: () => 'ws://127.0.0.1',
+      close: async () => undefined }) as unknown as BrowserServer)
+    t.mock.method(chromium, 'connect', async () => ({ newContext: async () => context, isConnected: () => true }) as unknown as Browser)
+    const actions: string[] = []
+    const page = { context: () => context, isClosed: () => false, bringToFront: async () => { actions.push('tab') } } as unknown as Page
+    const session = new BrowserModeSession(() => ({
+      setVisible: async visible => { actions.push(visible ? 'show' : 'hide'); return true },
+      raiseForHandoff: async () => { actions.push('raise'); return false },
+      dispose: async () => undefined,
+    }))
+    t.after(() => session.dispose())
+    const controller = new AbortController()
+    await session.getContext()
+    await session.focusHandoffPage(page, controller.signal)
+    await session.setMode('visible')
+    assert.equal(await session.setMode('visible'), false, 'the page can already be visible from observation')
+    await session.focusHandoffPage(page, controller.signal)
+    controller.abort()
+    await assert.rejects(session.focusHandoffPage(page, controller.signal), { name: 'AbortError' })
+    await session.setMode('background')
+    assert.deepEqual(actions, ['hide', 'show', 'tab', 'raise', 'hide'])
   })
 
   it('tries the other supported browser and bounds graceful shutdown before killing its dedicated process', async t => {
@@ -677,8 +704,9 @@ describe('background browser and manual window', () => {
     })
   }
 
-  it('advertises only allowlisted tools, changes mode through MCP, retains selected tab, and can reopen after browser_close', { timeout: 60_000 }, async () => {
+  it('advertises only allowlisted tools, changes mode through MCP, retains selected tab, and can reopen after browser_close', { timeout: 60_000 }, async t => {
     const http = await fixture()
+    const focus = t.mock.method(BrowserModeSession.prototype, 'focusHandoffPage')
     const root = await mkdtemp(join(tmpdir(), 'sep-browser-mode-'))
     let runtime: McpRuntime | undefined
     try {
@@ -687,6 +715,8 @@ describe('background browser and manual window', () => {
       let requested!: () => void
       const handoff = new Promise<void>(resolve => { requested = resolve })
       runtime = await createHostMcpRuntime([preset], root, true, undefined, () => {
+        assert.equal(focus.mock.callCount(), 1, 'activate the handoff page before asking the user to continue')
+        assert.equal(focus.mock.calls[0].arguments[0].url(), http.url + '/second')
         requested()
         return new Promise<boolean>(resolve => { complete = resolve })
       })
@@ -703,7 +733,7 @@ describe('background browser and manual window', () => {
       await call('browser_tabs', { action: 'select', index: 1 })
       let settled = false
       const pending = call('browser_set_mode', { mode: 'visible' }).then(result => { settled = true; return result })
-      await handoff
+      await Promise.race([handoff, pending.then(result => { assert.fail(result.content[0]?.text) })])
       assert.equal(settled, false, 'human login must keep the task and browser alive')
       let snapshotSettled = false
       const queued = call('browser_snapshot', {}).then(result => { snapshotSettled = true; return result })
@@ -716,6 +746,7 @@ describe('background browser and manual window', () => {
       assert.match((await call('browser_tabs', { action: 'list' })).content[0].text, /- 1: \(current\)/)
       assert.match((await call('browser_snapshot', {})).content[0].text, /Public query content/)
       assert.match((await call('browser_set_mode', { mode: 'visible', purpose: 'observe' })).content[0].text, /remains visible/)
+      assert.equal(focus.mock.callCount(), 1, 'observation does not request handoff activation')
       assert.equal((await call('browser_snapshot', {})).details.isError, false, 'observation allows automated actions to continue')
       assert.equal((await call('browser_set_mode', { mode: 'background' })).details.isError, false)
       assert.equal((await call('browser_close', {})).details.isError, false)
