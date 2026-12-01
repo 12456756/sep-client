@@ -1,11 +1,11 @@
 import * as assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TaskManager } from './task-manager'
-import { TaskRuntime } from './task-runtime'
+import { TaskRuntime, type TaskRuntimeOptions } from './task-runtime'
 import { TaskRunStore } from '../data/task-run-store'
 import { ConversationQueueStore } from '../data/conversation-queue-store'
 import { ConversationQueueService } from '../service/conversation-queue-service'
@@ -22,6 +22,9 @@ import { captureWechatWorkspace } from '../data/wechat-workspace'
 import { createWechatChannel } from '../bootstrap/create-wechat-channel'
 import { WechatMediaStore } from '../data/wechat-media-store'
 import type { WechatJournal } from '../domain/wechat-inbox'
+import type { ScheduledDefinition } from '../../src/shared/scheduled-tasks'
+import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../../src/shared/conversation-video-approval'
+import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 6000
@@ -149,13 +152,36 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
   const scope = { currentScope: () => manager.getCurrentUserScope() }
   const grant = { subscriptionId: 'employee', modelId: 'model', gatewayUrl: 'http://unused' }
   const submitted: string[] = [], approvals: string[] = [], workers: string[] = []
+  const nextRunAt = Date.now() + 3600_000
+  const definition: ScheduledDefinition = { id: randomUUID(), revision: 1, input: { mode: 'general', modelId: 'model', name: '国际金价日报', goal: '整理日报',
+    scheduledAt: nextRunAt, timezone: 'Asia/Shanghai', workDir: workspace.path, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
+    plan: null, planInputKey: null, enabled: true, deleted: false, nextRunAt, createdAt: Date.now(), updatedAt: Date.now() }
+  let pauses = 0
+  const unexpected = async (): Promise<never> => assert.fail('unexpected schedule service call')
   let desktopApprovals = 0
+  const desktopToolApprovals: string[] = []
+  const browserMode = 'mcp__playwright__browser_set_mode'
+  const browserSnapshot = 'mcp__playwright__browser_snapshot'
+  let media: Parameters<NonNullable<TaskRuntimeOptions['media']>['prepareRun']>[0]
+  let video: Parameters<NonNullable<TaskRuntimeOptions['video']>['prepareRun']>[0]
   let firstAdapter: unknown
   let sessionFile: string | undefined
   const draft = { id: '6195056f-d8c0-4668-888c-5bdcc90ddbaa', revision: 1 }
   const runtime: TaskRuntime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, resolveEmployee: () => grant,
-    getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { desktopApprovals++ },
+    getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest(request) {
+      desktopApprovals++
+      desktopToolApprovals.push(request.toolName)
+      runtime.respondToApproval({ requestId: request.requestId!, approved: true })
+    },
+    media: { async prepareRun(input) { media = input; return undefined }, async waitForRun() {}, async stopTask() {} },
+    video: { async prepareRun(input) { video = input; return undefined }, async waitForRun() {}, async stopTask() {} },
     onConversationSettled: (taskId, runId, owner) => queue.settled(taskId, runId, owner),
+    scheduledTaskManagement: {
+      list: async () => ({ definitions: [definition], occurrences: [], schedulerState: 'running' }),
+      pause: async () => { pauses++; return { ...definition, enabled: false, nextRunAt: null } },
+      updateConversationSchedule: unexpected, plan: unexpected, confirm: unexpected, interpretTime: unexpected, workSource: unexpected,
+      create: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
+    },
     hasConversationScheduleDrafts: async () => true,
     submitConversationSchedule: async (request, review) => {
       assert.equal(review.localWorkspaceIdentity, workspace.identity)
@@ -178,13 +204,34 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         await writeFile(sessionFile, '{}\n')
       }
       await options.onSessionCreated?.({ sessionId: 'shared', sessionFile: sessionFile! })
-      if (options.context.isolatedWorkspace) {
+      if (prompt.startsWith('exercise tool approvals')) {
+        const request = { taskId: task.id, runId: options.context.runId, subscriptionId: 'employee' }
+        const signal = new AbortController().signal
+        assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
+        assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'video-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
+        assert.equal(await video.approveGeneration!({ stage: 'submit', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5, amountCny: '1.000000' }, signal), true)
+        assert.equal(await media.requestApproval({ ...request, toolName: 'media_cancel_job', input: { jobId: 'image-job', cancelUpstream: true } }), true)
+        assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { profile: 'persistent' } }), true)
+        assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
+          summary: { kind: 'browser-snapshot', savesFile: true } }), true)
+        assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { operation: 'manual-handoff' } }), true)
+      } else if (options.context.assertToolCurrent) {
+        options.context.assertToolCurrent()
         assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(options.context.resumeSessionFile, sessionFile)
-        assert.deepEqual(options.context.mcpServers, [])
-        assert.equal(options.context.disablePython, true)
-        assert.equal(await options.onApprovalRequest({ taskId: task.id, runId: options.context.runId, subscriptionId: 'employee', toolName: 'bash', input: {} }), false)
-        await options.context.conversationSchedule?.()
+        assert.equal(options.context.mcpServers, undefined)
+        assert.equal(options.context.disablePython, undefined)
+        assert.ok(options.context.toolPolicy?.allowedTools.includes('media_generate_image'))
+        const schedule = options.context.conversationScheduleManagement!
+        const query = await schedule({ tool: 'query_scheduled_tasks', input: { view: 'tasks', search: '国际金价日报' } })
+        assert.equal(query.status, 'ok')
+        assert.match(JSON.stringify(query), /国际金价日报.*"enabled":true/)
+        if (prompt.includes('暂停国际金价日报')) {
+          assert.equal((await schedule({ tool: 'pause_scheduled_task', input: { target: { title: '国际金价日报' } } })).status,
+            prompt.startsWith('请') ? 'applied' : 'cancelled')
+        } else {
+          await options.context.conversationSchedule?.()
+        }
       } else {
         await options.onEvent({ taskId: task.id, runId: options.context.runId, subscriptionId: 'employee', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: `desktop reply: ${prompt}` } })
       }
@@ -192,7 +239,9 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
   })
   const queue: ConversationQueueService = new ConversationQueueService({ scope, store: queueStore, getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id),
     start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, messageId: entry.id, signal,
-      wechatTurn: entry.wechat ? { workspace, assertCurrent: () => controller.signal.throwIfAborted(), async approve(summary) { approvals.push(summary); return true } } : undefined }),
+      wechatTurn: entry.wechat ? { workspace, assertCurrent: () => controller.signal.throwIfAborted(), async approve(summary) {
+        approvals.push(summary); return entry.prompt.startsWith('请') || !summary.includes('暂停定时任务')
+      } } : undefined }),
     retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }) })
   const key = (letter: string) => ({ owner, bindingId: 'binding-a', taskId: 'private-transport-journal', runId: `wechat-${letter.repeat(64)}` })
   const conversation = openSharedWechatConversation({ ...key('a'), scope, isCurrent: () => !controller.signal.aborted, runs, queueStore,
@@ -218,14 +267,37 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     assert.equal(workers.length, 2, 'a time-only reply should use the native draft continuation without a model turn')
     const messages = await new ConversationContextStore(runs.getTaskDir(owner, task.id)).listMessages()
     assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.content), ['desktop first', text, '北京时间九点'])
+    await conversation.enqueueTextOnly(key('c'), '暂停国际金价日报', controller.signal, undefined, workspace.revision)
+    await waitFor(async () => (await runs.get(owner, task.id, key('c').runId))?.outcome === 'completed')
+    assert.equal(pauses, 0)
+    assert.match(approvals[1]!, /暂停定时任务「国际金价日报」/)
+    await conversation.enqueueTextOnly(key('d'), '请暂停国际金价日报', controller.signal, undefined, workspace.revision)
+    await waitFor(async () => (await runs.get(owner, task.id, key('d').runId))?.outcome === 'completed')
+    assert.equal(pauses, 1)
+    assert.match(approvals[2]!, /暂停定时任务「国际金价日报」/)
+    assert.equal(desktopApprovals, 0)
     await queue.enqueue(task.id, { id: 'desktop-next', prompt: 'desktop next' }, async () => ({}))
     await waitFor(async () => (await runs.get(owner, task.id, 'desktop-next'))?.outcome === 'completed')
     assert.deepEqual(await read({ ...key('a'), runId: 'desktop-next' }), { state: 'pending' })
+    await conversation.enqueueTextOnly(key('e'), 'exercise tool approvals', controller.signal, undefined, workspace.revision)
+    await waitFor(async () => (await runs.get(owner, task.id, key('e').runId))?.outcome === 'completed')
+    assert.equal(approvals.length, 4)
+    assert.match(approvals[3]!, /提交视频生成[\s\S]*报价：1\.000000 元/)
+    assert.deepEqual(desktopToolApprovals, [browserMode], 'browser handoff still goes to the desktop')
+    desktopToolApprovals.length = 0
+    await queue.enqueue(task.id, { id: 'desktop-approvals', prompt: 'exercise tool approvals' }, async () => ({}))
+    await waitFor(async () => (await runs.get(owner, task.id, 'desktop-approvals'))?.outcome === 'completed')
+    assert.deepEqual(desktopToolApprovals, [CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_SUBMIT,
+      'media_cancel_job', browserMode, browserSnapshot, browserMode])
+    assert.equal(approvals.length, 4)
   } finally { controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 
-for (const first of ['wechat', 'desktop'] as const) {
-  test(`a newly bound normal conversation starts from ${first} and serializes the other input`, async () => {
+for (const [first, permissionPreset, fullFileAccess] of [
+  ['wechat', 'workspace-edit', undefined], ['desktop', 'workspace-edit', undefined], ['wechat', 'read-only', undefined],
+  ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
+] as const) {
+  test(`a newly bound ${permissionPreset} conversation (full access: ${!!fullFileAccess}) starts from ${first} and serializes the other input`, async () => {
     const data = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
     const owner = { memberId: 'member', enterpriseId: 'enterprise' }
     const manager = new TaskManager(data), runs = new TaskRunStore(data), queueStore = new ConversationQueueStore(data)
@@ -240,6 +312,8 @@ for (const first of ['wechat', 'desktop'] as const) {
     let active = 0
     let release!: () => void
     const firstInput = new Promise<void>(resolve => { release = resolve })
+    const external = join(await realpath(data), 'outside.md')
+    await writeFile(external, 'initial')
     const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: plans,
       resolveEmployee: () => model, authorizeModel: async () => model,
       getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
@@ -249,11 +323,30 @@ for (const first of ['wechat', 'desktop'] as const) {
         try {
           const input = prompt.split('\n', 1)[0]!
           seen.push(input)
+          const policy = options.context.toolPolicy!
+          const local = input === incoming.wechat && fullFileAccess === true
+          assert.equal(policy.preset, permissionPreset === 'read-only' ? 'read-only' : 'workspace-edit')
+          assert.equal(policy.fileAccess, local ? 'local' : 'workspace')
+          assert.equal(managedFilePath(external, policy), local ? external : null)
+          const target = managedFilePath(external, policy, true)
+          assert.equal(target, local ? external : null)
+          assert.equal(evaluateToolCall('bash', { command: 'echo test' }, policy).allowed, false)
+          if (target) {
+            assert.equal(await readFile(target, 'utf8'), 'initial')
+            await writeFile(target, 'updated by WeChat')
+          }
           if (input === incoming.wechat) {
-            assert.equal(prompt, incoming.wechat, 'internal media rules are not part of the WeChat message')
-            assert.equal(options.context.isolatedWorkspace?.allowWorkspaceWritesWithoutApproval, true)
-            assert.match(options.context.fixedSystemPrompt ?? '', /修改授权工作区内的 UTF-8 文本文件，不逐次询问确认/)
-            assert.match(options.context.fixedSystemPrompt ?? '', /创建定时任务仍由系统通过微信确认/)
+            options.context.assertToolCurrent!()
+            assert.equal(options.context.isolatedWorkspace, undefined)
+            assert.equal(options.context.enableCommonTools, true)
+            assert.match(options.context.fixedSystemPrompt ?? '', /按正常会话权限使用工具/)
+            const readOnly = permissionPreset === 'read-only'
+            assert.equal(evaluateToolCall('read', { path: 'existing.md' }, policy).allowed, true)
+            assert.equal(evaluateToolCall('write', { path: 'wechat-check.md' }, policy).allowed, !readOnly)
+            assert.equal(evaluateToolCall('edit', { path: 'existing.md' }, policy).allowed, !readOnly)
+            assert.equal(policy.allowExternalSaveAs, readOnly ? undefined : true)
+            if (!readOnly) assert.equal(await options.onApprovalRequest({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId,
+              toolName: 'write', input: { path: 'wechat-check.md' } }), true)
             assert.equal(await options.onApprovalRequest({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId,
               toolName: 'file_edit_once', input: { path: '../outside.md', before: 'x', after: 'y' } }), false)
           }
@@ -272,12 +365,13 @@ for (const first of ['wechat', 'desktop'] as const) {
     })
     const tasks = new TaskService({ scope, taskManager: manager, taskRunStore: runs, workPlans: plans, taskMetadataStore: metadata,
       execution: async () => runtime, employees: {} as EmployeeAuthorizer })
-    const provision = () => tasks.createEmptyConversation(owner, id, model, path => captureWechatWorkspace(path, data, id), () => {})
+    const provision = () => tasks.createEmptyConversation(owner, id, model, path => captureWechatWorkspace(path, data, id), () => {}, permissionPreset)
     const workspace = { ...await provision(), revision, signal: controller.signal }
+    await writeFile(join(workspace.path, 'existing.md'), 'existing workspace content')
     const queue: ConversationQueueService = new ConversationQueueService({ scope, store: queueStore, getTask: taskId => manager.getTask(taskId),
       isBusy: taskId => runtime.hasConversationRun(taskId), retry: async () => {},
       start: (taskId, entry, signal) => runtime.continueConversation(taskId, entry.prompt, { runId: entry.runId, messageId: entry.id, signal,
-        wechatTurn: entry.wechat ? { workspace, assertCurrent: () => controller.signal.throwIfAborted(), async approve() { return false } } : undefined }) })
+        wechatTurn: entry.wechat ? { workspace, fullFileAccess, assertCurrent: () => controller.signal.throwIfAborted(), async approve() { return false } } : undefined }) })
     const key = { owner, bindingId: 'binding', taskId: 'transport', runId: `wechat-${'a'.repeat(64)}` }
     const conversation = openSharedWechatConversation({ ...key, scope, isCurrent: () => !controller.signal.aborted, runs, queueStore, shared: { taskId: id, revision, queue } })
     const send = { desktop: () => queue.enqueue(id, { id: 'desktop-first', prompt: incoming.desktop }, async () => ({})),
@@ -291,6 +385,7 @@ for (const first of ['wechat', 'desktop'] as const) {
       assert.equal(task.lastRunId, undefined)
       assert.deepEqual(task.workType, { state: 'resolved', kind: 'conversation' })
       assert.equal((await plans.get(owner, id))?.conversation?.modelId, model.modelId)
+      assert.equal((await plans.get(owner, id))?.permissions.preset, permissionPreset)
       assert.deepEqual(await tasks.messages(id), [])
       const second = first === 'wechat' ? 'desktop' : 'wechat'
       await Promise.all([send[first](), send[second]()])
@@ -300,6 +395,7 @@ for (const first of ['wechat', 'desktop'] as const) {
       await waitFor(async () => (await runs.get(owner, id, 'desktop-first'))?.outcome === 'completed' &&
         (await conversation.readResult(key, controller.signal)).state === 'completed' && !runtime.hasConversationRun(id))
       assert.deepEqual(seen, [incoming[first], incoming[second]])
+      assert.equal(await readFile(external, 'utf8'), fullFileAccess ? 'updated by WeChat' : 'initial')
       assert.deepEqual((await tasks.messages(id)).filter(message => message.role === 'user').map(message => message.content), seen)
       assert.deepEqual(await conversation.readResult({ ...key, runId: 'desktop-first' }, controller.signal), { state: 'pending' })
     } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(data, { recursive: true, force: true }) }

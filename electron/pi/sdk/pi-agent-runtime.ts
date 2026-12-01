@@ -92,6 +92,8 @@ export interface PiAgentSessionConfig {
   /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
   isolatedTextOnly?: boolean
   isolatedImageInput?: boolean
+  /** Revalidate a host-bound conversation turn before dispatching a tool. */
+  assertToolCurrent?: () => void
   /** Host grant: opt into only managed workspace tools in an otherwise isolated session. */
   isolatedWorkspace?: { signal: AbortSignal; assertCurrent(): void; allowWorkspaceWritesWithoutApproval?: boolean }
   /** Planner-only escape hatch: do not advertise any Pi tools. */

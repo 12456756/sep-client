@@ -3,7 +3,8 @@ import { ExternalLink, QrCode } from 'lucide-react'
 import qrcode from 'qrcode-generator'
 import { useEffect, useRef, useState } from 'react'
 import type { ModelCatalogEntry } from '../../shared/model-catalog-contracts'
-import type { WechatScanDisplay, WechatScanProgress } from '../../shared/wechat-connector'
+import { DEFAULT_WECHAT_PERMISSION, wechatPermissionPreset, type WechatScanDisplay, type WechatScanProgress } from '../../shared/wechat-connector'
+import { RUN_PERMISSIONS } from '../../features/enterprise/run-settings'
 import '../feedback/feedback.css'
 
 const failure = '微信授权操作失败，请重试。'
@@ -32,7 +33,11 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
   const [issue, setIssue] = useState<string>()
   const [models, setModels] = useState<ModelCatalogEntry[]>()
   const [modelId, setModelId] = useState('')
+  const [permissionPreset, setPermissionPreset] = useState(DEFAULT_WECHAT_PERMISSION)
   const [allowed, setAllowed] = useState(false)
+  const [fullFileAccessAllowed, setFullFileAccessAllowed] = useState(false)
+  const requiresFullFileAccessConsent = permissionPreset === 'full-local'
+  const canConfirm = !!modelId && allowed && (!requiresFullFileAccessConsent || fullFileAccessAllowed)
 
   useEffect(() => () => {
     const id = active.current
@@ -96,7 +101,8 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
     const id = crypto.randomUUID()
     active.current = id
     setBusy(true); setIssue(undefined); setProgress(undefined); setDisplay(undefined); setQrImage(undefined); setDeadline(undefined)
-    setModels(undefined); setModelId(''); setAllowed(false)
+    setModels(undefined); setModelId(''); setPermissionPreset(DEFAULT_WECHAT_PERMISSION); setAllowed(false)
+    setFullFileAccessAllowed(false)
     try {
       if (previous) await window.electronAPI.cancelWechatScan(previous)
       if (active.current !== id) return
@@ -130,10 +136,10 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
 
   async function confirm(): Promise<void> {
     const id = active.current
-    if (busy || !id || !allowed || !modelId) return
+    if (busy || !id || !canConfirm) return
     setBusy(true); setIssue(undefined)
     try {
-      const result = await window.electronAPI.confirmWechatBinding(id, modelId, true)
+      const result = await window.electronAPI.confirmWechatBinding(id, modelId, true, permissionPreset, requiresFullFileAccessConsent && fullFileAccessAllowed ? true : undefined)
       if (active.current !== id) return
       if (!result.success) { setIssue(result.error?.message || failure); return }
       onBound(result.data)
@@ -160,7 +166,7 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
         <QrCode size={24} aria-hidden />
         <div className="feedback-copy">
           <Dialog.Title className="feedback-title">连接个人微信 ClawBot</Dialog.Title>
-          <Dialog.Description className="feedback-description">绑定后会新建一个普通会话。绑定账号可从微信读取、新建和修改该会话工作区的文本文件，无需逐次确认。启用定时任务仍需确认。</Dialog.Description>
+          <Dialog.Description className="feedback-description">绑定后会新建一个普通会话。此微信账号可使用该会话授权的工具、文件和已启用的连接器。原有审批仍然有效。</Dialog.Description>
           {progress ? <p className="wechat-scan-status" role="status">{progressText[progress.state]}</p> : null}
           {waiting && qrImage ? <img className="wechat-qr" src={qrImage} alt="微信绑定二维码" /> : null}
           {waiting && display?.hasBackupLink ? <button className="ent-btn ghost" type="button" onClick={() => { void backup() }}><ExternalLink size={14} aria-hidden />打开备用链接</button> : null}
@@ -173,7 +179,17 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
               <option value="">{!models ? '正在加载模型…' : models.length ? '请选择模型' : '没有可选模型'}</option>
               {models?.map(model => <option key={model.modelId} value={model.modelId}>{model.displayName}{model.vision === true ? '（支持识图）' : ''}</option>)}
             </select></label>
+            <label className="feedback-field">文件权限<select disabled={busy} value={permissionPreset} onChange={event => {
+              const parsed = wechatPermissionPreset.safeParse(event.currentTarget.value)
+              if (parsed.success) {
+                setPermissionPreset(parsed.data)
+                setFullFileAccessAllowed(false)
+              }
+            }}>
+              {RUN_PERMISSIONS.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select></label>
             <label className="feedback-checkbox"><input type="checkbox" checked={allowed} disabled={busy} onChange={event => setAllowed(event.target.checked)} />允许该账号发任务并接收回复</label>
+            {requiresFullFileAccessConsent ? <label className="feedback-checkbox"><input type="checkbox" checked={fullFileAccessAllowed} disabled={busy} onChange={event => setFullFileAccessAllowed(event.target.checked)} />允许该微信账号读取和修改工作区外可访问的本机文件，授权持续到解绑。</label> : null}
           </> : null}
           {issue ? <p className="feedback-validation" role="alert">{issue}</p> : null}
         </div>
@@ -181,7 +197,7 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
           <Dialog.Close asChild><button type="button" disabled={committing}>取消</button></Dialog.Close>
           {canGenerate ? <button type="button" className="feedback-primary" disabled={busy} onClick={() => { void begin() }}>{busy ? '生成中' : '生成绑定二维码'}</button> : null}
           {step === 'need_pin' ? <button type="submit" form="wechat-pin-form" className="feedback-primary" disabled={busy}>{busy ? '验证中' : '验证'}</button> : null}
-          {step === 'awaiting_consent' ? <button type="button" className="feedback-primary" disabled={busy || !modelId || !allowed} onClick={() => { void confirm() }}>{busy ? '绑定中' : '确认绑定'}</button> : null}
+          {step === 'awaiting_consent' ? <button type="button" className="feedback-primary" disabled={busy || !canConfirm} onClick={() => { void confirm() }}>{busy ? '绑定中' : '确认绑定'}</button> : null}
         </div>
       </Dialog.Content>
     </Dialog.Portal>

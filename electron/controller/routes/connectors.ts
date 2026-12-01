@@ -34,7 +34,7 @@ export const connectorRoutes = [
   route(INVOKE_CHANNELS.WECHAT_BACKUP, wechatScanRequest, async (ctx, input) => { await ctx.wechat.openBackup(input.scanId); return { success: true } }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.WECHAT_CANCEL, wechatScanRequest, (ctx, input) => { ctx.wechat.cancel(input.scanId); return { success: true } }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.WECHAT_CONFIRM, wechatConfirmRequest, async (ctx, input) => {
-    await ctx.wechat.confirm(input.scanId, input.modelId)
+    await ctx.wechat.confirm(input.scanId, input.modelId, input.permissionPreset, input.allowFullFileAccess)
     return { success: true, data: ctx.wechat.state() }
   }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.WECHAT_DISCONNECT, NO_INPUT, async ctx => { await ctx.wechat.disconnect(); return { success: true } }, { trustedMainFrame: true }),

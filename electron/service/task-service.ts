@@ -24,6 +24,7 @@ import { TaskCreationGate } from './task-creation-gate'
 import { WriteChain } from '../data/write-chain'
 import { resolveWorkType } from './work-type'
 import { effectivePermissionPolicy } from '../domain/arrangement-plan'
+import { DEFAULT_WECHAT_PERMISSION } from '../../src/shared/wechat-connector'
 import type { WechatWorkspaceLocation } from '../domain/wechat-inbox'
 import type { AttachmentRef, InputSnapshotRef } from '../../src/shared/attachment-contracts'
 import type { AttachmentService } from './attachment-service'
@@ -126,7 +127,8 @@ export class TaskService {
 
   /** Provision a regular conversation without creating any user message or model run. */
   async createEmptyConversation(owner: TaskOwnerScope, taskId: string, model: { modelId: string; subscriptionId: string },
-    captureWorkspace: (path: string) => Promise<WechatWorkspaceLocation>, assertCurrent: () => void): Promise<WechatWorkspaceLocation> {
+    captureWorkspace: (path: string) => Promise<WechatWorkspaceLocation>, assertCurrent: () => void,
+    permissionPreset = DEFAULT_WECHAT_PERMISSION): Promise<WechatWorkspaceLocation> {
     const guard = () => { assertCurrent(); this.assertScope(owner) }
     const plans = this.deps.workPlans
     if (!plans) throw new AppError('INVALID_STATE')
@@ -146,11 +148,12 @@ export class TaskService {
       guard()
       const plan = await plans.get(owner, taskId)
       guard()
-      if (plan && (plan.planHash !== taskId || plan.conversation?.kind !== 'general' || plan.conversation.modelId !== model.modelId)) throw new AppError('INVALID_STATE')
+      if (plan && (plan.planHash !== taskId || plan.conversation?.kind !== 'general' || plan.conversation.modelId !== model.modelId ||
+          plan.permissions.preset !== permissionPreset)) throw new AppError('INVALID_STATE')
       if (!plan) await plans.save(owner, { id: taskId, schemaVersion: 1, sourceDraftId: taskId, sourceDraftRevision: 1,
         owner, mode: 'conversation', title, goal: '', conversation: { kind: 'general', modelId: model.modelId,
           participants: [{ subscriptionId: model.subscriptionId, modelId: model.modelId }], activeSubscriptionId: model.subscriptionId }, nodes: [],
-        workspace: { mode: 'shared', path: task.workDir }, permissions: effectivePermissionPolicy({ preset: 'workspace-edit' }),
+        workspace: { mode: 'shared', path: task.workDir }, permissions: effectivePermissionPolicy({ preset: permissionPreset }),
         confirmedInputs: [], planHash: taskId, createdAt: task.createdAt })
       guard()
       await this.deps.taskMetadataStore.save(owner, { version: 1, taskId, kind: 'conversation',

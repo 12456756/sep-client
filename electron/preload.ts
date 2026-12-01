@@ -195,7 +195,8 @@ const electronAPI = {
   pollWechatScan: (scanId: string, pin?: string) => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_POLL, { scanId, pin }),
   openWechatBackup: (scanId: string) => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_BACKUP, { scanId }),
   cancelWechatScan: (scanId: string) => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_CANCEL, { scanId }),
-  confirmWechatBinding: (scanId: string, modelId: string, allowScannedAccount: true) => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_CONFIRM, { scanId, modelId, allowScannedAccount }),
+  confirmWechatBinding: (scanId: string, modelId: string, allowScannedAccount: true, permissionPreset?: import('../src/shared/wechat-connector').WechatPermissionPreset, allowFullFileAccess?: true) =>
+    ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_CONFIRM, { scanId, modelId, allowScannedAccount, permissionPreset, allowFullFileAccess }),
   disconnectWechat: () => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_DISCONNECT),
   cancelKnowledgeRequests: (requestIds: string[]) => ipcRenderer.invoke(INVOKE_CHANNELS.KNOWLEDGE_CANCEL, requestIds),
   getSpeechPermission: () => ipcRenderer.invoke(INVOKE_CHANNELS.SPEECH_PERMISSION),

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatScanDisplay, WechatScanProgress } from '../../src/shared/wechat-connector'
+import { DEFAULT_WECHAT_PERMISSION, type WechatConnectorState, type WechatMediaInfo, type WechatMediaKind,
+  type WechatPermissionPreset, type WechatScanDisplay, type WechatScanProgress } from '../../src/shared/wechat-connector'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { WechatBindingStore } from '../data/wechat-binding-store'
 import type { WechatInboxStore } from '../data/wechat-inbox-store'
@@ -39,7 +40,8 @@ interface Options {
   storageAvailable(): boolean
   bindings: Pick<WechatBindingStore, 'read' | 'write'>
   inbox: Pick<WechatInboxStore, 'clear' | 'read'>
-  createConversation(owner: TaskOwnerScope, taskId: string, model: { modelId: string; subscriptionId: string }, assertCurrent: () => void): Promise<WechatWorkspaceLocation>
+  createConversation(owner: TaskOwnerScope, taskId: string, model: { modelId: string; subscriptionId: string }, assertCurrent: () => void,
+    permissionPreset: WechatPermissionPreset): Promise<WechatWorkspaceLocation>
   scan(signal: AbortSignal): Promise<NonNullable<Scan['remote']>>
   openBackup(url: string): Promise<void>
   authorizeModel(modelId: string): Promise<{ subscriptionId: string; modelId: string } | null>
@@ -111,7 +113,7 @@ export class WechatBindingService {
     const image = source.image ? await handle.image?.(runId, AbortSignal.any([signal, workspace.signal])) : undefined
     assertCurrent()
     if (source.image && !image) throw new AppError('NOT_FOUND')
-    return { workspace, image, assertCurrent, approve: async (summary, approvalSignal) => {
+    return { workspace, image, fullFileAccess: target.fullFileAccess, assertCurrent, approve: async (summary, approvalSignal) => {
       assertCurrent()
       const approved = await handle.approve!(runId, summary, AbortSignal.any([approvalSignal, workspace.signal]))
       assertCurrent()
@@ -209,18 +211,21 @@ export class WechatBindingService {
     if (session.scan?.id === scanId) this.closeScan(session)
   }
 
-  confirm(scanId: string, modelId: string): Promise<void> {
+  confirm(scanId: string, modelId: string, permissionPreset = DEFAULT_WECHAT_PERMISSION, allowFullFileAccess?: true): Promise<void> {
     const session = this.requireSession()
     const scan = session.scan
     return this.writes.run('lifecycle', async () => {
       const candidate = scan?.candidate
       const isCurrent = () => this.isCurrent(session) && !!scan && scan.id === scanId && session.scan === scan && !scan.expiry.aborted
       if (!candidate || !isCurrent()) throw new AppError('INVALID_STATE')
+      const fullFileAccess = permissionPreset === 'full-local'
+      if (fullFileAccess && allowFullFileAccess !== true) throw new AppError('INVALID_STATE', { message: '请确认允许绑定的微信账号完全访问本机文件。' })
       const grant = await this.options.authorizeModel(modelId)
       if (!isCurrent()) throw new AppError('INVALID_STATE')
       if (!grant || grant.modelId !== modelId) throw new AppError('MODEL_NOT_ALLOWED')
       const binding: WechatBinding = { version: 1, bindingId: randomUUID(), taskId: randomUUID(), modelId, subscriptionId: grant.subscriptionId,
-        pendingConversationId: randomUUID(),
+        pendingConversationId: randomUUID(), pendingPermissionPreset: permissionPreset,
+        ...(fullFileAccess ? { pendingFullFileAccess: true } : {}),
         credentials: { ...candidate.credentials, senderId: candidate.scannedPeer } }
       // Clear any orphaned context before making the new generation durable.
       await this.options.inbox.clear(session.owner)
@@ -268,15 +273,17 @@ export class WechatBindingService {
 
   private async activate(session: Session, binding: WechatBinding): Promise<void> {
     if (binding.pendingConversationId) {
-      const { pendingConversationId: taskId, ...saved } = binding
+      const { pendingConversationId: taskId, pendingPermissionPreset = DEFAULT_WECHAT_PERMISSION, pendingFullFileAccess, ...saved } = binding
+      const fullFileAccess = pendingPermissionPreset === 'full-local' && pendingFullFileAccess === true
+      const permissionPreset = pendingPermissionPreset === 'full-local' && !fullFileAccess ? DEFAULT_WECHAT_PERMISSION : pendingPermissionPreset
       const assertCurrent = () => {
         if (!this.isCurrent(session) || session.state.status !== 'starting') throw new AppError('INVALID_STATE')
       }
       session.state = { status: 'starting' }
       // Reserve the task ID durably so restart can finish provisioning the same chat.
-      const location = await this.options.createConversation(session.owner, taskId, { modelId: binding.modelId, subscriptionId: binding.subscriptionId }, assertCurrent)
+      const location = await this.options.createConversation(session.owner, taskId, { modelId: binding.modelId, subscriptionId: binding.subscriptionId }, assertCurrent, permissionPreset)
       assertCurrent()
-      binding = { ...saved, conversation: { taskId, workspace: { ...location, revision: randomUUID() } } }
+      binding = { ...saved, conversation: { taskId, workspace: { ...location, revision: randomUUID() }, ...(fullFileAccess ? { fullFileAccess: true } : {}) } }
       await this.options.bindings.write(session.owner, binding)
       assertCurrent()
     }

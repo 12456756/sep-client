@@ -181,33 +181,31 @@ test('downloaded files survive channel restart, are scope-isolated, and are not 
   assert.deepEqual(await f.media.list({ ...owner, enterpriseId: 'other' }, f.taskId), [])
 })
 
-test('desktop send needs a current saved context and rejects a binding change during file preparation', async t => {
+test('desktop send uploads directly with the bound context and is fenced by binding changes', async t => {
   const f = await fixture(t)
   const client = f.client()
-  const calls: string[] = []
+  const calls: unknown[] = []
   const service = f.newService({ transport: {
     getUpdates: client.getUpdates.bind(client), replyContext: client.replyContext.bind(client), replyFromJournal: client.replyFromJournal.bind(client),
     mediaReference: client.mediaReference.bind(client), downloadMedia: client.downloadMedia.bind(client),
-    async sendMedia(ctx) { calls.push(ctx.token) },
+    async sendMedia(ctx, file, _clientId, signal) { signal.throwIfAborted(); calls.push({ ctx, file }) },
   } })
   const file = inspectWechatMedia('file', Buffer.from('fixture'), 'fixture.txt')
   await assert.rejects(service.sendMedia(async () => { assert.fail('must establish context first') }), /先在微信/)
   assert.equal(await service.step(), 'received')
+  assert.equal(await service.sendMedia(async () => file), true)
+  const expected = [{ ctx: { id: incoming.message_id, botId: binding.botId, senderId: binding.senderId, token: incoming.context_token }, file }]
+  assert.deepEqual(calls, expected)
   await assert.rejects(service.sendMedia(async () => { f.setGeneration('binding-2'); return file }), /Inactive/)
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, expected)
+  assert.deepEqual(f.sends, [])
 })
 
 async function approvalFixture(t: TestContext, beforeWrite?: (value: WechatJournal) => void) {
   const f = await fixture(t)
-  const client = f.client()
-  const uploads: string[] = []
   const service = f.newService({ journal: {
     read: scope => f.journal.read(scope),
     write: (scope, value) => { beforeWrite?.(value); return f.journal.write(scope, value) },
-  }, transport: {
-    getUpdates: client.getUpdates.bind(client), replyContext: client.replyContext.bind(client), replyFromJournal: client.replyFromJournal.bind(client),
-    mediaReference: client.mediaReference.bind(client), downloadMedia: client.downloadMedia.bind(client),
-    async sendMedia(ctx) { uploads.push(ctx.token) },
   } })
   t.after(() => service.stop())
   assert.equal(await service.step(), 'received')
@@ -215,55 +213,57 @@ async function approvalFixture(t: TestContext, beforeWrite?: (value: WechatJourn
   let received!: () => void
   const notice = new Promise<void>(resolve => { received = resolve })
   f.setSend(async () => { received(); return Response.json({ ret: 0 }) })
-  const file = inspectWechatMedia('file', Buffer.from('fixture'), 'fixture.txt')
-  const sent = service.sendMedia(async () => file)
+  const decision = service.approveRun(f.started[0], '创建并启用定时任务：日报', new AbortController().signal)
   await notice
   const [message] = f.sends as Array<{ context_token: string; item_list: { text_item: { text: string } }[] }>
   const summary = message.item_list[0].text_item.text
-  assert.match(summary, /发送附件：fixture\.txt/)
+  assert.match(summary, /创建并启用定时任务：日报/)
   assert.equal(message.context_token, incoming.context_token)
-  const code = /确认 ([a-f0-9]{12})/u.exec(summary)?.[1]
+  const code = /确认 ([1-9][0-9]{2})」/u.exec(summary)?.[1]
   assert.ok(code)
-  assert.deepEqual(uploads, [])
   const reply = (id: number, text: string, overrides = {}) => ({ ...incoming, message_id: String(id), context_token: `context-${id}`,
     item_list: [{ type: 1, text_item: { text } }], ...overrides })
   const poll = (...msgs: ReturnType<typeof reply>[]) => f.setPoll(async () => Response.json({ ret: 0, get_updates_buf: 'confirmation-cursor', msgs }))
-  return { f, service, sent, code, uploads, reply, poll }
+  return { f, service, decision, code, reply, poll }
 }
 
-test('only an exact confirmation from the bound peer uploads; approval bypasses an unrelated pending model turn', async t => {
-  const { f, service, sent, code, uploads, reply, poll } = await approvalFixture(t)
+test('only an exact confirmation from the bound peer approves a task; controls bypass pending model turns', async t => {
+  const { f, service, decision, code, reply, poll } = await approvalFixture(t)
+  let decisions = 0
+  void decision.then(() => { decisions++ })
   const wrongCode = `${code[0] === '0' ? '1' : '0'}${code.slice(1)}`
-  const confirmation = reply(46, `确认 ${code}`)
+  const confirmation = reply(46, `确认${code}`)
   poll(reply(43, `确认 ${code}`, { from_user_id: 'different-peer' }), reply(44, '同意'), reply(45, `确认 ${wrongCode}`), confirmation)
   assert.equal(await service.step(), 'received')
-  assert.deepEqual(uploads, [])
+  assert.equal(decisions, 0)
   assert.equal(await service.step(), 'sent')
-  assert.deepEqual(uploads, [])
+  assert.equal(decisions, 0)
   assert.equal(await service.step(), 'received')
-  assert.equal(await sent, true)
-  assert.deepEqual(uploads, ['context-46'])
+  assert.equal(await decision, true)
   assert.equal(f.started.length, 1)
   await f.finish('completed', 'finished')
   assert.equal(await service.step(), 'sent')
   assert.equal(await service.step(), 'queued')
   await f.finish('completed', 'finished')
   assert.equal(await service.step(), 'sent')
-  poll(confirmation, reply(47, `确认 ${code}`))
+  poll(confirmation, reply(47, `确认 ${code}`), reply(48, '确认 abcdef123456'))
   assert.equal(await service.step(), 'received')
   assert.equal(await service.step(), 'sent')
-  assert.deepEqual(uploads, ['context-46'])
+  assert.match(JSON.stringify(f.sends.at(-1)), /已处理或已过期/u)
+  assert.equal(await service.step(), 'sent')
+  assert.match(JSON.stringify(f.sends.at(-1)), /已处理或已过期/u)
+  assert.equal(decisions, 1)
   assert.equal(f.started.length, 2)
 })
 
-test('WeChat cancellation does not upload or become a model turn', async t => {
-  const { f, service, sent, code, uploads, reply, poll } = await approvalFixture(t)
-  poll(reply(43, `取消 ${code}`))
+test('WeChat cancellation denies the task and does not become a model turn', async t => {
+  const { f, service, decision, code, reply, poll } = await approvalFixture(t)
+  const fullWidthCode = code.replace(/\d/gu, digit => String.fromCharCode(digit.charCodeAt(0) + 0xfee0))
+  poll(reply(43, `取消\u3000${fullWidthCode}`))
   assert.equal(await service.step(), 'received')
   assert.equal(await service.step(), 'sent')
-  assert.equal(await sent, false)
-  assert.match(JSON.stringify(f.sends.at(-1)), /已取消，附件未发送。/u)
-  assert.deepEqual(uploads, [])
+  assert.equal(await decision, false)
+  assert.match(JSON.stringify(f.sends.at(-1)), /已取消该操作。/u)
   assert.equal(f.started.length, 1)
 })
 
@@ -284,7 +284,7 @@ test('a task approval is bound to its own incoming message and aborts on revocat
     const message = f.sends.at(-1) as { context_token: string; item_list: { text_item: { text: string } }[] }
     assert.equal(message.context_token, incoming.context_token)
     assert.ok(message.item_list[0].text_item.text.includes(summary))
-    const code = /确认 ([a-f0-9]{12})/u.exec(message.item_list[0].text_item.text)?.[1]
+    const code = /确认 ([1-9][0-9]{2})」/u.exec(message.item_list[0].text_item.text)?.[1]
     assert.ok(code)
     return { result, code }
   }
@@ -296,6 +296,7 @@ test('a task approval is bound to its own incoming message and aborts on revocat
   assert.equal(await service.step(), 'received')
   assert.equal(await first.result, true)
   const second = await request('创建定时任务：日报', signal.signal)
+  assert.notEqual(second.code, first.code)
   poll(['44', first.code], ['45', second.code])
   assert.equal(await service.step(), 'received')
   assert.equal(await service.step(), 'sent')
@@ -305,39 +306,36 @@ test('a task approval is bound to its own incoming message and aborts on revocat
   assert.equal(f.started.length, 1)
 })
 
-test('an uncommitted confirmation cannot upload', async t => {
-  const { service, sent, code, uploads, reply, poll } = await approvalFixture(t, value => {
+test('an uncommitted confirmation cannot approve a task', async t => {
+  const { service, decision, code, reply, poll } = await approvalFixture(t, value => {
     if (value.entries.some(entry => entry.id === '43' && entry.state === 'dropped')) throw new Error('Synthetic write failure')
   })
   poll(reply(43, `确认 ${code}`))
   assert.equal(await service.step(), 'received')
   await assert.rejects(service.step(), /Synthetic write failure/)
-  assert.deepEqual(uploads, [])
   service.stop()
-  assert.equal(await sent, false)
+  assert.equal(await decision, false)
 })
 
-test('a binding change during confirmation consumption prevents the upload', async t => {
-  const { f, service, sent, code, uploads, reply, poll } = await approvalFixture(t, value => {
+test('a binding change during confirmation consumption denies the task', async t => {
+  const { f, service, decision, code, reply, poll } = await approvalFixture(t, value => {
     if (value.entries.some(entry => entry.id === '43' && entry.state === 'dropped')) f.setGeneration('binding-2')
   })
   poll(reply(43, `确认 ${code}`))
   assert.equal(await service.step(), 'received')
   assert.equal(await service.step(), 'inactive')
   service.stop()
-  assert.equal(await sent, false)
-  assert.deepEqual(uploads, [])
+  assert.equal(await decision, false)
 })
 
-test('expired and stopped approvals cannot upload even when the user had the correct code', async t => {
-  const { f, service, sent, code, uploads, reply, poll } = await approvalFixture(t)
+test('expired and stopped approvals deny the task even when the user had the correct code', async t => {
+  const { f, service, decision, code, reply, poll } = await approvalFixture(t)
   t.mock.method(Date, 'now', () => new Date().getTime() + 121_000)
   poll(reply(43, `确认 ${code}`))
   assert.equal(await service.step(), 'received')
   assert.equal(await service.step(), 'sent')
-  assert.deepEqual(uploads, [])
   service.stop()
-  assert.equal(await sent, false)
+  assert.equal(await decision, false)
   assert.equal(f.started.length, 1)
 })
 

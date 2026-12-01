@@ -226,8 +226,8 @@ class BackendRuntime {
       scope: this, storageAvailable: wechatEncryption.available, bindings: new WechatBindingStore(userDataDir, wechatEncryption), inbox: wechatInbox,
       scan: async signal => (await import('../runtime/wechat-ilink')).WechatIlinkScan.begin(app.getVersion(), signal),
       openBackup: url => shell.openExternal(url), authorizeModel: modelId => this.employees.authorizeModel(modelId),
-      createConversation: (owner, taskId, model, assertCurrent) => this.tasks.createEmptyConversation(owner, taskId, model,
-        path => captureWechatWorkspace(path, userDataDir, taskId), assertCurrent),
+      createConversation: (owner, taskId, model, assertCurrent, permissionPreset) => this.tasks.createEmptyConversation(owner, taskId, model,
+        path => captureWechatWorkspace(path, userDataDir, taskId), assertCurrent, permissionPreset),
       open: async (owner, binding, isCurrent, onStatus, workspace) => {
         const { createWechatChannel } = await import('./create-wechat-channel')
         return createWechatChannel({ scope: this, owner, ...binding, workspace, isCurrent, onStatus, journal: wechatInbox, media: wechatMedia,

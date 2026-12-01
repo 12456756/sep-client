@@ -45,6 +45,7 @@ interface PendingApproval {
   resolve: (decision: { approved: boolean; reason: string }) => void
   timer: NodeJS.Timeout
   stopVerification?: () => void
+  stopAbortListener?: () => void
 }
 
 export interface ToolApprovalsOptions {
@@ -65,17 +66,19 @@ export class ToolApprovals {
     this.onResolved = options.onResolved
   }
 
-  async request(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection): Promise<boolean> {
-    return (await this.requestDecision(input, detection)).approved
+  async request(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection, signal?: AbortSignal): Promise<boolean> {
+    return (await this.requestDecision(input, detection, signal)).approved
   }
 
   /** Called after the task's tool and resource policies have allowed the operation. */
-  requestTaskTool(input: ApprovalInput, detection?: BrowserHandoffDetection, unattended = false): Promise<boolean> {
+  requestTaskTool(input: ApprovalInput, detection?: BrowserHandoffDetection, unattended = false,
+    confirm?: (input: ApprovalInput) => Promise<boolean>): Promise<boolean> {
     if (!unattended && !detection && canExecuteDirectly(input)) return Promise.resolve(true)
-    return this.request(input, detection)
+    return !detection && confirm ? confirm(input) : this.request(input, detection)
   }
 
-  requestDecision(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection): Promise<{ approved: boolean; reason: string }> {
+  requestDecision(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection, signal?: AbortSignal): Promise<{ approved: boolean; reason: string }> {
+    if (signal?.aborted) return Promise.resolve({ approved: false, reason: 'run_cancelled' })
     if (isDetectedBrowserHandoff(input) !== !!detection || detection?.signal.aborted) return Promise.resolve({ approved: false, reason: 'invalid_request' })
     const timeoutMs = this.timeoutMs ?? toolApprovalTimeoutMs(input)
     const timestamp = Date.now()
@@ -91,6 +94,11 @@ export class ToolApprovals {
       }, timeoutMs)
       const pending: PendingApproval = { request, resolve, timer }
       this.pending.set(request.requestId, pending)
+      if (signal) {
+        const onAbort = () => { this.resolve(request.requestId, false, 'run_cancelled') }
+        signal.addEventListener('abort', onAbort, { once: true })
+        pending.stopAbortListener = () => signal.removeEventListener('abort', onAbort)
+      }
       const verification = detection ? new AbortController() : undefined
       if (detection && verification) {
         const onAbort = () => { this.resolve(request.requestId, false, 'browser_handoff_cancelled') }
@@ -173,6 +181,7 @@ export class ToolApprovals {
     this.pending.delete(requestId)
     clearTimeout(pending.timer)
     pending.stopVerification?.()
+    pending.stopAbortListener?.()
     pending.resolve({ approved, reason })
     void Promise.resolve(this.onResolved?.(pending.request, approved, reason)).catch(() => undefined)
     return true

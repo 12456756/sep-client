@@ -14,7 +14,14 @@ export const wechatMediaSaveRequest = wechatMediaListRequest.extend({ id: wechat
 
 export const wechatScanRequest = z.strictObject({ scanId: z.uuid() })
 export const wechatPollRequest = wechatScanRequest.extend({ pin: z.string().regex(/^\d{1,12}$/).optional() })
-export const wechatConfirmRequest = wechatScanRequest.extend({ modelId: z.string().trim().min(1).max(256), allowScannedAccount: z.literal(true) })
+export const wechatPermissionPreset = z.enum(['read-only', 'workspace-edit', 'full-local'])
+export type WechatPermissionPreset = z.infer<typeof wechatPermissionPreset>
+export const DEFAULT_WECHAT_PERMISSION: WechatPermissionPreset = 'workspace-edit'
+export const wechatConfirmRequest = wechatScanRequest.extend({ modelId: z.string().trim().min(1).max(256), allowScannedAccount: z.literal(true),
+  permissionPreset: wechatPermissionPreset.default(DEFAULT_WECHAT_PERMISSION), allowFullFileAccess: z.literal(true).optional(),
+}).refine(input => input.permissionPreset !== 'full-local' || input.allowFullFileAccess === true, {
+  path: ['allowFullFileAccess'], message: '请确认允许绑定的微信账号完全访问本机文件。',
+})
 
 export interface WechatConnectorState {
   status: 'loading' | 'unbound' | 'starting' | 'online' | 'retrying' | 'rebind' | 'capacity' | 'error' | 'unavailable'

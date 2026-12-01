@@ -58,6 +58,7 @@ export interface PiTaskWorkerContext {
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
   isolatedWorkspace?: PiAgentSessionConfig['isolatedWorkspace']
+  assertToolCurrent?: PiAgentSessionConfig['assertToolCurrent']
   mcpServers?: PiAgentSessionConfig['mcpServers']
   scheduledTools?: PiAgentSessionConfig['scheduledTools']
   /** Images injected into the first user prompt only; host-owned and already validated. */
@@ -208,6 +209,7 @@ export class PiTaskWorker {
         disablePython: this.context.disablePython,
         isolatedImageInput: this.context.isolatedImageInput,
         isolatedWorkspace: this.context.isolatedWorkspace,
+        assertToolCurrent: this.context.assertToolCurrent,
         mcpServers: this.context.mcpServers,
         getAccessToken: () => this.tokenManager.getValidToken(),
         authorizeTool: async (request, detection) => {

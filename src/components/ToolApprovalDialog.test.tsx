@@ -9,6 +9,7 @@ import { OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, toolApprovalTimeoutMs }
 import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
+import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 import type { ToolApprovalDialog } from './ToolApprovalDialog'
 
 type Props = Parameters<typeof ToolApprovalDialog>[0]
@@ -286,7 +287,7 @@ test('the schedule approval describes an all-wildcard cron as every minute', () 
 })
 
 test('stale generation approvals cannot authorize a request or open a dialog', () => {
-  for (const toolName of ['media_generate_image', 'video_generate', 'video_from_image']) {
+  for (const toolName of ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video']) {
     for (const input of [
       { quote: { amount: '1.250000', currency: 'CNY' }, mock: false },
       { operation: 'upload-references', referenceCount: 1 },
@@ -301,6 +302,21 @@ test('stale generation approvals cannot authorize a request or open a dialog', (
       } finally { ui.cleanup() }
     }
   }
+})
+
+test('conversation video distinguishes permission to upload from approval of the quoted generation', () => {
+  const shared = { operation: 'image-to-video', durationSeconds: 5, referenceCount: 1 }
+  const upload = mount(CONVERSATION_VIDEO_UPLOAD, { ...shared, stage: 'upload' })
+  const submit = mount(CONVERSATION_VIDEO_SUBMIT, { ...shared, stage: 'submit', amountCny: '1.250000' })
+  const invalid = mount(CONVERSATION_VIDEO_SUBMIT, { ...shared, stage: 'upload' })
+  try {
+    assert.match(upload.feedback.getSnapshot()!.message, /1 份参考图片.*仅授权上传/s)
+    assert.equal(upload.feedback.getSnapshot()!.actionLabel, '允许上传')
+    assert.match(submit.feedback.getSnapshot()!.message, /5 秒.*¥1\.250000/s)
+    assert.equal(submit.feedback.getSnapshot()!.actionLabel, '确认生成')
+    assert.equal(invalid.feedback.getSnapshot(), null)
+    assert.deepEqual(invalid.decisions, [false])
+  } finally { upload.cleanup(); submit.cleanup(); invalid.cleanup() }
 })
 
 test('local commands and other tools retain explicit approval', async () => {

@@ -349,6 +349,49 @@ test('lost real submit response recovers original request and never repeats subm
   await restored.stopAll()
 })
 
+for (const declined of ['upload', 'submit'] as const) test(`conversation video ${declined} refusal blocks the corresponding external operation`, async t => {
+  const f = await realSetup()
+  t.after(() => f.host.stopAll())
+  const stages: string[] = []
+  const run: NonNullable<Parameters<MockVideoHostService['generate']>[3]> = { runId: 'approval-run', approveGeneration: async approval => {
+    stages.push(approval.stage)
+    assert.equal(approval.durationSeconds, 5)
+    assert.equal(approval.referenceCount, 1)
+    if (approval.stage === 'submit') assert.equal(approval.amountCny, '0.900000')
+    return approval.stage !== declined
+  } }
+  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'PERMISSION_DENIED' })
+  assert.deepEqual(stages, declined === 'upload' ? ['upload'] : ['upload', 'submit'])
+  assert.equal(f.state.uploads, declined === 'upload' ? 0 : 1)
+  assert.equal(f.gateway.calls.quote, declined === 'upload' ? 0 : 1)
+  assert.equal(f.gateway.calls.submit, 0)
+  if (declined === 'submit') {
+    assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
+    await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
+    assert.deepEqual(stages, ['upload', 'submit'])
+    assert.equal(f.gateway.calls.submit, 0)
+  }
+})
+
+test('an unknown conversation submission blocks changed prompts and recovers the original', async t => {
+  const f = await realSetup(), gateway = f.options.gateway(scope)
+  await f.host.stopAll()
+  const host = new MockVideoHostService({ ...f.options, gateway: () => ({ ...gateway,
+    submit: async (request, signal) => { await gateway.submit(request, signal); throw new Error('lost response') },
+  }) })
+  t.after(() => host.stopAll())
+  const run = { runId: 'unknown-run', approveGeneration: async () => true }
+  const unknown = await host.generate('task-a', input(), undefined, run)
+  assert.equal(unknown.generationStatus, 'SUBMISSION_UNKNOWN')
+  assert.equal((await host.generate('task-a', input(), undefined, run)).jobId, unknown.jobId)
+  await assert.rejects(host.generate('task-a', { ...input(), creativeBrief: 'Different prompt' }, undefined, run), { code: 'CONFLICT' })
+  assert.equal(f.gateway.calls.submit, 1)
+  assert.equal(f.gateway.calls.quote, 1)
+  let restored = await host.resume('task-a', unknown.jobId)
+  for (let i = 0; i < 3 && restored.saveStatus !== 'SAVED'; i++) restored = await host.resume('task-a', unknown.jobId)
+  assert.equal(restored.saveStatus, 'SAVED')
+})
+
 test('real host exposes definitive rejection and skips original lookup on restart while allowing an explicit new request', async () => {
   const f = await realSetup()
   let submissions = 0

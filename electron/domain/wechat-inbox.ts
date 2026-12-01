@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { wechatPermissionPreset } from '../../src/shared/wechat-connector'
 
 export const wechatMessageId = z.string().refine(id => /^[1-9]\d{0,19}$/.test(id) && BigInt(id) <= (1n << 64n) - 1n)
 export const wechatText = z.string().trim().min(1).max(4000)
@@ -16,13 +17,14 @@ export type WechatWorkspaceGrant = z.infer<typeof wechatWorkspaceGrant>
 export type ActiveWechatWorkspace = WechatWorkspaceGrant & { signal: AbortSignal }
 export const wechatBindingSchema = z.strictObject({ version: z.literal(1), bindingId: wechatLocalId, taskId: wechatLocalId,
   credentials: wechatIlinkCredentials, modelId: z.string().min(1).max(256), subscriptionId: z.string().min(1).max(256), workspace: wechatWorkspaceGrant.optional(),
-  conversation: z.strictObject({ taskId: wechatLocalId, workspace: wechatWorkspaceGrant }).optional(),
-  pendingConversationId: z.uuid().optional() })
+  conversation: z.strictObject({ taskId: wechatLocalId, workspace: wechatWorkspaceGrant, fullFileAccess: z.literal(true).optional() }).optional(),
+  pendingConversationId: z.uuid().optional(), pendingPermissionPreset: wechatPermissionPreset.optional(), pendingFullFileAccess: z.literal(true).optional() })
 export type WechatBinding = z.infer<typeof wechatBindingSchema>
 export const wechatConversationInput = z.strictObject({ bindingId: wechatLocalId, revision: z.uuid(), image: z.literal(true).optional() })
 export type WechatConversationInput = z.infer<typeof wechatConversationInput>
 export type WechatConversationTurn = {
   workspace: ActiveWechatWorkspace
+  fullFileAccess?: true
   image?: { data: string; mimeType: string }
   assertCurrent(): void
   approve(summary: string, signal: AbortSignal): Promise<boolean>

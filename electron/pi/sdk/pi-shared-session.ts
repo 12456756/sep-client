@@ -45,7 +45,7 @@ export class SharedPiSession {
       const sameLocalMedia = !!this.localMediaBinding === !!config.localMedia &&
         this.localMediaBinding?.pathImport === config.localMedia?.pathImport
       // Tools close over the current run's file grants and created-file identities.
-      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserTaskStateDir === config.browserTaskStateDir) {
+      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && !config.assertToolCurrent && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserTaskStateDir === config.browserTaskStateDir) {
         if (this.localMediaBinding && config.localMedia) this.localMediaBinding.host = config.localMedia
         if (this.scheduleBinding && config.conversationSchedule) this.scheduleBinding.submit = config.conversationSchedule
         if (this.scheduleManagementBinding && config.conversationScheduleManagement) this.scheduleManagementBinding.manage = config.conversationScheduleManagement
@@ -119,7 +119,7 @@ export class SharedPiSession {
 
   private bindTurn(config: PiAgentSessionConfig): PiAgentSessionConfig {
     this.browserPolicyKey = this.browserPolicy(config)
-    this.managedFileTools = Boolean(config.toolPolicy?.fileAccess)
+    this.managedFileTools = Boolean(config.toolPolicy?.fileAccess || config.assertToolCurrent)
     this.browserArtifactTaskId = config.browserArtifactTaskId
     this.browserTaskStateDir = config.browserTaskStateDir
     const binding = { authorize: config.authorizeTool }

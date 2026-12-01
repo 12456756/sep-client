@@ -8,7 +8,8 @@ import { test } from 'node:test'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { ScopePath } from '../data/scope-path'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
-import type { ActiveWechatWorkspace, WechatBinding, WechatJournal, WechatWorkspaceLocation } from '../domain/wechat-inbox'
+import { wechatBindingSchema, type ActiveWechatWorkspace, type WechatBinding, type WechatJournal, type WechatWorkspaceLocation } from '../domain/wechat-inbox'
+import { wechatConfirmRequest, type WechatPermissionPreset } from '../../src/shared/wechat-connector'
 import type { WechatIlinkScan } from '../runtime/wechat-ilink'
 import { WechatBindingService } from './wechat-binding-service'
 import type { WechatChannelStatus } from './wechat-channel'
@@ -25,6 +26,7 @@ function fixture(resolveWorkspace: (taskId: string) => Promise<WechatWorkspaceLo
   const journals = new Map<string, WechatJournal>()
   const events: string[] = []
   const provisioned: string[] = []
+  const provisionedPermissions: WechatPermissionPreset[] = []
   let failFinalize = false
   let stop = async () => {}
   let poll: WechatIlinkScan['poll'] = async () => scanResult
@@ -36,14 +38,15 @@ function fixture(resolveWorkspace: (taskId: string) => Promise<WechatWorkspaceLo
       async read({ enterpriseId }) { return records.get(enterpriseId) },
       async write({ enterpriseId }, data) {
         if (failFinalize && data?.conversation) throw new Error('interrupted commit')
-        events.push(data ? 'save' : 'revoke'); records.set(enterpriseId, data)
+        events.push(data ? 'save' : 'revoke'); records.set(enterpriseId, wechatBindingSchema.nullable().parse(data))
       },
     },
     inbox: { async read({ enterpriseId }) { return journals.get(enterpriseId) }, async clear({ enterpriseId }) { events.push('clear'); journals.delete(enterpriseId) } },
-    async createConversation(scope, taskId, model, guard) {
+    async createConversation(scope, taskId, model, guard, permissionPreset) {
       guard(); assert.deepEqual(scope, owner); assert.equal(model.modelId, 'model'); assert.equal(model.subscriptionId, 'sub')
       assert.equal(records.get(scope.enterpriseId)?.pendingConversationId, taskId)
       provisioned.push(taskId)
+      provisionedPermissions.push(permissionPreset)
       return resolveWorkspace(taskId)
     },
     scanExpiry: () => expires.signal,
@@ -62,7 +65,7 @@ function fixture(resolveWorkspace: (taskId: string) => Promise<WechatWorkspaceLo
           async save() { events.push(`save:${_binding.taskId}`) }, async send() { events.push(`send:${_binding.taskId}`); return true } } }
     },
   })
-  return { service, events, records, journals, expires, provisioned, setScope: (value: typeof scope) => { scope = value },
+  return { service, events, records, journals, expires, provisioned, provisionedPermissions, setScope: (value: typeof scope) => { scope = value },
     failFinalize: (value: boolean) => { failFinalize = value },
     workspace: () => workspace(),
     denyModel: () => { grant = false }, setStop: (callback: typeof stop) => { stop = callback },
@@ -80,6 +83,7 @@ test('confirmed binding provisions a new conversation once and preserves its wor
   const attached = await bind(h), taskId = attached.conversation!.taskId
   assert.notEqual(taskId, attached.taskId)
   assert.deepEqual(h.provisioned, [taskId])
+  assert.deepEqual(h.provisionedPermissions, ['workspace-edit'])
   assert.equal(h.service.state().taskId, taskId)
   assert.equal(h.service.state().sharedConversation, true)
   assert.equal(h.service.state().workspacePath, location.path)
@@ -89,6 +93,7 @@ test('confirmed binding provisions a new conversation once and preserves its wor
   const runId = `wechat-${'f'.repeat(64)}`, signal = new AbortController().signal
   await assert.rejects(h.service.conversationTurn(taskId, randomUUID(), runId, source, signal))
   const active = await h.service.conversationTurn(taskId, runId, runId, source, signal)
+  assert.equal(active.fullFileAccess, undefined)
   await h.service.stop()
   assert.equal(active.workspace.signal.aborted, true)
   await h.service.resume()
@@ -113,16 +118,19 @@ test('cancellation creates nothing; interrupted provisioning resumes with the re
   await assert.rejects(h.service.confirm(scanId, 'model'))
   assert.deepEqual(h.provisioned, [])
   h.failFinalize(true)
-  await assert.rejects(bind(h), /interrupted commit/)
+  await assert.rejects(bind(h, 'read-only'), /interrupted commit/)
   const id = h.records.get(owner.enterpriseId)?.pendingConversationId
   assert.ok(id)
+  assert.equal(h.records.get(owner.enterpriseId)?.pendingPermissionPreset, 'read-only')
   assert.deepEqual(h.provisioned, [id])
   assert.equal(h.events.includes('open:one'), false)
   h.failFinalize(false)
   await h.service.stop()
   await h.service.resume()
   assert.deepEqual(h.provisioned, [id, id])
+  assert.deepEqual(h.provisionedPermissions, ['read-only', 'read-only'])
   assert.equal(h.records.get(owner.enterpriseId)?.pendingConversationId, undefined)
+  assert.equal(h.records.get(owner.enterpriseId)?.pendingPermissionPreset, undefined)
   assert.equal(h.service.state().taskId, id)
 })
 
@@ -138,11 +146,63 @@ test('managed workspace capture only exempts the dedicated workspace for the res
   await assert.rejects(captureWechatWorkspace(dirname(workspace), root, id))
 })
 
-async function bind(harness: ReturnType<typeof fixture>): Promise<WechatBinding> {
+test('binding input defaults to workspace edit and requires explicit consent for full access', () => {
+  const input = { scanId: randomUUID(), modelId: 'model', allowScannedAccount: true }
+  assert.equal(wechatConfirmRequest.parse(input).permissionPreset, 'workspace-edit')
+  assert.equal(wechatConfirmRequest.parse({ ...input, permissionPreset: 'read-only' }).permissionPreset, 'read-only')
+  assert.equal(wechatConfirmRequest.safeParse({ ...input, permissionPreset: 'full-local' }).success, false)
+  assert.equal(wechatConfirmRequest.safeParse({ ...input, permissionPreset: 'full-local', allowFullFileAccess: false }).success, false)
+  assert.equal(wechatConfirmRequest.parse({ ...input, permissionPreset: 'full-local', allowFullFileAccess: true }).permissionPreset, 'full-local')
+})
+
+test('full file access requires consent and survives interrupted provisioning until unbound', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'wechat-full-grant-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const work = join(root, 'work'), data = join(root, 'app-data')
+  await mkdir(work); await mkdir(data)
+  const location = await captureWechatWorkspace(work, data)
+  const h = fixture(async () => location)
+  await h.service.resume()
+  const scanId = randomUUID()
+  await h.service.begin(scanId)
+  await h.service.poll(scanId)
+  await assert.rejects(h.service.confirm(scanId, 'model', 'full-local'), /请确认允许绑定的微信账号/)
+  assert.equal(h.records.size, 0)
+  assert.deepEqual(h.provisioned, [])
+  h.failFinalize(true)
+  await assert.rejects(h.service.confirm(scanId, 'model', 'full-local', true), /interrupted commit/)
+  const pending = h.records.get(owner.enterpriseId)
+  assert.equal(pending?.pendingPermissionPreset, 'full-local')
+  assert.equal(pending?.pendingFullFileAccess, true)
+  h.failFinalize(false)
+  await h.service.stop()
+  await h.service.resume()
+  const bound = h.records.get(owner.enterpriseId)!
+  assert.equal(bound.pendingFullFileAccess, undefined)
+  assert.equal(bound.conversation?.fullFileAccess, true)
+  assert.equal(bound.conversation?.taskId, pending?.pendingConversationId)
+  assert.deepEqual(h.provisionedPermissions, ['full-local', 'full-local'])
+  const { taskId, workspace } = bound.conversation!
+  const runId = `wechat-${'a'.repeat(64)}`, signal = new AbortController().signal
+  const source = { bindingId: bound.bindingId, revision: workspace.revision }
+  const turn = () => h.service.conversationTurn(taskId, runId, runId, source, signal)
+  assert.equal((await turn()).fullFileAccess, true)
+  await h.service.stop()
+  await h.service.resume()
+  const restored = await turn()
+  assert.equal(restored.fullFileAccess, true)
+  await h.service.disconnect()
+  assert.throws(() => restored.assertCurrent())
+  await assert.rejects(turn())
+  assert.equal((await bind(h)).conversation?.fullFileAccess, undefined)
+  await h.service.stop()
+})
+
+async function bind(harness: ReturnType<typeof fixture>, permissionPreset?: WechatPermissionPreset): Promise<WechatBinding> {
   const id = randomUUID()
   await harness.service.begin(id)
   await harness.service.poll(id)
-  await harness.service.confirm(id, 'model')
+  await harness.service.confirm(id, 'model', permissionPreset)
   return harness.records.get(owner.enterpriseId)!
 }
 

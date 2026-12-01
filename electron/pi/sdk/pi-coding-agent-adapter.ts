@@ -864,6 +864,9 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
 
   const toolGuard: ExtensionFactory = pi => {
     pi.on('tool_call', async (event: ToolCallEvent): Promise<ToolCallEventResult> => {
+      try { config.assertToolCurrent?.() } catch {
+        return { block: true, reason: '当前会话授权已失效，工具未执行。' }
+      }
       const toolName = event.toolName ?? 'unknown'
       if (toolName === RUN_PYTHON_TOOL) {
         // The sandbox tool validates file declarations and uses the normal host file policies.

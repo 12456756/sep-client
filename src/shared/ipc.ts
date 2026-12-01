@@ -11,7 +11,7 @@ import type { MediaAssetView, MediaGenerationInput, MediaJobView, MediaPreview, 
 import type { VideoGenerationInput, VideoJobView, VideoTaskView } from './video-host'
 import type { EnterpriseOrganization } from './platform-supplement-contracts'
 import type { ModelCatalogEntry } from './model-catalog-contracts'
-import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
+import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPermissionPreset, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
 import type { MultimediaSettings } from './multimedia-settings'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
 import type {
@@ -322,7 +322,7 @@ export interface ElectronAPI {
   pollWechatScan(scanId: string, pin?: string): Promise<IpcCommandResult & { data?: WechatScanProgress }>
   openWechatBackup(scanId: string): Promise<IpcCommandResult>
   cancelWechatScan(scanId: string): Promise<IpcCommandResult>
-  confirmWechatBinding(scanId: string, modelId: string, allowScannedAccount: true): Promise<IpcCommandResult & { data?: WechatConnectorState }>
+  confirmWechatBinding(scanId: string, modelId: string, allowScannedAccount: true, permissionPreset?: WechatPermissionPreset, allowFullFileAccess?: true): Promise<IpcCommandResult & { data?: WechatConnectorState }>
   disconnectWechat(): Promise<IpcCommandResult>
   connectConnector(id: import('./connectors').ConnectorId): Promise<{ success: boolean; error?: IpcError }>
   connectQQMail(credentials: import('./connectors').QQMailCredentials): Promise<{ success: boolean; error?: IpcError }>

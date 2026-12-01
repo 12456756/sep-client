@@ -54,7 +54,7 @@ function WechatMediaDialog({ taskId, onClose, restoreFocus }: { taskId: string; 
       <div className="feedback-copy">
         <Dialog.Title className="feedback-title">微信附件</Dialog.Title>
         <Dialog.Description className="feedback-description">发送对象：当前绑定的微信账号</Dialog.Description>
-        {busy && !notice ? <p role="status">{busy === 'send' ? '选定附件后，请在微信中确认发送。' : '正在另存附件…'}</p> : null}
+        {busy && !notice ? <p role="status">{busy === 'send' ? '正在处理微信附件发送…' : '正在另存附件…'}</p> : null}
         <div className="wechat-media-actions">
           {(Object.keys(mediaKinds) as WechatMediaKind[]).map(kind => {
             const { Icon, label } = mediaKinds[kind]
