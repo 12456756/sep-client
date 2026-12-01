@@ -195,6 +195,14 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.action === 'review' ? { error: actionIssue } : {}) }
     }
     this.guard(scope)
+    if (!actionFailure && task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
+      const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
+        node.delivery?.executionBlocker)?.delivery?.executionBlocker
+      if (recovery) {
+        const issue: ScheduledIssue = { ...recovery, action: 'review' }
+        return { state: 'interrupted', error: issue }
+      }
+    }
     if (task.status === 'completed' || (actionFailure && checkpoint?.state.status === 'completed')) {
       const expectedNodes = run.plan.kind === 'arrangement' ? run.plan.nodes : [{ id: 'employee-work', deliverables: run.plan.deliverables }]
       const delivered = checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'completed'

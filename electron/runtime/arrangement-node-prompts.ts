@@ -1,6 +1,7 @@
 import type { WorkPlan, ArrangementNode } from '../domain/arrangement-plan'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { EmployeeRuntimeConfig } from './run-types'
+import { hasScheduledImageContract } from '../domain/scheduled-task'
 
 export interface NodePromptDependency {
   node: ArrangementNode
@@ -16,6 +17,7 @@ export function buildArrangementNodeSystemPrompt(
   knowledgeContext = '',
 ): string {
   const general = plan.scheduledOrigin?.execution === 'general'
+  const scheduledImages = !!plan.scheduledOrigin && hasScheduledImageContract(node)
   const profile = {
     name: employee.employeeProfile?.name ?? null,
     position: employee.employeeProfile?.position ?? null,
@@ -82,6 +84,7 @@ ${node.mediaRequirements?.length ? `
 ${JSON.stringify(node.mediaRequirements, null, 2)}
 按以上 operation 和 inputFrom 完成媒体操作。前置资产使用后端提供的参考资产，不得猜测资产 ID、路径或重新生成前置成果。
 preferred 中的风格、场景、比例、时长等是业务偏好；先读取媒体能力清单，再选择支持的参数，不得把任意偏好字段直接作为工具参数。
+${scheduledImages ? '定时生图：通过 requirementId 绑定每张图。交付物的 PNG 是保存验收格式，不要把计划中的 outputFormat 复制到上游生图参数。保留明确指定的像素宽高和画质；通道要求填写但用户禁止代选、或没有支持的取值时，不得编造参数。' : ''}
 inputSelection 是选图意图；当前每项需求只解析一个明确来源。多张候选未确定或用户尚未选图时，应说明缺少的选择，不得擅自选图或声称已完成。
 ` : ''}
 
@@ -128,7 +131,7 @@ finalDeliverables 必须包含全部规定交付物，不得包含过程文件�
 
 提交后以系统验收为准。校验失败时只修复失败项，不重复已完成工作，重新验收后提交完整 JSON。
 
-遇到无法解决的实际阻塞时，说明原因，不得虚报完成。
+${scheduledImages ? '如果规格缺失、没有提交图片且无法自行解决，结束时只返回 {"needsUserInput":{"question":"具体缺少的尺寸、画质或参考图"}}，不要返回成功清单，也不要用普通文字或代码围栏。' : '遇到无法解决的实际阻塞时，说明原因，不得虚报完成。'}
 
 ## 六、本节点知识库参考
 

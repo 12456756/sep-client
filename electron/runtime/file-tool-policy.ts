@@ -22,7 +22,7 @@ export function runtimeOriginalFiles(policy: TaskToolPolicy | undefined, attachm
 export function runtimeFileToolPolicy(
   saved: EffectiveTaskPermissionPolicy | undefined,
   workspaceDir: string,
-  options: { fullFileAccess?: boolean; unattended?: boolean; applicationDataRoot?: string } = {},
+  options: { fullFileAccess?: boolean; unattended?: boolean; scheduledImageGeneration?: boolean; applicationDataRoot?: string } = {},
 ): TaskToolPolicy {
   const readOnly = saved?.preset === 'read-only'
   const local = !readOnly && saved?.preset === 'full-local' && options.fullFileAccess === true && !options.unattended
@@ -32,6 +32,7 @@ export function runtimeFileToolPolicy(
       ...(saved?.allowedTools ?? ['read', 'grep', 'find', 'ls', 'write', 'edit']).filter(tool => tool !== 'bash'),
       // The media services still check employee grants, quotations and separate approvals.
       ...(!readOnly && !options.unattended ? ['media_generate_image', 'media_cancel_job', 'video_generate', 'video_from_image', 'video_get_job'] : []),
+      ...(!readOnly && options.unattended && options.scheduledImageGeneration ? ['media_generate_image'] : []),
     ])],
     allowedPaths: [...(saved?.allowedPaths ?? [])],
     deniedPaths: [...(saved?.deniedPaths ?? [])],

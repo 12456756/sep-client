@@ -13,6 +13,14 @@ import { WorkPlanStore } from '../data/work-plan-store'
 import { TaskMetadataStore } from '../data/task-metadata-store'
 import { TaskRunStore } from '../data/task-run-store'
 import { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store'
+import { ArrangementMediaAssets } from '../data/arrangement-media-assets'
+import { ArrangementMediaLinkStore } from '../data/arrangement-media-link-store'
+import { MediaStore } from '../data/media-store'
+import { MOCK_MEDIA_CAPABILITIES, MOCK_MEDIA_PNG, MockMediaGateway } from '../data/mock-media-gateway'
+import { SepRealMediaGateway } from '../data/sep-real-media-gateway'
+import { ArrangementMediaService } from '../service/arrangement-media-service'
+import { MediaService } from '../service/media-service'
+import { AppError } from '../errors/app-error'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledOperations } from '../service/scheduled-operations'
@@ -37,6 +45,166 @@ const naturalGoals = {
 const tableSearchResult = JSON.stringify({ success: true, status: 'success', error: {}, data: { items: [{ name: '销售1' }] } })
 const tableSearchArgs = ['aitable', 'base', 'search', '--query', '销售1']
 const sqlArgs = ['aitable', 'psql', '-d', 'base', '-c', 'SELECT * FROM "销售1"']
+
+for (const scenario of ['saved', 'recover-save', 'recover-receipt', 'save-failed', 'receipt-unknown', 'revoked-in-setup', 'revoked-before-submit', 'revoked-after-quote', 'tool-unavailable', 'legacy-plain-png', 'missing-size', 'missing-quality', 'not-attempted', 'explicit-native-format'] as const) {
+  test(`general scheduled image: ${scenario}`, async t => {
+    const completes = ['saved', 'recover-save', 'recover-receipt'].includes(scenario)
+    const needsReview = scenario === 'save-failed' || scenario === 'receipt-unknown'
+    const revokedDuringRun = scenario === 'revoked-before-submit' || scenario === 'revoked-after-quote'
+    const rejectsSpec = scenario === 'missing-size' || scenario === 'missing-quality' || scenario === 'explicit-native-format'
+    const startsWorker = completes || needsReview || revokedDuringRun || rejectsSpec || scenario === 'not-attempted'
+    const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-image-'))
+    const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
+    const workPlans = new WorkPlanStore(root), metadata = new TaskMetadataStore(root)
+    const checkpoints = new ArrangementCheckpointStore(root), storage = new ScheduledTaskStore(root)
+    const scopePort = { currentScope: () => tasks.getCurrentUserScope() }
+    const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid',
+      media: scenario === 'tool-unavailable' ? undefined : { ...MOCK_MEDIA_CAPABILITIES, protocolVersion: 3 as const } }
+    const image = { id: 'cover', name: 'Image', path: 'cover.png', format: 'png', contentOutline: ['Image'], acceptanceCriteria: ['Saved'],
+      artifact: { kind: 'image', source: 'media-output', operation: 'generate' } } as const
+    const requestedSpec = { count: 1, ...(scenario === 'missing-size' ? {} : { width: 1, height: 1 }), ...(scenario === 'missing-quality' ? {} : { quality: 'high' }) }
+    const requiredSpec = { ...requestedSpec, outputFormat: 'image/png' }
+    const workPlan: EmployeeWorkPlan = { ...plan, deliverables: [{ ...image, contentOutline: ['Image'], acceptanceCriteria: ['Saved'] }],
+      mediaRequirements: [{ id: image.id, kind: 'image', operation: 'generate', specRevision: 1, requiredSpec }] }
+    let workers = 0, now = 1000, authorizations = 0
+    const productionValidator = new SepRealMediaGateway({ baseUrl: 'http://gateway.invalid', webOrigin: 'http://example.invalid', token: async () => assert.fail('Must not call real gateway') })
+    const gateway = Object.assign(new MockMediaGateway({ initialStatus: 'SUCCEEDED', quote: { effectiveSpec: requestedSpec },
+      contentFailures: scenario === 'recover-save' ? 1 : scenario === 'save-failed' ? 20 : 0,
+      submitResponseLost: scenario === 'recover-receipt' || scenario === 'receipt-unknown', missingFinds: scenario === 'receipt-unknown' ? 20 : 0 }),
+    { validateV3Spec: productionValidator.validateV3Spec.bind(productionValidator) })
+    const images = new MediaStore(root), links = new ArrangementMediaLinkStore(root)
+    const media = new MediaService({ scope: scopePort, store: images, gateway, pollFloorMs: 1, tracker: { maxAttempts: 2 },
+      getTask: id => tasks.getTask(id), authorize: async () => employee, requestApproval: async () => assert.fail('Unexpected approval') })
+    const arrangementMedia = new ArrangementMediaService({ scope: scopePort, plans: workPlans, checkpoints, runs,
+      links, images, assets: new ArrangementMediaAssets(root, images), media, getTask: id => tasks.getTask(id) })
+    const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
+      getRefreshToken: () => 'test', resolveEmployee: () => employee, authorizeScheduledModel: async () => {
+        authorizations++
+        if ((authorizations >= 3 && scenario === 'revoked-in-setup') || (scenario === 'revoked-before-submit' && workers) ||
+            (scenario === 'revoked-after-quote' && gateway.calls.quote.length)) throw new AppError('MODEL_NOT_ALLOWED')
+        return employee
+      },
+      onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { assert.fail('Unexpected approval') }, media, arrangementMedia,
+      createWorker: options => ({ async run() {
+        workers++
+        const tools = options.context.mediaTools!
+        assert.ok(!tools.names.includes('media_cancel_job'))
+        assert.match(options.context.fixedSystemPrompt ?? '', /不要把计划中的 outputFormat/)
+        const reportWithoutDelivery = async (text: string) => {
+          for (let i = 0; i < 4; i++) {
+            if (!await options.onResponseSettled?.({ text, stopReason: 'stop' })) return
+          }
+          assert.fail('Imperfect response did not settle')
+        }
+        if (scenario === 'not-attempted') {
+          await tools.execute('media_get_capabilities', {})
+          await reportWithoutDelivery('没有提交图片，当前规格不足。')
+          return
+        }
+        const generation = tools.execute('media_generate_image', { requirementId: image.id, creativeBrief: 'A blue square',
+          ...(scenario === 'explicit-native-format' ? { requestedSpec: { outputFormat: 'image/png' } } : {}) })
+        if (rejectsSpec) {
+          const code = scenario === 'explicit-native-format' ? 'ADAPTER_FIELD_UNMAPPED' : 'MISSING_SPEC'
+          await assert.rejects(generation, { code })
+          await reportWithoutDelivery(scenario === 'missing-quality'
+            ? JSON.stringify({ needsUserInput: { question: '请明确允许的生图画质。' } }) : '图片未提交。')
+          return
+        }
+        if (revokedDuringRun) {
+          await assert.rejects(generation, { name: 'ScheduledImageAuthorizationError' })
+          assert.equal(options.shouldYieldAfterToolTurn?.(), false)
+          // Pi returns a tool error to the model before invoking the response callback.
+          await options.onResponseSettled?.({ text: '', stopReason: 'stop' })
+          return
+        }
+        await generation
+        assert.equal(options.shouldYieldAfterToolTurn?.(), true)
+        assert.equal(await options.onResponseSettled?.({ text: '', stopReason: 'stop' }), undefined)
+      }, async abort() {}, async dispose() {} }),
+    })
+    const runner = new ScheduledTaskRunner({ scope: scopePort, tasks, workPlans, metadata, checkpoints, runs, storage,
+      authorize: async () => employee, authorizeModel: async () => employee, now: () => now, execution: async () => runtime })
+    const service = new ScheduledTaskService({ scope: scopePort, repository: storage, employee: async () => employee,
+      authorizeModel: async () => employee, planner: async () => workPlan, runner, now: () => now })
+    t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
+    await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
+    const input: ScheduleInput = { name: 'Scheduled image', goal: '实际调用客户端生图工具。', mode: 'general', modelId: 'model',
+      timezone: 'Asia/Shanghai', workDir: root, scheduledAt: 2000, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
+    const created = await service.create('image-test', input)
+    const planned = await service.plan(created.id, created.revision)
+    await service.confirm(planned.id, planned.revision)
+    if (scenario === 'legacy-plain-png') await storage.update(scope, data => {
+      const { artifact: _artifact, ...plain } = image
+      data.definitions[0]!.plan = { ...plan, deliverables: [{ ...plain, contentOutline: ['Image'], acceptanceCriteria: ['PNG'] }] }
+    })
+    now = 2000
+    await service.scan()
+    let occurrence = (await service.list()).occurrences[0]!
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && ['launching', 'running'].includes(occurrence.status)) {
+      await new Promise(resolve => setTimeout(resolve, 15))
+      await service.scan()
+      occurrence = (await service.list()).occurrences[0]!
+    }
+    assert.equal(workers, startsWorker ? 1 : 0)
+    assert.equal(gateway.calls.submit.length, completes || needsReview ? 1 : 0)
+    assert.equal(occurrence.status, completes ? 'completed' : needsReview ? 'review' : 'failed', JSON.stringify(occurrence.error))
+    if (completes) {
+      const task = (await tasks.getTask(occurrence.taskId))!
+      assert.equal(task.subscriptionId, null)
+      assert.deepEqual(await readFile(join(task.workDir!, image.path)), MOCK_MEDIA_PNG)
+      const view = await media.getTaskMedia(task.id)
+      assert.equal(view.jobs.length, 1)
+      assert.equal(view.jobs[0]!.saveStatus, 'SAVED')
+      assert.equal(view.assets.length, 1)
+      assert.equal(gateway.calls.submit[0]!.subscriptionId, employee.subscriptionId)
+      assert.deepEqual(gateway.calls.submit[0]!.request.requestedSpec, requestedSpec)
+      assert.equal(Object.hasOwn(gateway.calls.submit[0]!.request.parameterSources ?? {}, 'outputFormat'), false)
+      if (scenario === 'recover-receipt') assert.equal(gateway.calls.findReceipt.length, 1)
+      if (scenario === 'recover-save') {
+        assert.equal(gateway.calls.content.length, 2)
+        assert.equal(gateway.calls.content[0]!.receiptId, gateway.calls.content[1]!.receiptId)
+      }
+      await assert.rejects(media.redo(task.id, view.jobs[0]!.jobId), { code: 'PERMISSION_DENIED' })
+      assert.equal(gateway.calls.submit.length, 1)
+    } else if (needsReview) {
+      assert.equal(occurrence.error?.code, scenario === 'receipt-unknown' ? 'MEDIA_SUBMISSION_UNKNOWN' : 'MEDIA_DOWNLOAD_FAILED')
+      assert.match(occurrence.error.message, /原任务|原图片/)
+      assert.match(occurrence.error.message, /勿重复生成/)
+      const view = await media.getTaskMedia(occurrence.taskId)
+      assert.equal(view.jobs.length, 1)
+      assert.equal(view.assets.length, 0)
+      if (scenario === 'receipt-unknown') {
+        assert.equal(view.jobs[0]!.generationStatus, 'SUBMISSION_UNKNOWN')
+        assert.ok(gateway.calls.findReceipt.length > 0)
+        assert.ok(gateway.calls.findReceipt.every(call => call.clientRequestId === gateway.calls.submit[0]!.request.clientRequestId))
+      } else {
+        assert.equal(view.jobs[0]!.generationStatus, 'SUCCEEDED')
+        assert.equal(view.jobs[0]!.saveStatus, 'SAVE_FAILED')
+      }
+    } else if (rejectsSpec || scenario === 'not-attempted') {
+      assert.equal(occurrence.error?.code, scenario === 'not-attempted' ? 'SCHEDULED_IMAGE_NOT_ATTEMPTED' :
+        scenario === 'explicit-native-format' ? 'SCHEDULED_IMAGE_SPEC_REJECTED' : 'SCHEDULED_IMAGE_SPEC_MISSING')
+      assert.match(occurrence.error.message, scenario === 'explicit-native-format' ? /原生输出格式/ : scenario === 'not-attempted' ? /没有调用生图工具/ : scenario === 'missing-size' ? /像素尺寸/ : /画质/)
+      assert.doesNotMatch(occurrence.error.message, /严格 JSON/)
+      assert.equal(gateway.calls.quote.length, 0)
+      assert.equal((await media.getTaskMedia(occurrence.taskId)).jobs.length, 0)
+    } else if (scenario === 'legacy-plain-png') {
+      assert.equal(occurrence.error?.code, 'SCHEDULED_IMAGE_CONTRACT_MISSING')
+      assert.match(occurrence.error.message, /重新生成并确认工作计划/)
+      assert.equal(await tasks.getTask(occurrence.taskId), null)
+    } else if (scenario === 'tool-unavailable') assert.equal(occurrence.error?.code, 'SCHEDULED_IMAGE_TOOL_UNAVAILABLE')
+    else if (scenario === 'revoked-in-setup') {
+      assert.equal(occurrence.error?.code, 'SCHEDULED_IMAGE_SETUP_FAILED')
+      assert.match(occurrence.error.message, /图片未提交/)
+    } else {
+      assert.equal(occurrence.error?.code, 'SCHEDULED_IMAGE_AUTHORIZATION_LOST')
+      assert.match(occurrence.error.message, /本次生图请求未提交/)
+      assert.equal(gateway.calls.quote.length, scenario === 'revoked-after-quote' ? 1 : 0)
+      assert.equal((await media.getTaskMedia(occurrence.taskId)).jobs.length, 0)
+    }
+  })
+}
 for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'changed-account', 'unknown', 'table-search', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'redirect-log-only', 'redirect-and-required-operation'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))

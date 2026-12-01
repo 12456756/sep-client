@@ -19,12 +19,26 @@ export interface MediaHostTools {
   execute(name: MediaToolName, input: unknown, signal?: AbortSignal): Promise<unknown>
 }
 
+/** Host-only grant for an active scheduled general-assistant node. */
+export interface ScheduledImageRunAuthorization {
+  arrangementRunId: string
+  authorize(): Promise<EmployeeRuntimeConfig | null>
+}
+
+export class ScheduledImageAuthorizationError extends Error {
+  constructor(cause?: unknown) {
+    super('本次生图请求未提交：定时运行的模型或生图授权已失效。', { cause })
+    this.name = 'ScheduledImageAuthorizationError'
+  }
+}
+
 export interface MediaRunPort {
   prepareRun(input: {
     taskId: string
     runId: string
     subscriptionId: string
     employee: EmployeeRuntimeConfig
+    scheduledImageAuthorization?: ScheduledImageRunAuthorization
     toolPolicy?: TaskToolPolicy
     allowImageReplacement?: boolean
     requestApproval: (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>) => Promise<boolean>

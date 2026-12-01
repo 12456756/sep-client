@@ -2,11 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type { MediaAssetView, MediaJobView, MediaTaskView } from '../../src/shared/media'
-import type { ToolAuthorizationRequest } from '../../src/shared/types'
+import type { ClientTask, ToolAuthorizationRequest } from '../../src/shared/types'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { LocalMediaJob, MediaCapabilities, MediaGatewayPort, MediaGenerationInput, MediaReceipt, MediaStorePort } from '../domain/media'
 import { missingImageTargetFailure } from '../domain/media'
-import type { MediaHostTools, MediaJobCreated, MediaToolName } from '../domain/media-tools'
+import type { MediaHostTools, MediaJobCreated, MediaToolName, ScheduledImageRunAuthorization } from '../domain/media-tools'
+import { ScheduledImageAuthorizationError } from '../domain/media-tools'
 import type { EmployeeRuntimeConfig, TaskToolPolicy } from '../runtime/run-types'
 import { mediaReplacementInputSchema, mediaToolGenerationInputSchema } from '../../src/shared/media-host'
 import { mediaId, mediaQuoteSchema, mediaReceiptSchema, parseMediaCapabilities, parseMediaInput } from '../common/platform/media-contract'
@@ -41,7 +42,7 @@ const IMAGE_BRIEF_PREFIX = {
   edit: 'Edit the provided image(s) according to the following instructions.',
 } as const
 type Approval = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>) => Promise<boolean>
-interface TaskBinding { subscriptionId?: string | null }
+type TaskBinding = Pick<ClientTask, 'subscriptionId' | 'scheduledOrigin'> & Partial<Pick<ClientTask, 'activeRunId'>>
 export type MediaEmployeeRuntime = Pick<EmployeeRuntimeConfig, 'subscriptionId' | 'media' | 'runtimeSnapshot' | 'systemPrompt'>
 export interface MediaServiceOptions {
   onOutputSaved?: (scope: TaskOwnerScope, taskId: string, assetId: string, when: number, startedAt: number) => void
@@ -62,6 +63,7 @@ export interface MediaServiceOptions {
 }
 interface RunInput {
   taskId: string; runId: string; subscriptionId: string; employee: MediaEmployeeRuntime
+  scheduledImageAuthorization?: ScheduledImageRunAuthorization
   toolPolicy?: TaskToolPolicy; requestApproval: Approval
   allowImageReplacement?: boolean
   onJobCreated?: (job: MediaJobCreated) => Promise<void>
@@ -107,13 +109,35 @@ export class MediaService {
     if (epoch !== this.epoch || !current || current.enterpriseId !== scope.enterpriseId || current.memberId !== scope.memberId) throw new AppError('AUTH_REQUIRED')
   }
   private key(scope: TaskOwnerScope, id: string): string { return JSON.stringify([scope.enterpriseId, scope.memberId, id]) }
-  private async task(taskId: string): Promise<{ scope: TaskOwnerScope; subscriptionId: string }> {
+  private async task(taskId: string): Promise<{ scope: TaskOwnerScope; task: TaskBinding; subscriptionId: string | null }> {
     mediaId.parse(taskId)
     const scope = this.scope(), epoch = this.epoch
     const task = await this.options.getTask(taskId)
     this.assert(scope, epoch)
-    if (!task?.subscriptionId) throw new AppError('NOT_FOUND')
-    return { scope, subscriptionId: task.subscriptionId }
+    if (!task || (!task.subscriptionId && !task.scheduledOrigin)) throw new AppError('NOT_FOUND')
+    return { scope, task, subscriptionId: task.subscriptionId ?? null }
+  }
+  private async assertScheduledImageRun(taskId: string, binding: Pick<RunInput, 'subscriptionId' | 'toolPolicy' | 'scheduledImageAuthorization'>,
+    scope: TaskOwnerScope, epoch: number, signal?: AbortSignal): Promise<MediaEmployeeRuntime> {
+    const grant = binding.scheduledImageAuthorization
+    if (!grant) throw new AppError('PERMISSION_DENIED')
+    const checkTask = async () => {
+      this.assert(scope, epoch); signal?.throwIfAborted()
+      const { task, subscriptionId } = await this.task(taskId)
+      this.assert(scope, epoch); signal?.throwIfAborted()
+      if (!task.scheduledOrigin || subscriptionId || task.activeRunId !== grant.arrangementRunId ||
+          !binding.toolPolicy?.unattended || !canGenerateImages(binding.toolPolicy)) throw new AppError('PERMISSION_DENIED')
+    }
+    await checkTask()
+    const employee = await this.network(scope, signal ?? this.sessionController.signal, () => grant.authorize()).catch(error => {
+      if (error instanceof AppError && ['AUTH_REQUIRED', 'PERMISSION_DENIED', 'MODEL_NOT_ALLOWED', 'EMPLOYEE_UNAVAILABLE'].includes(error.code)) {
+        throw new ScheduledImageAuthorizationError(error)
+      }
+      throw error
+    })
+    await checkTask()
+    if (employee?.subscriptionId !== binding.subscriptionId) throw new ScheduledImageAuthorizationError()
+    return employee
   }
   private gateway(): MediaGatewayPort {
     if (!this.options.gateway) throw new AppError('SERVICE_UNAVAILABLE', { message: '图片网关尚未接通，当前不能生成图片。' })
@@ -234,18 +258,19 @@ export class MediaService {
   async getTaskMedia(taskId: string, options: { refreshCapabilities?: boolean } = {}): Promise<MediaTaskView> {
     const { scope, subscriptionId } = await this.task(taskId), epoch = this.epoch
     const key = this.key(scope, taskId)
-    await this.loadCapabilities(scope, taskId, subscriptionId, options.refreshCapabilities === true, epoch)
+    if (subscriptionId) await this.loadCapabilities(scope, taskId, subscriptionId, options.refreshCapabilities === true, epoch)
     const [assets, jobs, archived] = await Promise.all([this.options.store.listAssets(scope, taskId), this.options.store.listJobs(scope, taskId), this.options.store.isArchived(scope, taskId)])
     this.assert(scope, epoch)
-    const capabilities = this.caps.get(key) ?? null
+    const capabilities = subscriptionId ? this.caps.get(key) ?? null : null
     return { capabilities, unavailableReason: capabilities ? null : !this.options.gateway
       ? 'SEP 图片执行接口尚未接通，当前不能生成图片，普通对话不受影响。'
-      : '当前员工未提供可用的图片能力，普通对话不受影响。',
+      : subscriptionId ? '当前员工未提供可用的图片能力，普通对话不受影响。' : '此任务仅能通过已授权的定时运行生成新图。',
       assets: assets.map(asset => this.viewAsset(asset)), selectedReferenceIds: this.selectedReferences.get(key) ?? [],
       jobs: jobs.map(job => this.viewJob(job, assets)), archived }
   }
   async setReferenceSelection(taskId: string, assetIds: readonly string[]): Promise<void> {
-    const { scope } = await this.task(taskId), epoch = this.epoch
+    const { scope, subscriptionId } = await this.task(taskId), epoch = this.epoch
+    if (!subscriptionId) throw new AppError('PERMISSION_DENIED')
     if (new Set(assetIds).size !== assetIds.length || assetIds.length > 32) throw new AppError('INVALID_ARGUMENT', { details: { reason: 'reference-selection-limit' } })
     if (await this.options.store.isArchived(scope, taskId)) throw new AppError('INVALID_STATE', { details: { reason: 'reference-task-archived' } })
     const assets = await this.options.store.listAssets(scope, taskId)
@@ -255,7 +280,8 @@ export class MediaService {
     this.selectedReferences.set(this.key(scope, taskId), [...assetIds])
   }
   async importReferences(taskId: string, paths: readonly string[]): Promise<MediaAssetView[]> {
-    const { scope } = await this.task(taskId), epoch = this.epoch
+    const { scope, subscriptionId } = await this.task(taskId), epoch = this.epoch
+    if (!subscriptionId) throw new AppError('PERMISSION_DENIED')
     if (await this.options.store.isArchived(scope, taskId)) throw new AppError('INVALID_STATE', { details: { reason: 'reference-task-archived' } })
     const imported: MediaAssetView[] = []
     for (const path of paths) { this.assert(scope, epoch); imported.push(this.viewAsset(await this.options.store.importReference(scope, taskId, path))) }
@@ -283,10 +309,12 @@ export class MediaService {
     this.assert(scope, epoch)
   }
   async prepareRun(input: RunInput): Promise<MediaHostTools | undefined> {
-    const { scope } = await this.task(input.taskId), epoch = this.epoch
+    const { scope, subscriptionId } = await this.task(input.taskId), epoch = this.epoch
     const approved = input.employee.runtimeSnapshot
     if (input.subscriptionId !== input.employee.subscriptionId || (approved && (approved.enterpriseId !== scope.enterpriseId || approved.memberId !== scope.memberId || approved.subscriptionId !== input.subscriptionId))) throw new AppError('AUTH_REQUIRED')
-    const capabilities = this.capabilities(input.employee)
+    const runtime = !subscriptionId || input.scheduledImageAuthorization
+      ? await this.assertScheduledImageRun(input.taskId, input, scope, epoch) : input.employee
+    const capabilities = this.capabilities(runtime)
     this.capabilityLoads.delete(this.key(scope, input.taskId))
     this.caps.set(this.key(scope, input.taskId), capabilities)
     await this.options.store.saveSnapshot(scope, { version: 1, owner: scope, taskId: input.taskId, runId: input.runId,
@@ -306,8 +334,8 @@ export class MediaService {
     }
     if (recovered.length) this.runRecoveries.set(this.key(scope, input.taskId) + ':' + input.runId, recovered)
     if (!capabilities) return undefined
-    const names: MediaToolName[] = [...capabilities.tools]
-    if (input.allowImageReplacement && capabilities.tools.includes('media_generate_image') && canGenerateImages(input.toolPolicy)) names.push('media_replace_images')
+    const names: MediaToolName[] = capabilities.tools.filter(name => subscriptionId || name !== 'media_cancel_job')
+    if (subscriptionId && input.allowImageReplacement && capabilities.tools.includes('media_generate_image') && canGenerateImages(input.toolPolicy)) names.push('media_replace_images')
     return { names, execute: async (name, raw, signal) => {
       this.assert(scope, epoch)
       if (!names.includes(name)) throw new AppError('PERMISSION_DENIED')
@@ -377,6 +405,7 @@ export class MediaService {
     const initialScope = this.scope(), initialEpoch = this.epoch, stopKey = this.key(initialScope, taskId)
     const stopVersion = this.taskStops.get(stopKey) ?? 0
     const { scope, subscriptionId } = await this.task(taskId), epoch = this.epoch
+    if (!subscriptionId) throw new AppError('PERMISSION_DENIED')
     const employee = await this.network(scope, this.sessionController.signal, () => this.options.authorize(subscriptionId))
     this.assert(scope, epoch)
     if (!employee) throw new AppError('EMPLOYEE_UNAVAILABLE')
@@ -451,14 +480,20 @@ export class MediaService {
     }
   }
 
-  private async generate(taskId: string, originalInput: MediaGenerationInput, binding: { runId: string; subscriptionId: string; toolPolicy?: TaskToolPolicy; capabilities: MediaCapabilities; onJobCreated?: RunInput['onJobCreated'] }, signal?: AbortSignal, replacesJobId?: string): Promise<MediaJobView> {
+  private async generate(taskId: string, originalInput: MediaGenerationInput, binding: Pick<RunInput, 'runId' | 'subscriptionId' | 'toolPolicy' | 'onJobCreated' | 'scheduledImageAuthorization'> & { capabilities: MediaCapabilities }, signal?: AbortSignal, replacesJobId?: string): Promise<MediaJobView> {
     const epoch = this.epoch, initialScope = this.scope(), stopKey = this.key(initialScope, taskId)
     const stopVersion = this.taskStops.get(stopKey) ?? 0
-    const { scope, subscriptionId } = await this.task(taskId)
+    const { scope, subscriptionId: taskSubscriptionId } = await this.task(taskId)
+    const subscriptionId = binding.subscriptionId
     if (await this.options.store.isArchived(scope, taskId)) throw new AppError('INVALID_STATE')
     this.assert(scope, epoch); signal?.throwIfAborted()
     if (stopVersion !== (this.taskStops.get(stopKey) ?? 0)) throw new AppError('INVALID_STATE')
-    if (subscriptionId !== binding.subscriptionId) throw new AppError('AUTH_REQUIRED')
+    if (binding.scheduledImageAuthorization) {
+      const runtime = await this.assertScheduledImageRun(taskId, binding, scope, epoch, signal)
+      if (!this.capabilities(runtime)?.tools.includes('media_generate_image')) throw new ScheduledImageAuthorizationError()
+    } else if (taskSubscriptionId !== subscriptionId) throw new AppError('AUTH_REQUIRED')
+    this.assert(scope, epoch); signal?.throwIfAborted()
+    if (stopVersion !== (this.taskStops.get(stopKey) ?? 0)) throw new AppError('INVALID_STATE')
     if (!canGenerateImages(binding.toolPolicy)) throw new AppError('PERMISSION_DENIED')
     const gateway = this.gateway()
     const realGateway = gateway.quoteRequiresUploadedReferences === true
@@ -577,6 +612,10 @@ export class MediaService {
       if (quote.expiresAt <= Date.now()) throw new AppError('PERMISSION_DENIED', { message: '报价授权已过期，请重新发起。' })
       if (!gateway.quoteRequiresUploadedReferences) await uploadReferences()
       if (replacesJobId) await assertOriginalUnconfirmed(replacesJobId)
+      if (binding.scheduledImageAuthorization) {
+        const runtime = await this.assertScheduledImageRun(taskId, binding, scope, epoch, parent)
+        if (!this.capabilities(runtime)?.tools.includes('media_generate_image')) throw new ScheduledImageAuthorizationError()
+      }
       const now = Date.now(), clientRequestId = randomUUID()
       job = { version: 1, owner: scope, jobId, taskId, runId: binding.runId, subscriptionId: binding.subscriptionId,
         clientRequestId, requestHash, input, profile, request: { ...semantic, referenceIds, requestHash, quoteId: quote.quoteId, clientRequestId },
@@ -1087,6 +1126,7 @@ export class MediaService {
     const check = () => { this.assert(scope, epoch); parent.throwIfAborted() }
     check()
     if (cancelUpstream) {
+      if (!(await this.task(taskId)).subscriptionId) throw new AppError('PERMISSION_DENIED')
       if (!initial.receiptId || !initial.profile.capabilities.cancel || initial.recovery?.canCancel === false || terminal.has(initial.generationStatus)) throw new AppError('INVALID_STATE', { details: { reason: 'media-cancel-unavailable' } })
       const policy = binding ? binding.toolPolicy : await this.options.policy?.(taskId)
       check()

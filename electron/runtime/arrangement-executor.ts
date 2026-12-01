@@ -14,7 +14,7 @@ import { WriteChain } from '../data/write-chain'
 import { recoverArrangementSession } from '../data/arrangement-session-recovery'
 import { resolveDeliveryFiles } from '../data/arrangement-delivery-files'
 import { DeliveryExecutionError, deliveryPlanIssues, parseRecordedDeliverySubmission, type DeliveryIssue, type FinalDeliveryFile, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
-import { scheduledCreateOnlyRule, scheduledFileConflict, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { assertScheduledPathAvailable } from '../data/scheduled-output-directory'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure } from './arrangement-delivery-validation'
@@ -45,10 +45,11 @@ import type { PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import { translatePiNativeSystemPrompt } from '../pi/sdk/pi-native-system-prompt'
 import { buildArrangementNodeSystemPrompt } from './arrangement-node-prompts'
 import { advanceModelRequestProgress, type ModelRequestKind, type ModelRequestProgress } from '../domain/model-request-progress'
-import type { MediaRunPort, MediaHostTools } from '../domain/media-tools'
+import { ScheduledImageAuthorizationError, type MediaRunPort, type MediaHostTools } from '../domain/media-tools'
 import type { VideoRunPort, VideoHostTools } from '../domain/video-tools'
 import type { AttachmentInputPort } from '../domain/attachment-input'
-import type { ArrangementMediaPort, ArrangementMediaSession } from '../domain/arrangement-media-runtime'
+import { ArrangementMediaRecoveryError, type ArrangementMediaPort, type ArrangementMediaSession } from '../domain/arrangement-media-runtime'
+import { runtimeFeedback } from '../errors/runtime-feedback'
 import { formatKnowledgeContext, knowledgeRequest, type KnowledgeSearchPort, type KnowledgeSearchResult } from '../common/knowledge-context'
 import { logger } from '../common/logger'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
@@ -547,6 +548,20 @@ export class ArrangementExecutor {
       !!node.deliverables?.some(file => file.artifact?.kind === 'image' || file.artifact?.kind === 'video')
     // File-only scheduled assistants have a model grant but no task-level employee binding.
     const localOnly = plan.scheduledOrigin?.localOnly === true
+    const scheduledImageGeneration = !!plan.scheduledOrigin && !localOnly && hasScheduledImageContract(node)
+    const scheduledGeneralImage = scheduledImageGeneration && plan.scheduledOrigin?.execution === 'general'
+    const scheduledImageOnly = scheduledGeneralImage && node.deliverables?.every(file => file.artifact?.kind === 'image' && file.artifact.source === 'media-output')
+    let scheduledImageUnavailable = false
+    let scheduledImageAuthorizationError: ScheduledImageAuthorizationError | undefined
+    let imageToolCalled = false, imageJobCreated = false, imageInputMissing = false
+    let imagePreSubmitError: AppError | undefined
+    const scheduledImageSpecMessage = (error?: AppError) => {
+      const field = typeof error?.details?.field === 'string' ? error.details.field.split('.').at(-1) : undefined
+      const missing = field === 'size' || field === 'width' || field === 'height' ? '像素尺寸' : field === 'quality' ? '画质' : field === 'count' ? '生成张数' : '必要参数'
+      if (!error || error.code === 'MISSING_SPEC') return '图片未提交：当前生图规格未确定。请在定时任务中补充' + missing + '，或明确允许使用通道支持的参数。'
+      if (error.code === 'ADAPTER_FIELD_UNMAPPED' && field === 'outputFormat') return '图片未提交：当前生图通道不接受指定原生输出格式。请只在交付物中指定 PNG，不要在生图参数中指定原生格式。'
+      return '图片未提交：生图通道未接受本次请求的参数，请核对通道能力与计划中的尺寸、比例、画质和格式。'
+    }
     const scheduledFileNode = localOnly || plan.scheduledOrigin?.execution === 'general' && !requiresMediaBridge
     const media = scheduledFileNode ? undefined : this.options.media
     const video = scheduledFileNode ? undefined : this.options.video
@@ -698,7 +713,8 @@ export class ArrangementExecutor {
         created = true
       }
       const toolPolicy = { ...withApprovedSkillReadPaths(runtimeFileToolPolicy(plan.permissions, workspaceDir, {
-        fullFileAccess: this.options.fullFileAccess, unattended: !!plan.scheduledOrigin, applicationDataRoot: this.options.taskRunStore?.userDataDir,
+        fullFileAccess: this.options.fullFileAccess, unattended: !!plan.scheduledOrigin, scheduledImageGeneration,
+        applicationDataRoot: this.options.taskRunStore?.userDataDir,
       }), employee)!,
         readableDeliveryPaths: dependencies.flatMap(dependency => dependency.files.flatMap(file => file.readPath ? [file.readPath] : [])),
         ...runtimeAttachmentReadScope(attachmentInputs?.attachments ?? []),
@@ -714,10 +730,22 @@ export class ArrangementExecutor {
       })
       const rawMediaTools = await media?.prepareRun({
         taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, employee, toolPolicy,
+        ...(scheduledGeneralImage ? { scheduledImageAuthorization: { arrangementRunId,
+          authorize: () => {
+            checkControl()
+            return this.options.authorizeEmployee(node.subscriptionId, node.modelId)
+          } } } : {}),
         requestApproval: request => this.options.onApprovalRequest(request),
-        onJobCreated: mediaSession?.onJobCreated,
+        onJobCreated: mediaSession ? async job => { imageJobCreated = true; await mediaSession!.onJobCreated(job) } : undefined,
         recoverJobIds: mediaSession?.recoverJobIds,
       })
+      if (scheduledImageGeneration && (!toolPolicy.allowedTools.includes('media_generate_image') ||
+          !rawMediaTools?.names.includes('media_generate_image'))) {
+        scheduledImageUnavailable = true
+        throw new DeliveryExecutionError(mediaSession?.recoverJobIds.length
+          ? '当前定时任务没有可用的客户端生图工具或授权，请保留并查看原图片任务，勿重复生成。'
+          : '当前定时任务没有可用的客户端生图工具或授权，图片未提交。')
+      }
       const rawVideoTools = await video?.prepareRun({
         taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, employee, toolPolicy,
         onJobCreated: mediaSession?.onJobCreated, recoverJobIds: mediaSession?.recoverJobIds,
@@ -728,11 +756,20 @@ export class ArrangementExecutor {
       })
       const bound = mediaSession?.bind(rawMediaTools, rawVideoTools) ?? { media: rawMediaTools, video: rawVideoTools }
       const mediaTools: MediaHostTools | undefined = bound.media && node.mediaRequirements?.length ? { ...bound.media, execute: async (name, raw, signal) => {
+        if (name === 'media_generate_image' && scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
+        if (scheduledImageOnly && name === 'media_generate_image') imageToolCalled = true
         try {
           const result = await bound.media!.execute(name, raw, signal)
           if (name === 'media_generate_image') resolveMissingSpec(mediaInputKey(name, raw))
           return result
-        } catch (error) { observeMissingSpec(mediaInputKey(name, raw), error); throw error }
+        } catch (error) {
+          if (scheduledGeneralImage && error instanceof ScheduledImageAuthorizationError) scheduledImageAuthorizationError = error
+          if (scheduledImageOnly && name === 'media_generate_image' && error instanceof AppError &&
+              error.details?.submissionState === 'not_submitted' && ['MISSING_SPEC', 'ADAPTER_FIELD_UNMAPPED', 'SPEC_CONFLICT', 'INVALID_ARGUMENT'].includes(error.code)) {
+            imagePreSubmitError = error
+          } else observeMissingSpec(mediaInputKey(name, raw), error)
+          throw error
+        }
       } } : bound.media
       const videoTools: VideoHostTools | undefined = bound.video && node.mediaRequirements?.length ? { ...bound.video, execute: async (name, raw, signal) => {
         try {
@@ -818,10 +855,17 @@ export class ArrangementExecutor {
         ...(structured || node.mediaRequirements?.length ? { onResponseSettled: async (response: { text: string; stopReason?: string }): Promise<{ continueWith: string } | void> => {
           checkControl()
           if (scheduledAccessError) throw scheduledAccessError
+          if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
           if (node.mediaRequirements?.length && (!response.stopReason || response.stopReason === 'stop')) {
             let clarification: ReturnType<typeof arrangementClarificationSchema.safeParse> | undefined
             try { clarification = arrangementClarificationSchema.safeParse(JSON.parse(response.text)) } catch { /* Delivery parsing handles other responses. */ }
-            if (clarification?.success) inputRequired = requestInput(clarification.data.needsUserInput.question)
+            if (clarification?.success) {
+              if (scheduledImageOnly && !imageJobCreated && !mediaSession?.recoverJobIds.length) {
+                imageInputMissing = true
+                throw new DeliveryExecutionError(scheduledImageSpecMessage(imagePreSubmitError))
+              }
+              inputRequired = requestInput(clarification.data.needsUserInput.question)
+            }
             if (inputRequired) return
           }
           if (!structured) return
@@ -908,6 +952,7 @@ export class ArrangementExecutor {
         runError = error
       }
       if (scheduledAccessError) throw scheduledAccessError
+      if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
       if (terminalMediaFailure !== undefined) { diagnosticPhase = 'media-wait'; throw terminalMediaFailure }
       if (inputRequired) throw new ArrangementInputRequiredError(inputRequired)
       if (runError !== undefined) throw runError
@@ -956,12 +1001,34 @@ export class ArrangementExecutor {
           code: browserIssue.code,
           message: `资料获取受阻：本轮曾遇到${browserIssue.reason}。交付验收：${firstDeliveryIssue.message}`,
         } : undefined
-      if (browserBlocker) {
-        delivery = { ...delivery, executionBlocker: browserBlocker, correctionStopped: true }
+      const freshImageSetup = scheduledImageGeneration && diagnosticPhase === 'media-setup' && checkpoint.attempt === 1 &&
+        !checkpoint.sessionRunId && !mediaSession?.recoverJobIds.length
+      const imageBlocker = interrupted ? undefined : scheduledImageUnavailable && error instanceof DeliveryExecutionError
+        ? { code: 'SCHEDULED_IMAGE_TOOL_UNAVAILABLE', message: error.message }
+        : freshImageSetup ? { code: 'SCHEDULED_IMAGE_SETUP_FAILED', message: `客户端生图工具初始化失败，图片未提交。${
+          error instanceof ScheduledImageAuthorizationError || error instanceof AppError && (error.code === 'AUTH_REQUIRED' || error.code === 'PERMISSION_DENIED' || error.code === 'MODEL_NOT_ALLOWED')
+            ? '请检查本次运行的模型和生图授权。' : error instanceof AppError && error.code === 'NOT_FOUND'
+              ? '未找到本次运行的任务或生图资源。' : '请查看本次诊断。'}` } : undefined
+      const imageAuthorizationBlocker = !interrupted && scheduledImageAuthorizationError
+        ? { code: 'SCHEDULED_IMAGE_AUTHORIZATION_LOST', message: scheduledImageAuthorizationError.message } : undefined
+      const imageSpecBlocker = !interrupted && scheduledImageOnly && !imageJobCreated && !mediaSession?.recoverJobIds.length && error instanceof DeliveryExecutionError
+        && (imageInputMissing || delivery.correctionStopped && (imagePreSubmitError || !imageToolCalled))
+        ? imageInputMissing || imagePreSubmitError
+          ? { code: !imagePreSubmitError || imagePreSubmitError.code === 'MISSING_SPEC' ? 'SCHEDULED_IMAGE_SPEC_MISSING' : 'SCHEDULED_IMAGE_SPEC_REJECTED', message: scheduledImageSpecMessage(imagePreSubmitError) }
+          : { code: 'SCHEDULED_IMAGE_NOT_ATTEMPTED', message: '图片未提交：本次运行没有调用生图工具。请核对工作计划是否有当前通道支持的像素尺寸和画质，或明确允许使用通道支持的参数。' }
+        : undefined
+      const imageRecoveryIssue = !interrupted && scheduledGeneralImage && error instanceof ArrangementMediaRecoveryError
+        ? runtimeFeedback(error) : undefined
+      const executionBlocker = imageBlocker ?? imageAuthorizationBlocker ?? imageSpecBlocker ?? browserBlocker
+      if (executionBlocker) {
+        delivery = { ...delivery, executionBlocker, correctionStopped: true }
+        await saveDelivery(delivery)
+      } else if (imageRecoveryIssue) {
+        delivery = { ...delivery, executionBlocker: imageRecoveryIssue }
         await saveDelivery(delivery)
       }
       const { message, terminal } = accessIssue ? { message: accessIssue.message, terminal: true }
-        : browserBlocker ? { message: browserBlocker.message, terminal: true }
+        : executionBlocker ? { message: executionBlocker.message, terminal: true }
         : resolveArrangementNodeFailure(error, interrupted, terminalMediaFailure !== undefined)
       let diagnosticAvailable = false
       if (!interrupted && this.options.scope && this.options.arrangementDiagnostics) {

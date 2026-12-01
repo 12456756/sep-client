@@ -16,6 +16,7 @@ import { WriteChain } from '../data/write-chain'
 import { AppError } from '../errors/app-error'
 import { requireScope, type ScopeSource } from './scope-guard'
 import { resolveArrangementMediaSpec } from '../domain/arrangement-media-spec'
+import { hasScheduledImageContract } from '../domain/scheduled-task'
 import type { ArrangementMediaRequirement } from '../domain/arrangement-plan'
 import { mediaSpecsEqual } from '../../src/shared/media-spec-contract'
 import { mediaCapabilitiesSchema } from '../common/platform/media-contract'
@@ -65,6 +66,8 @@ export class ArrangementMediaService implements ArrangementMediaPort {
     }
     await check()
     if (!plan || !plan.workspace.path) throw new AppError('INVALID_STATE', { message: '媒体编排需要已分配的共享工作区。' })
+    const scheduledImages = !!plan.scheduledOrigin && hasScheduledImageContract(input.node)
+    const imageSubmissions = new WriteChain()
     const all = await this.options.links.list(scope, input.taskId)
     const recoveryCheckpoint = await this.options.checkpoints.get(scope, input.taskId)
     const replacement = recoveryCheckpoint?.planHash === input.planHash
@@ -233,7 +236,7 @@ export class ArrangementMediaService implements ArrangementMediaPort {
         const matching = explicitSpec && typeof explicitSpec === 'object' && !Array.isArray(explicitSpec)
           ? candidates.filter(requirement => {
             try {
-              const resolved = resolveArrangementMediaSpec(requirement, value)
+              const resolved = resolveArrangementMediaSpec(requirement, value, scheduledImages ? 'image/png' : undefined)
               return resolved && mediaSpecsEqual(resolved.requestedSpec, explicitSpec as Record<string, unknown>)
             } catch { return false }
           }) : []
@@ -241,7 +244,7 @@ export class ArrangementMediaService implements ArrangementMediaPort {
         const selected = value.requirementId !== undefined ? candidates.find(requirement => requirement.id === value.requirementId) :
           candidates.length === 1 ? candidates[0] : matching.length === 1 ? matching[0] : undefined
         if (!selected) throw new AppError('SPEC_CONFLICT', { message: '存在多项媒体需求，请明确对应的需求 ID 后继续，不能猜测规格或重复生成。' })
-        spec = resolveArrangementMediaSpec(selected, value)
+        spec = resolveArrangementMediaSpec(selected, value, scheduledImages ? 'image/png' : undefined)
         selectedRequirement = selected
       }
       const image = operation === 'edit' || operation === 'generate'
@@ -297,6 +300,15 @@ export class ArrangementMediaService implements ArrangementMediaPort {
         const mappings: Array<{ deliverableId: string; artifactId: string }> = []
         for (const kind of ['image', 'video'] as const) {
           const deliverables = (input.node.deliverables ?? []).filter(file => file.artifact?.kind === kind && file.artifact.source === 'media-output')
+          if (kind === 'image' && scheduledImages) {
+            for (const file of deliverables) {
+              const matches = [...links.values()].filter(link => link.kind === 'image' && link.requirementId === file.id)
+                .flatMap(link => link.outputs.filter(output => output.status === 'saved'))
+              if (matches.length !== 1) return undefined
+              mappings.push({ deliverableId: file.id, artifactId: matches[0]!.artifactId })
+            }
+            continue
+          }
           const outputs = [...links.values()].filter(link => link.kind === kind).flatMap(link => link.outputs.filter(output => output.status === 'saved'))
           // Multiple candidates need a business choice; never silently pick one.
           if (outputs.length !== deliverables.length || outputs.length > 1) return undefined
@@ -316,32 +328,37 @@ export class ArrangementMediaService implements ArrangementMediaPort {
         return {
         media: media ? { names: media.names, execute: async (name, raw, signal) => {
           if (name === 'media_generate_image') {
-            const parsed = mediaToolGenerationInputSchema.parse(raw)
-            const requirements = effectiveRequirements.filter(requirement => requirement.kind === 'image' &&
-              (parsed.requirementId === undefined || requirement.id === parsed.requirementId))
-            if (parsed.requirementId !== undefined && !requirements.length) throw new AppError('SPEC_CONFLICT')
-            const operations = new Set(requirements.map(requirement => requirement.operation))
-            if (!parsed.operation && operations.size > 1) throw new AppError('INVALID_ARGUMENT', { message: '当前节点同时有新建和编辑图片的需求，请明确 operation 或 requirementId。' })
-            const operation = parsed.operation ?? (operations.has('edit') ? 'edit' : 'generate')
-            if (operations.size && !operations.has(operation)) throw new AppError('SPEC_CONFLICT', { message: '图片操作与当前计划需求不一致，请按计划的新建或编辑操作执行。' })
-            const value = await normalize(parsed, operation)
-            if ('recovered' in value) {
-              return await inheritedJob('image', String(value.jobId)) ?? media.execute('media_get_job', { jobId: value.jobId }, signal)
-            }
-            try {
-              if (operation === 'edit') {
-                const view = z.object({ capabilities: mediaCapabilitiesSchema }).parse(await media.execute('media_get_capabilities', {}, signal))
-                await check()
-                const profile = parsed.profileId ? view.capabilities.profiles.find(profile => profile.profileId === parsed.profileId) :
-                  view.capabilities.profiles.find(profile => profile.profileId === view.capabilities.defaultProfileId) ?? view.capabilities.profiles[0]
-                if (!profile?.operations.includes('edit') || !profile.capabilities.referenceImage) throw new AppError('PERMISSION_DENIED', {
-                  message: '当前节点员工的图片配置未授权参考图编辑，不能改用文生图代替。',
-                })
+            const generate = async () => {
+              signal?.throwIfAborted()
+              const parsed = mediaToolGenerationInputSchema.parse(raw)
+              const requirements = effectiveRequirements.filter(requirement => requirement.kind === 'image' &&
+                (parsed.requirementId === undefined || requirement.id === parsed.requirementId))
+              if (parsed.requirementId !== undefined && !requirements.length) throw new AppError('SPEC_CONFLICT')
+              const operations = new Set(requirements.map(requirement => requirement.operation))
+              if (!parsed.operation && operations.size > 1) throw new AppError('INVALID_ARGUMENT', { message: '当前节点同时有新建和编辑图片的需求，请明确 operation 或 requirementId。' })
+              const operation = parsed.operation ?? (operations.has('edit') ? 'edit' : 'generate')
+              if (operations.size && !operations.has(operation)) throw new AppError('SPEC_CONFLICT', { message: '图片操作与当前计划需求不一致，请按计划的新建或编辑操作执行。' })
+              const value = await normalize(parsed, operation)
+              if ('recovered' in value) {
+                return await inheritedJob('image', String(value.jobId)) ?? media.execute('media_get_job', { jobId: value.jobId }, signal)
               }
-              return await media.execute(name, value, signal)
-            } finally {
-              submittingRequirements.delete(operation)
+              try {
+                if (operation === 'edit') {
+                  const view = z.object({ capabilities: mediaCapabilitiesSchema }).parse(await media.execute('media_get_capabilities', {}, signal))
+                  await check()
+                  const profile = parsed.profileId ? view.capabilities.profiles.find(profile => profile.profileId === parsed.profileId) :
+                    view.capabilities.profiles.find(profile => profile.profileId === view.capabilities.defaultProfileId) ?? view.capabilities.profiles[0]
+                  if (!profile?.operations.includes('edit') || !profile.capabilities.referenceImage) throw new AppError('PERMISSION_DENIED', {
+                    message: '当前节点员工的图片配置未授权参考图编辑，不能改用文生图代替。',
+                  })
+                }
+                return await media.execute(name, value, signal)
+              } finally {
+                submittingRequirements.delete(operation)
+              }
             }
+            // Keep the requirement association stable until the host has recorded the job.
+            return scheduledImages ? imageSubmissions.run('generate', generate) : generate()
           }
           if (name === 'media_get_job' || name === 'media_cancel_job') await assertJob('image', raw)
           if (name === 'media_get_job') {
@@ -398,6 +415,7 @@ export class ArrangementMediaService implements ArrangementMediaPort {
           const link = [...links.values()].find(link => link.kind === deliverable?.artifact?.kind &&
             link.outputs.some(output => output.artifactId === mapping.artifactId && output.status === 'saved'))
           if (!deliverable || !link || deliverable.artifact?.source === 'workspace' ||
+            (scheduledImages && link.kind === 'image' && link.requirementId !== deliverable.id) ||
             (deliverable.artifact?.operation && link.operation !== deliverable.artifact.operation)) throw new ArrangementMediaSubmissionError('媒体交付必须来自当前节点匹配操作的已保存输出，请查询原任务并修正资产映射，不要重新生成。')
           await assertAcceptedOutput(link)
           const confirmed = [...links.values()].flatMap(item => item.materializations)

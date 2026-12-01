@@ -3,7 +3,8 @@ import type { ArrangementMediaRequirement } from './arrangement-plan'
 import { AppError } from '../errors/app-error'
 
 /** Only the versioned contract enters V3; historical preferences retain their original semantics. */
-export function resolveArrangementMediaSpec(requirement: ArrangementMediaRequirement, input: Record<string, unknown>): {
+export function resolveArrangementMediaSpec(requirement: ArrangementMediaRequirement, input: Record<string, unknown>,
+  imageDeliveryFormat?: 'image/png'): {
   protocolVersion: 3; specRevision: number; requestedSpec: Record<string, unknown>; parameterSources: MediaParameterSources
 } | undefined {
   if (requirement.specRevision === undefined) return undefined
@@ -16,7 +17,10 @@ export function resolveArrangementMediaSpec(requirement: ArrangementMediaRequire
     if (!parsed.success) throw new AppError('SPEC_CONFLICT', { message: '媒体规格字段无效或互相冲突，请确认后继续。' })
     return parsed.data as Record<string, unknown>
   }
-  const required = requirement.requiredSpec ?? {}
+  const required: Record<string, unknown> = { ...requirement.requiredSpec }
+  // Legacy scheduled plans store the delivery MIME in requiredSpec. It is checked
+  // when materializing the real file, not negotiated as a native provider format.
+  if (requirement.kind === 'image' && imageDeliveryFormat && required.outputFormat === imageDeliveryFormat) delete required.outputFormat
   const proposed: Record<string, unknown> = { ...requirement.proposedSpec }
   const formatSource = requirement.parameterSources?.outputFormat
   // Old image plans could propose a format automatically; keep explicit and user-required values intact.

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { occurrenceId, parseEmployeePlan, classifyScheduledError, latestScheduledOccurrence, nextWakeAt, nextScheduledAt, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledWorkspaceGoal } from './scheduled-task'
+import { occurrenceId, parseEmployeePlan, classifyScheduledError, employeePlanSchemaForGoal, hasScheduledImageContract, latestScheduledOccurrence, nextWakeAt, nextScheduledAt, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledWorkspaceGoal } from './scheduled-task'
 import type { ArrangementNode } from './arrangement-plan'
 import { scheduleInputSchema } from '../../src/shared/scheduled-tasks'
 
@@ -40,6 +40,28 @@ test('employee planner accepts a bounded file contract, never a replacement empl
   assert.throws(() => parseEmployeePlan(JSON.stringify({ ...value, subscriptionId: 'other' })))
   assert.throws(() => parseEmployeePlan(JSON.stringify({ ...value, deliverables: [{ ...value.deliverables[0], path: '../report.md' }] })))
   assert.throws(() => parseEmployeePlan(JSON.stringify({ status: 'blocked', reasons: ['External permissions unverified'] })))
+})
+
+test('scheduled image planning binds each PNG to one host-generated result without classifying ordinary PNGs as media', () => {
+  const ordinary = { id: 'chart', name: 'Chart', path: 'chart.png', format: 'png', contentOutline: ['Chart'], acceptanceCriteria: ['PNG'] }
+  const plan = { status: 'ready', objective: 'Produce images', instruction: 'Create images', expectedOutput: 'Saved images', deliverables: [ordinary] }
+  assert.equal(hasScheduledImageContract({ deliverables: parseEmployeePlan(JSON.stringify(plan)).deliverables }), false)
+  for (const goal of ['使用脚本将经营图表导出为普通 PNG', '写一份普通 PNG 导出指南，介绍如何使用客户端生图工具',
+    '用脚本画图，禁止调用客户端生图工具', '不要由客户端保存媒体资产，只导出普通 PNG']) {
+    assert.equal(employeePlanSchemaForGoal(goal).safeParse(plan).success, true, goal)
+  }
+  for (const goal of ['实际调用客户端生图工具生成图片', '调用 media_generate_image', '由客户端保存媒体资产，只交付一张 PNG']) {
+    assert.throws(() => employeePlanSchemaForGoal(goal).parse(plan), /不能作为普通 PNG 交付/)
+  }
+  const requirements = [{ id: 'cover', operation: 'edit', width: 1800, height: 766 },
+    ...[1, 2, 3].map(index => ({ id: `body-${index}`, operation: 'generate', width: 1536, height: 864 }))]
+  const mediaPlan = { ...plan, deliverables: [ordinary, ...requirements.map(({ id, operation }) => ({ ...ordinary, id, path: `${id}.png`,
+    artifact: { kind: 'image', source: 'media-output', operation } }))], mediaRequirements: requirements.map(({ id, operation, width, height }) =>
+    ({ id, kind: 'image', operation, specRevision: 1, requiredSpec: { width, height, count: 1, outputFormat: 'image/png' } })) }
+  assert.deepEqual(parseEmployeePlan(JSON.stringify(mediaPlan)).mediaRequirements, mediaPlan.mediaRequirements)
+  assert.throws(() => parseEmployeePlan(JSON.stringify({ ...mediaPlan, mediaRequirements: mediaPlan.mediaRequirements.slice(1) })), /逐张登记/)
+  const [cover, ...body] = mediaPlan.mediaRequirements
+  assert.throws(() => parseEmployeePlan(JSON.stringify({ ...mediaPlan, mediaRequirements: [{ ...cover, requiredSpec: { ...cover!.requiredSpec, count: 2 } }, ...body] })), /单张/)
 })
 
 test('only explicit transient pre-execution failures permit automatic retries', () => {

@@ -299,7 +299,7 @@ const scope = { memberId: 'member', enterpriseId: 'enterprise' }
 const roots: string[] = []
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }) })
 
-async function mappingFixture(materializations: ArrangementMediaLink['materializations'] = []) {
+async function mappingFixture(materializations: ArrangementMediaLink['materializations'] = [], scheduled = false) {
   const root = await mkdtemp(join(tmpdir(), 'sep-media-mapping-'))
   roots.push(root)
   const plans = new WorkPlanStore(root), runs = new TaskRunStore(root), links = new ArrangementMediaLinkStore(root), images = new MediaStore(root)
@@ -307,8 +307,16 @@ async function mappingFixture(materializations: ArrangementMediaLink['materializ
     instruction: 'Create image', expectedOutput: 'Image', dependsOn: [], skillIds: [], requiresUserConfirmation: false,
     deliverables: [{ id: 'picture', name: 'Picture', format: 'png', path: 'deliverables/picture.png',
       contentOutline: ['Image'], acceptanceCriteria: ['Saved image'], artifact: { kind: 'image', source: 'media-output' } }] }
+  if (scheduled) {
+    const first = node.deliverables![0]!
+    first.artifact = { kind: 'image', source: 'media-output', operation: 'generate' }
+    node.deliverables!.push({ ...first, id: 'second', path: 'deliverables/second.png' })
+    node.mediaRequirements = node.deliverables!.map(file => ({ id: file.id, kind: 'image', operation: 'generate', specRevision: 1,
+      requiredSpec: { count: 1, outputFormat: 'image/png' } }))
+  }
   await plans.save(scope, { id: 'task', owner: scope, schemaVersion: 1, sourceDraftId: 'draft', sourceDraftRevision: 1,
     mode: 'auto', title: 'Images', goal: 'Images', conversation: null, nodes: [node], workspace: { mode: 'shared', path: root },
+    ...(scheduled ? { scheduledOrigin: { definitionId: 'definition', occurrenceId: 'occurrence', requestedGoal: 'Generate images', connectorRevision: null } } : {}),
     confirmedInputs: [], planHash: 'plan', createdAt: 1, permissions: { preset: 'workspace-edit', allowedTools: [], allowedPaths: [],
       deniedPaths: [], requireApprovalFor: [], commandPolicy: 'disabled' } })
   await runs.create(scope, { taskId: 'task', runId: 'node-run', subscriptionId: 'employee', modelId: 'model', runtimeKey: 'runtime',
@@ -329,13 +337,20 @@ async function mappingFixture(materializations: ArrangementMediaLink['materializ
     { artifactId: 'correct', kind: 'image', mime: 'image/png', sha256: 'b'.repeat(64), size: 20, status: 'saved' },
     { artifactId: 'another', kind: 'image', mime: 'image/png', sha256: 'c'.repeat(64), size: 30, status: 'saved' },
   ]
-  await links.upsert(scope, { version: 1, owner: scope, taskId: 'task', arrangementRunId: 'arrangement', nodeId: 'node', nodeRunId: 'node-run',
+  const link: ArrangementMediaLink = { version: 1, owner: scope, taskId: 'task', arrangementRunId: 'arrangement', nodeId: 'node', nodeRunId: 'node-run',
     attempt: 1, subscriptionId: 'employee', kind: 'image', operation: 'generate', jobId: 'job', inputs: [],
-    outputs: assets.map(asset => ({ artifactId: asset.artifactId, sha256: asset.sha256, status: 'saved' })), materializations, createdAt: 1, updatedAt: 1 })
+    outputs: assets.map(asset => ({ artifactId: asset.artifactId, sha256: asset.sha256, status: 'saved' })), materializations, createdAt: 1, updatedAt: 1 }
+  if (scheduled) {
+    await images.saveJob(scope, { ...job, jobId: 'second-job', clientRequestId: 'second-request',
+      request: { ...job.request, clientRequestId: 'second-request' } })
+    await links.upsert(scope, { ...link, jobId: 'second-job', requirementId: 'second', specRevision: 1, outputs: [link.outputs[2]!] })
+    await links.upsert(scope, { ...link, requirementId: 'picture', specRevision: 1, outputs: [link.outputs[1]!] })
+  } else await links.upsert(scope, link)
   let copies = 0
   const service = new ArrangementMediaService({ scope: { currentScope: () => scope }, plans, runs, links, images,
     checkpoints: new ArrangementCheckpointStore(root), media: { prepareRun: async () => undefined, waitForRun: async () => {}, stopTask: async () => {} },
-    getTask: async () => ({ subscriptionId: 'employee' }), assets: { outputs: async () => assets,
+    getTask: async () => ({ subscriptionId: 'employee' }), assets: { outputs: async (_scope, _task, link) => scheduled
+      ? [link.jobId === 'job' ? assets[1]! : assets[2]!] : assets,
       reference: async () => { throw new Error('No reference expected') },
       materialize: async (_scope, _task, _workspace, deliverable, _link, artifactId) => {
         copies++
@@ -371,4 +386,16 @@ test('exposes verified candidate formats and sizes to the correction prompt', as
   const summary = await f.session.artifactSummary()
   assert.deepEqual(summary[0]!.assets.find(asset => asset.artifactId === 'correct'),
     { artifactId: 'correct', sha256: 'b'.repeat(64), status: 'saved', mime: 'image/png', size: 20 })
+})
+
+test('scheduled multi-image handoff maps saved outputs to their own requirements and rejects swapped assets', async () => {
+  const f = await mappingFixture([], true)
+  assert.equal(f.session.readyForTracking(), true)
+  const submission = await f.session.automaticSubmission()
+  assert.deepEqual(submission?.mediaDeliverables, [{ deliverableId: 'picture', artifactId: 'correct' }, { deliverableId: 'second', artifactId: 'another' }])
+  await assert.rejects(f.session.materialize({ ...submission!, mediaDeliverables: [
+    { deliverableId: 'picture', artifactId: 'another' }, { deliverableId: 'second', artifactId: 'correct' },
+  ] }), /匹配操作/)
+  assert.equal(f.copies(), 0)
+  assert.equal((await f.session.materialize(submission!)).length, 2)
 })
