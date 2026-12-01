@@ -222,9 +222,10 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
       : meta?.kind ?? (task.prompt.startsWith(LEGACY_WORKFLOW_MARKER) ? 'flow' : 'conversation');
   const effectiveExecution = executionFromEvents(plan, arrangementEvents, arrangementExecution);
   let status = toWorkStatus(task.status);
+  const scheduledWithoutRun = !!task.scheduledOrigin && task.activeRunId === null;
   if ((task.status === 'running' || task.status === 'waiting_approval') && task.activeRunId === null) status = 'arranging';
   if (task.status === 'pending' && task.executionHealth === 'start-failed') status = 'failed';
-  if (plan && plan.mode !== 'conversation' && task.status === 'paused') {
+  if (!scheduledWithoutRun && plan && plan.mode !== 'conversation' && task.status === 'paused') {
     const latestState = [...arrangementEvents].reverse().find(event => event.type === 'arrangement_state_changed' || event.type === 'stop_requested');
     if (latestState?.type !== 'stop_requested' && effectiveExecution?.status === 'waiting-user') {
       status = effectiveExecution.nodes.some(node => node.pendingConfirmation || node.inputRequest) ? 'waiting-user' : 'failed';
@@ -240,7 +241,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
   const steps: WorkStep[] = (meta?.steps ?? []).map((step, index) => ({
     ...step,
     employeeName: nameOf(step.employeeId),
-    state: plan && plan.mode !== 'conversation' ? arrangementStepState(step.id, status, arrangementEvents, effectiveExecution) : stepStates[index],
+    state: plan && plan.mode !== 'conversation' ? arrangementStepState(step.id, status, arrangementEvents, effectiveExecution, scheduledWithoutRun) : stepStates[index],
   }));
 
   const progress = plan && plan.mode !== 'conversation' && steps.length
@@ -289,7 +290,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
       : plan?.conversation?.participants.find(item => item.subscriptionId === currentEmployeeId)?.modelId),
     currentEmployeeName,
     steps,
-    nextUserAction: effectiveExecution?.nodes.find(node => node.inputRequest)?.inputRequest?.question ??
+    nextUserAction: scheduledWithoutRun ? null : effectiveExecution?.nodes.find(node => node.inputRequest)?.inputRequest?.question ??
       (effectiveExecution?.nodes.some(node => node.status === 'waiting-employee') ? '部分节点等待替代员工，可申请推荐员工或重新查找'
         : status === 'waiting-user' && task.status === 'waiting_approval' ? '等待处理操作审批' : nextUserAction(status, steps)),
     createdAt: task.createdAt,
@@ -501,13 +502,14 @@ function finalDeliverables(plan: ArrangementPlanSnapshot | undefined, execution:
 }
 
 /** Node IDs (not array position) drive parallel/out-of-order execution state. */
-function arrangementStepState(nodeId: string, status: WorkStatus, events: TaskExecutionEvent[], execution: ArrangementExecutionSnapshot | null): WorkStepState {
+function arrangementStepState(nodeId: string, status: WorkStatus, events: TaskExecutionEvent[], execution: ArrangementExecutionSnapshot | null, scheduledWithoutRun: boolean): WorkStepState {
   const checkpoint = execution?.nodes.find(node => node.nodeId === nodeId)
   const saved = checkpoint?.status
-  if (checkpoint?.inputRequest) return 'waiting-user'
-  if (saved === 'waiting-employee') return 'waiting-employee'
-  if (saved === 'completed') return checkpoint?.pendingConfirmation ? 'waiting-user' : 'done'
-  if (saved === 'running') return status === 'paused' || status === 'failed' ? 'interrupted' : 'running'
+  // An unattended run cannot resume a historical input request without an active run.
+  if (!scheduledWithoutRun && checkpoint?.inputRequest) return 'waiting-user'
+  if (saved === 'waiting-employee') return scheduledWithoutRun ? 'interrupted' : 'waiting-employee'
+  if (saved === 'completed') return checkpoint?.pendingConfirmation ? scheduledWithoutRun ? 'interrupted' : 'waiting-user' : 'done'
+  if (saved === 'running') return scheduledWithoutRun || status === 'paused' || status === 'failed' ? 'interrupted' : 'running'
   if (saved === 'failed') return 'failed'
   if (saved === 'blocked') return 'blocked'
   if (saved === 'interrupted') return 'interrupted'
@@ -544,6 +546,7 @@ function arrangementStepState(nodeId: string, status: WorkStatus, events: TaskEx
     }
   }
   // A stopped/interrupted run must not leave an active animation behind.
+  if (scheduledWithoutRun && (state === 'waiting-user' || state === 'waiting-employee' || state === 'running')) return 'interrupted';
   if ((status === 'paused' || status === 'failed') && state === 'running') return 'interrupted';
   return state;
 }

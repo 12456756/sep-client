@@ -165,6 +165,22 @@ describe('arrangement retry display regressions', () => {
     assert.equal(work.arrangementExecution?.nodes[0]?.pendingConfirmation, false)
   })
 
+  it('keeps historical scheduled media questions in the checkpoint, not in actionable work state', () => {
+    const inputRequest = { requestId: 'cover-reference', kind: 'media-spec' as const, question: '请提供封面参考图', requirements: [] }
+    const execution: ArrangementExecutionSnapshot = { activeRunId: null, status: 'waiting-user', updatedAt: 4,
+      nodes: [{ nodeId: 'node-a', status: 'interrupted', pendingConfirmation: false, inputRequest, finalFiles: [] }] }
+    const scheduledTask = { ...task, scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' } }
+    const item = buildWorkItem({ task: { ...scheduledTask, status: 'paused', activeRunId: null }, employees: [], plan, arrangementExecution: execution })
+    assert.equal(item.status, 'paused')
+    assert.equal(item.steps[0]?.state, 'interrupted')
+    assert.equal(item.nextUserAction, null)
+    assert.deepEqual(item.arrangementExecution?.nodes[0]?.inputRequest, inputRequest)
+
+    const approval = buildWorkItem({ task: { ...scheduledTask, status: 'waiting_approval' }, employees: [], plan })
+    assert.equal(approval.status, 'waiting-user')
+    assert.equal(approval.nextUserAction, '等待处理操作审批')
+  })
+
   it('keeps completed predecessors visible from the retry checkpoint snapshot', () => {
     const snapshot: TaskExecutionEvent = { ...failed, runId: 'retry-run', data: {
       status: 'running', nodeStates: [{ nodeId: 'node-a', status: 'completed' }],

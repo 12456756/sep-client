@@ -18,7 +18,7 @@ import { buildArrangementTranscript } from '../../features/enterprise/arrangemen
 import { MediaArtifactsPanel } from '../../components/workspace/MediaArtifactsPanel';
 import { IMAGE_MISSING_TARGET_MESSAGE } from '../../shared/media-failure';
 import * as mediaRetry from '../../shared/media-retry';
-import { ArrangementMediaPanel } from '../../components/workspace/ArrangementMediaPanel';
+import { ArrangementMediaPanel, savedArrangementImages } from '../../components/workspace/ArrangementMediaPanel';
 import { DocumentPreviewButton } from '../../components/workspace/DocumentPreviewButton';
 import { ResultFileOpenMenu } from '../../components/workspace/ResultFileOpenMenu';
 import { supportsDocumentPreview } from '../../shared/document-preview';
@@ -76,7 +76,7 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/InlineFileApproval': { InlineFileApproval: () => null },
   '../../components/workspace/MediaArtifactsPanel': { MediaArtifactsPanel },
   '../../shared/media-retry': mediaRetry,
-  '../../components/workspace/ArrangementMediaPanel': { ArrangementMediaPanel },
+  '../../components/workspace/ArrangementMediaPanel': { ArrangementMediaPanel, savedArrangementImages },
   '../../components/workspace/DocumentPreviewButton': { DocumentPreviewButton },
   '../../components/workspace/ResultFileCard': { ResultFileCard },
   '../../components/workspace/file-menu-actions': fileMenuActions,
@@ -262,6 +262,26 @@ it('keeps pending media visible but removes delivery status after final acceptan
     if (previousReact === undefined) Reflect.deleteProperty(globalThis, 'React');
     else Object.defineProperty(globalThis, 'React', { configurable: true, value: previousReact });
   }
+});
+
+it('keeps real media failures visible even when a closed execution has saved images', () => {
+  const previousReact = Reflect.get(globalThis, 'React');
+  Object.defineProperty(globalThis, 'React', { configurable: true, value: React });
+  try {
+    const summary = { nodeId: 'image', nodeRunId: 'node-run', kind: 'image', operation: 'generate', phase: 'blocked', jobId: 'job',
+      inputs: [], pendingActions: [], outputs: [{ artifactId: 'asset', status: 'saved', mime: 'image/png' }] } as const;
+    const media = { ...summary, inputs: [], pendingActions: [], outputs: [...summary.outputs] };
+    const render = (item: React.ComponentProps<typeof ArrangementMediaPanel>['media'][number]) =>
+      renderToStaticMarkup(React.createElement(ArrangementMediaPanel, { media: [item], deliverables: [], closed: true }));
+    assert.equal(render(media), '');
+    assert.match(render({ ...media, issue: '部分图片生成失败' }), /交付受阻：部分图片生成失败/);
+    assert.match(render({ ...media, outputs: [...media.outputs, { artifactId: 'missing', status: 'missing' }] }), /交付受阻/);
+    assert.match(render({ ...media, pendingActions: ['retry-save'] }), /交付受阻/);
+    assert.doesNotMatch(render({ ...media, phase: 'awaiting-approval', outputs: [] }), /等待确认/);
+    assert.deepEqual(savedArrangementImages([media, media], []).map(file => file.id), ['asset']);
+    assert.deepEqual(savedArrangementImages([media], [{ id: 'node:final', name: 'final.png', path: '/work/final.png', note: '',
+      sourceArtifact: { kind: 'image', artifactId: 'asset', sha256: 'a'.repeat(64) } }]), []);
+  } finally { Object.defineProperty(globalThis, 'React', { configurable: true, value: previousReact }); }
 });
 
 it('does not show a second confirmation for tool approval, but preserves workflow checkpoints', () => {
@@ -657,6 +677,46 @@ describe('WorkDetailPage media entry', () => {
       assert.deepEqual(routes, [{ name: 'scheduled', taskId: 'schedule', runId: 'occurrence', view: 'history' }]);
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
       assert.match(renderDetail(scheduledWork), />已完成</);
+    } finally { scheduledRecord = undefined; }
+  });
+
+  it('shows no pending confirmation or spinner after a scheduled run closes and lists its saved images', () => {
+    const step: WorkItem['steps'][number] = { id: 'draft', title: '生成内容', employeeId: 'employee-a', employeeName: '员工',
+      input: '', output: '', dependsOn: [], needsConfirm: false, state: 'waiting-user' };
+    const scheduledWork: WorkItem = { ...work, kind: 'flow', status: 'waiting-user', workType: { state: 'resolved', kind: 'arrangement' },
+      scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, steps: [step, { ...step, id: 'done', state: 'done' },
+        { ...step, id: 'cover', state: 'running' }, { ...step, id: 'failed', state: 'failed' }],
+      deliverables: ['draft.md', 'notes.md'].map(name => ({ id: name, name, path: `/work/${name}`, note: '', category: 'unverified' })),
+      arrangementExecution: { activeRunId: null, status: 'waiting-user', updatedAt: 5,
+        nodes: [{ nodeId: 'cover', status: 'interrupted', finalFiles: [], pendingConfirmation: false,
+          inputRequest: { requestId: 'cover-reference', kind: 'media-spec', question: '请提供封面参考图', requirements: [] } }],
+        media: ['asset-a', 'asset-b', 'asset-c'].map(artifactId => ({ nodeId: 'draft', nodeRunId: 'node-run', kind: 'image', operation: 'generate',
+          phase: 'blocked', jobId: `job-${artifactId}`, inputs: [], pendingActions: ['export'], outputs: [{ artifactId, status: 'saved', mime: 'image/png' }] })) },
+    };
+    const cancelled: NonNullable<typeof scheduledRecord> = { id: 'occurrence', definitionId: 'schedule', taskId: work.id,
+      status: 'cancelled', finishedAt: 6, error: null, plan: { assessmentItems: [] } };
+    try {
+      const waiting = /等待你(?:的)?确认|ent-transcript-waiting/;
+      assert.equal(waiting.exec(renderDetail({ ...scheduledWork, status: 'paused' }))?.[0], undefined);
+      scheduledRecord = { ...cancelled, status: 'running', finishedAt: null };
+      assert.match(renderDetail({ ...scheduledWork, isActive: true }), /等待你(?:的)?确认/);
+      scheduledRecord = cancelled;
+      const html = renderDetail(scheduledWork);
+      assert.match(html, /已取消/);
+      assert.match(html, /ent-transcript-node interrupted.*data-node-id="draft"/);
+      assert.match(html, /ent-transcript-node done.*data-node-id="done"/);
+      assert.match(html, /ent-transcript-node failed.*data-node-id="failed"/);
+      assert.doesNotMatch(html, /等待你(?:的)?确认|ent-transcript-waiting|提交补充并继续/);
+      const mounted = mountDetail(scheduledWork);
+      (mounted.find(element => element.props['aria-label'] === '查看产出结果').props.onClick as () => void)();
+      mounted.render();
+      assert.deepEqual(mounted.find(element => element.props.className === 'ent-wk-result-count').props.children, [5, ' 个文件']);
+      assert.ok(mounted.find(element => element.type === 'h3' && element.props.children === '已保存 · 未验收'));
+      for (const assetId of ['asset-a', 'asset-b', 'asset-c']) {
+        const card = mounted.find(element => (element.props.mediaRequest as { assetId?: string } | undefined)?.assetId === assetId);
+        assert.equal(card.type, ResultFileCard);
+        assert.deepEqual(card.props.mediaRequest, { taskId: work.id, assetId });
+      }
     } finally { scheduledRecord = undefined; }
   });
 

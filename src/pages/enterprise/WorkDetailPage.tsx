@@ -16,7 +16,7 @@ import { WorkStatusIcon, WorkTypeTag } from '../../components/enterprise/WorkInd
 import { WorkSkills } from '../../components/enterprise/WorkSkills';
 import { MediaArtifactsPanel, type MediaArtifactsSummary } from '../../components/workspace/MediaArtifactsPanel';
 import { mediaRetryNotice, type MediaRetryState } from '../../shared/media-retry';
-import { ArrangementMediaPanel } from '../../components/workspace/ArrangementMediaPanel';
+import { ArrangementMediaPanel, savedArrangementImages } from '../../components/workspace/ArrangementMediaPanel';
 import { ResultFileCard } from '../../components/workspace/ResultFileCard';
 import { FileAttachmentTarget, type AddFileToConversation } from '../../components/workspace/file-menu-actions';
 import { FileMentionChips, FileMentionPicker } from '../../components/enterprise/attachments/FileMentionPicker';
@@ -85,12 +85,19 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   /** 这项工作已经不会自己往前走了。耗时、结束时间、能不能终止都按它算。 */
   const over = origin ? !!scheduledRun && (TERMINAL_RUNS.has(scheduledRun.status) || scheduledRun.status === 'review')
     : finished || work.status === 'paused' || work.status === 'failed';
+  const scheduledExecutionClosed = !!origin && (over || (!work.isActive &&
+    (work.status === 'paused' || work.status === 'failed' || work.status === 'completed')));
+  const displayWork = useMemo<WorkItem>(() => scheduledExecutionClosed ? {
+    ...work, isActive: false,
+    steps: work.steps.map(step => step.state === 'waiting-user' || step.state === 'waiting-employee' || step.state === 'running'
+      ? { ...step, state: 'interrupted' } : step),
+  } : work, [scheduledExecutionClosed, work]);
   const percent = Math.round(work.progress);
-  const runStartedAt = work.isActive
+  const runStartedAt = displayWork.isActive
     ? work.currentRunStartedAt ?? null
     : over ? work.lastRunId ? work.lastRunStartedAt ?? null : work.lastRunStartedAt ?? work.startedAt : null;
   const runEndedAt = origin ? scheduledRun?.finishedAt ?? null : work.lastRunEndedAt ?? work.completedAt;
-  const mediaPhase = work.kind === 'flow' ? work.arrangementExecution?.media?.find(item => !['ready', 'blocked'].includes(item.phase))?.phase ?? null : null;
+  const mediaPhase = work.kind === 'flow' && !scheduledExecutionClosed ? work.arrangementExecution?.media?.find(item => !['ready', 'blocked'].includes(item.phase))?.phase ?? null : null;
   const mediaPhaseLabel = mediaPhase === 'preparing' ? '正在准备媒体请求' : mediaPhase === 'awaiting-approval' ? '等待确认媒体请求' : mediaPhase === 'submitted' ? '媒体已提交，等待供应商' : mediaPhase === 'tracking' ? '供应商正在生成媒体' : mediaPhase === 'saving' ? '正在下载并保存媒体' : mediaPhase === 'materializing' ? '正在整理媒体交付结果' : null;
   const [panel, setPanel] = useState<Panel>(null);
   const inspector = useRef<HTMLDialogElement | null>(null);
@@ -105,7 +112,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const handleMediaSummary = useCallback((summary: typeof mediaSummary) => setMediaSummary(summary), []);
   const noConversationResults = mediaSummary.images === 0 && mediaSummary.videos === 0 && !mediaSummary.error && mediaSummary.retryState === 'clear';
   const showEmptyResults = work.deliverables.length === 0 && (isConversation ? noConversationResults : !work.arrangementExecution?.media?.length);
-  const resultCount = work.deliverables.length + (isConversation ? (mediaSummary.images ?? 0) + (mediaSummary.videos ?? 0) : 0);
+  const savedImages = !isConversation && scheduledExecutionClosed ? savedArrangementImages(work.arrangementExecution?.media ?? [], work.deliverables) : [];
+  const resultCount = work.deliverables.length + (isConversation ? (mediaSummary.images ?? 0) + (mediaSummary.videos ?? 0) : savedImages.length);
   const inspectorCloseButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const dialog = inspector.current;
@@ -228,7 +236,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           {scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
             <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
-          </section> : <ArrangementTranscript work={work} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
+          </section> : <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
             scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue ? undefined : openScheduledHistory}
             busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />}
           {!origin && <InlineFileApproval taskId={work.id} />}
@@ -265,8 +273,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           <section className="ent-panel ent-wk-inspector-content ent-wk-results-content" aria-label="产出结果" hidden={panel !== 'results'}>
             <FileAttachmentTarget.Provider value={isConversation && !work.fromWechat ? addFromResults : null}>
             {isConversation ? <MediaArtifactsPanel taskId={work.id} retryRunId={work.lastRunId} visible={panel === 'results'} onSummary={handleMediaSummary} presentation="results" /> : null}
-            {!isConversation && panel === 'results' && work.arrangementExecution?.media?.length ? <ArrangementMediaPanel media={work.arrangementExecution.media} deliverables={work.deliverables} /> : null}
-            {work.deliverables.length ? (
+            {!isConversation && panel === 'results' && work.arrangementExecution?.media?.length ? <ArrangementMediaPanel media={work.arrangementExecution.media} deliverables={work.deliverables} closed={scheduledExecutionClosed} /> : null}
+            {work.deliverables.length || savedImages.length ? (
               <div className="ent-wk-final-files">
                 {groupDeliverables(work.deliverables, isConversation).map(group => (
                   <section key={group.key} className="ent-wk-final-group">
@@ -276,6 +284,12 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
                     </div>
                   </section>
                 ))}
+                {panel === 'results' && savedImages.length > 0 ? <section className="ent-wk-final-group">
+                  <h3>已保存 · 未验收</h3>
+                  <div className="result-file-list">
+                    {savedImages.map(file => <ResultFileCard key={file.id} taskId={work.id} file={file} presentation="list" mediaRequest={{ taskId: work.id, assetId: file.id }} />)}
+                  </div>
+                </section> : null}
               </div>
             ) : showEmptyResults ? <div className="ent-wk-results-empty" role="status">
               <span><Inbox size={18} aria-hidden /></span>
@@ -292,8 +306,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
 
           {/* 工作信息按需打开，不占用消息区。 */}
           <section className="ent-panel ent-wk-inspector-content" aria-label="工作信息" hidden={panel !== 'info'}>
-            <div className="ent-wk-info-facts"><span>{team.length ? `${team.length} 位协作员工` : work.currentEmployeeName}</span><span>创建于 {dayTimeText(work.createdAt)}</span><span>{runStartedAt === null ? '尚未开始' : `开始于 ${dayTimeText(runStartedAt)}`}</span><span>{over && runEndedAt !== null ? `结束于 ${dayTimeText(runEndedAt)}` : '仍在执行'}</span><span>{work.workDir || '默认工作目录'}</span></div>
-            <MoreInfo work={work} stopReason={isConversation && (work.status === 'failed' || work.status === 'paused') ? mediaRetryNotice(mediaSummary.retryState) ?? work.stopReason : work.stopReason} />
+            <div className="ent-wk-info-facts"><span>{team.length ? `${team.length} 位协作员工` : work.currentEmployeeName}</span><span>创建于 {dayTimeText(work.createdAt)}</span><span>{runStartedAt === null ? '尚未开始' : `开始于 ${dayTimeText(runStartedAt)}`}</span><span>{over && runEndedAt !== null ? `结束于 ${dayTimeText(runEndedAt)}` : scheduledExecutionClosed ? '执行已结束' : '仍在执行'}</span><span>{work.workDir || '默认工作目录'}</span></div>
+            <MoreInfo work={displayWork} stopReason={isConversation && (work.status === 'failed' || work.status === 'paused') ? mediaRetryNotice(mediaSummary.retryState) ?? work.stopReason : work.stopReason} />
             <button type="button" className="ent-btn danger ghost sm" disabled={workspace.busy} onClick={() => { void workspace.deleteWork(work.id); }}><Trash2 size={13} aria-hidden />删除记录</button>
 
           </section>
