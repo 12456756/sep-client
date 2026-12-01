@@ -8,7 +8,7 @@ import type { ScheduledTaskStore } from '../data/scheduled-task-store'
 import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
-import { classifyScheduledError, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
@@ -54,10 +54,11 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (run.input.permissions.preset === 'full-local') throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (run.input.actions?.length) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用，请把收件人和正文写入工作目标后重新启用。' })
+    if (missingScheduledImageContract(run.input.goal, run.plan)) throw new ScheduledImageContractError()
     const general = run.input.mode === 'general'
     const arrangement = run.plan.kind === 'arrangement' ? run.plan as ArrangementWorkPlan : null
     if (arrangement && general) throw new AppError('INVALID_STATE')
-    if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null) ||
+    if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).mediaRequirements?.length || (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null) ||
         run.plan.assessmentItems?.some(item => item.kind === 'external'))) throw new AppError('INVALID_STATE')
     const goal = scheduledWorkspaceGoal(run.input)
     if (!arrangement?.source && requestsRestrictedWindowsSchedulePath(run.input.permissions, goal)) {
@@ -102,7 +103,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       ? (template?.nodes ?? arrangement.nodes).map(node => ({ ...structuredClone(node), skillIds: [], instruction: node.instruction + context }))
       : [{ id: 'employee-work', ...identity,
         title: run.input.name, objective: employeePlan!.objective, instruction: employeePlan!.instruction + context, expectedOutput: employeePlan!.expectedOutput,
-        deliverables: employeePlan!.deliverables, dependsOn: [], skillIds: [], requiresUserConfirmation: false }],
+        deliverables: employeePlan!.deliverables, ...(employeePlan!.mediaRequirements ? { mediaRequirements: employeePlan!.mediaRequirements } : {}),
+        dependsOn: [], skillIds: [], requiresUserConfirmation: false }],
     { scheduledAt: run.scheduledAt, startedAt, timezone: run.input.timezone }, !template)
     guard()
     const directory = await this.options.storage.prepareWorkspace(run.input.workDir, run.id)

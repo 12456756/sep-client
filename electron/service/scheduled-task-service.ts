@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
-import { occurrenceId, planInputKey, employeePlanSchema, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
+import { occurrenceId, planInputKey, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
 import type { ModelScheduledInput } from '../../src/shared/scheduled-tasks'
 import { AppError } from '../errors/app-error'
 import { inspectScheduledOutputDirectory } from '../data/scheduled-output-directory'
@@ -180,7 +180,9 @@ export class ScheduledTaskService {
       if (localIdentity && input.workDir !== item.input.workDir) throw new AppError('INVALID_ARGUMENT', { message: '微信定时任务不能切换到另一个工作区。请在新目录重新创建。' })
       const normalized = scheduleInputSchema.parse({ ...input, ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
         recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
-      if (planInputKey(normalized) !== item.planInputKey) { item.plan = null; item.planInputKey = null }
+      if (planInputKey(normalized) !== item.planInputKey || item.plan && missingScheduledImageContract(normalized.goal, item.plan)) {
+        item.plan = null; item.planInputKey = null
+      }
       Object.assign(item, { input: normalized, enabled: false, nextRunAt: null, pausedAt: null, revision: item.revision + 1, updatedAt: this.now() })
       delete item.actionGrant
       delete item.connectorRevision
@@ -201,7 +203,7 @@ export class ScheduledTaskService {
     guard?.()
     this.assertCreationAccess(data, id, creation)
     if (snapshot.enabled) throw new AppError('INVALID_STATE')
-    if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input)) return snapshot
+    if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input) && !missingScheduledImageContract(snapshot.input.goal, snapshot.plan)) return snapshot
     return this.withPlanning(id, signal, async planningSignal => {
       const plan = await this.generatePlan(snapshot.input, scope, generation, planningSignal)
       return this.options.repository.update(scope, data => {
@@ -242,7 +244,7 @@ export class ScheduledTaskService {
       if (!this.options.authorizeModel) throw new AppError('INVALID_STATE')
       const grant = await withTimeout(this.options.authorizeModel(input.modelId), 60000, 'scheduled-model-authorization')
       check()
-      result = employeePlanSchema.parse(await withTimeout(this.options.planner(input, null, signal, grant.subscriptionId), 120000, 'scheduled-general-planning'))
+      result = employeePlanSchemaForGoal(raw.goal).parse(await withTimeout(this.options.planner(input, null, signal, grant.subscriptionId), 120000, 'scheduled-general-planning'))
     } else if (input.mode === 'auto') {
       if (!this.options.arrangementPlanner) throw new AppError('INVALID_STATE', { message: 'Multi-employee planning is unavailable' })
       await withTimeout(this.options.employee(input.subscriptionId, input.modelId), 60000, 'arrangement-planning-authorization')
@@ -259,7 +261,7 @@ export class ScheduledTaskService {
     } else {
       const employee = await withTimeout(this.options.employee(input.subscriptionId, input.modelId), 60000, 'employee-planning-authorization')
       check()
-      result = employeePlanSchema.parse(await withTimeout(this.options.planner(input, employee, signal), 120000, 'employee-planning'))
+      result = employeePlanSchemaForGoal(raw.goal).parse(await withTimeout(this.options.planner(input, employee, signal), 120000, 'employee-planning'))
     }
     check()
     if (result.status === 'blocked') throw new AppError('INVALID_ARGUMENT', { message: result.reasons.join('；') })
@@ -361,6 +363,7 @@ export class ScheduledTaskService {
     this.assertCreationAccess(data, id, creation)
     if (snapshot.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (snapshot.input.actions) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用。请编辑任务，将收件人和正文写入工作目标后重新启用。' })
+    if (snapshot.plan && missingScheduledImageContract(snapshot.input.goal, snapshot.plan)) throw new AppError('INVALID_STATE', { message: scheduledImagePlanMissing })
     if (snapshot.input.localWorkspaceIdentity && (snapshot.plan?.kind === 'arrangement' ||
         snapshot.plan?.deliverables.some(file => file.artifact != null) || snapshot.plan?.assessmentItems?.some(item => item.kind === 'external'))) {
       throw new AppError('INVALID_STATE', { message: '微信定时任务仅支持本地文件工作，不启用包含外部操作或媒体生成的计划。' })

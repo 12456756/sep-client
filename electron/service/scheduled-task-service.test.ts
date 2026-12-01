@@ -8,6 +8,7 @@ import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './sched
 import { setLogSink, type LogRecord } from '../common/logger'
 import { toEnvelope } from '../errors/error-mapper'
 import { AppError } from '../errors/app-error'
+import { planInputKey } from '../domain/scheduled-task'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +19,30 @@ const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscript
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
 
 const timeRequest = { requestId: 'de60b42c-7871-4ff3-a618-aebf2e51c94a', subscriptionId: 'sub', modelId: 'model', timezone: 'UTC', description: 'Every day at 9' }
+
+test('an old PNG-only plan cannot be re-enabled or reused for an explicit client image task', async t => {
+  const image = { ...plan.deliverables[0]!, id: 'cover', format: 'png', path: 'cover.png' }
+  const legacy: EmployeeWorkPlan = { ...plan, deliverables: [image] }
+  const valid: EmployeeWorkPlan = { ...legacy, deliverables: [{ ...image, artifact: { kind: 'image', source: 'media-output', operation: 'generate' } }],
+    mediaRequirements: [{ id: image.id, kind: 'image', operation: 'generate', specRevision: 1, requiredSpec: { outputFormat: 'image/png', count: 1 } }] }
+  let candidate = legacy, calls = 0
+  const h = harness({}, { authorizeModel: async () => ({ subscriptionId: 'sub' }), planner: async () => { calls++; return candidate } })
+  t.after(() => h.service.stop())
+  const { subscriptionId: _subscriptionId, ...base } = input
+  const created = await h.service.create('client-image', { ...base, mode: 'general', goal: '实际调用客户端生图工具生成一张封面。' })
+  Object.assign(h.data.definitions[0]!, { plan: legacy, planInputKey: planInputKey(created.input) })
+  await assert.rejects(h.service.confirm(created.id, created.revision), /缺少客户端生图交付物/)
+  await assert.rejects(h.service.plan(created.id, created.revision), /不能作为普通 PNG 交付/)
+  assert.equal(h.data.definitions[0]!.revision, created.revision)
+  candidate = valid
+  const repaired = await h.service.plan(created.id, created.revision)
+  assert.deepEqual(repaired.plan, valid)
+  assert.equal((await h.service.plan(repaired.id, repaired.revision)).revision, repaired.revision)
+  assert.equal(calls, 2)
+  await h.service.confirm(repaired.id, repaired.revision)
+  assert.equal(h.data.definitions[0]!.enabled, true)
+  assert.equal(h.starts, 0)
+})
 
 test('retires stored local schedules without discarding records or blocking ordinary schedules', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-retired-schedule-'))

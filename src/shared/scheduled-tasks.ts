@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import type { ArrangementDeliverable } from './types'
+import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
+import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
 import { isValidCron, latestCronTime } from './cron-schedule'
 
@@ -149,6 +150,7 @@ export interface EmployeeWorkPlan {
   instruction: string
   expectedOutput: string
   deliverables: ArrangementDeliverable[]
+  mediaRequirements?: Array<ArrangementMediaRequirement & { specRevision?: number; requiredSpec?: ImageRequestedSpec }>
   assessmentItems?: ScheduledAssessmentItem[]
 }
 export interface ArrangementWorkPlan {

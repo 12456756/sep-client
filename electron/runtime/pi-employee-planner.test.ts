@@ -44,6 +44,32 @@ test('employee planning follows corrections beyond two turns until a valid plan 
   assert.equal(calls, 6)
 })
 
+test('general image planning corrects a plain PNG or an incomplete media contract before accepting the plan', async () => {
+  const deliverable = { ...plan.deliverables[0]!, id: 'body-image', format: 'png', path: 'body.png' }
+  const plain: EmployeeWorkPlan = { ...plan, deliverables: [deliverable] }
+  const missingRequirement: EmployeeWorkPlan = { ...plain, deliverables: [{ ...deliverable,
+    artifact: { kind: 'image', source: 'media-output', operation: 'generate' } }] }
+  const valid: EmployeeWorkPlan = { ...missingRequirement, mediaRequirements: [{ id: deliverable.id,
+    kind: 'image', operation: 'generate', specRevision: 1, requiredSpec: { outputFormat: 'image/png', count: 1, width: 1536, height: 864 } }] }
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    createWorker: options => ({
+      async run() {
+        for (const candidate of [plain, missingRequirement]) {
+          const correction = await options.onResponseSettled?.({ text: JSON.stringify(candidate), stopReason: 'stop' })
+          assert.match(correction?.continueWith ?? '', /不能作为普通 PNG 交付/)
+          assert.match(correction?.continueWith ?? '', /artifact 和同 ID 的 mediaRequirements/)
+        }
+        assert.equal(await options.onResponseSettled?.({ text: JSON.stringify(valid), stopReason: 'stop' }), undefined)
+      },
+      async abort() {}, async dispose() {},
+    }),
+  })
+  const { subscriptionId: _subscriptionId, ...base } = input
+  assert.deepEqual(await planner.plan({ ...base, mode: 'general',
+    goal: '每次定时运行实际调用客户端生图工具生成一张无参考图的 1536×864 横版公众号内文图。由客户端保存媒体资产，只交付一张 PNG。' },
+  null, new AbortController().signal, 'sub'), valid)
+})
+
 test('aborting a hanging employee planner stops its worker and releases it', async () => {
   let aborted = 0
   let disposed = 0

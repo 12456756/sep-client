@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { arrangementNodeWorkContractSchema, isSafeDeliveryPath, scheduledFilenamePattern, validateArrangementNodes, type ArrangementNode } from './arrangement-plan'
 import { deliveryPathKey, usesActualDeliveryFilename } from './arrangement-delivery'
-import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledIssue } from '../../src/shared/scheduled-tasks'
+import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledIssue, ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
 import { scheduledAssessmentPlanningRule } from './scheduled-assessment'
@@ -11,9 +11,55 @@ export const employeePlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().trim().min(1).max(4000),
   instruction: z.string().trim().min(1).max(16000), expectedOutput: z.string().trim().min(1).max(4000),
   deliverables: arrangementNodeWorkContractSchema.shape.deliverables.unwrap(),
+  mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements,
   assessmentItems: scheduledAssessmentItemsSchema,
 }).strict().refine(plan => new Set(plan.deliverables.map(file => file.path.toLowerCase())).size === plan.deliverables.length
   && new Set(plan.deliverables.map(file => file.id)).size === plan.deliverables.length, 'Duplicate deliverables')
+  .superRefine((plan, context) => {
+    if (plan.mediaRequirements && !hasScheduledImageContract(plan)) context.addIssue({ code: 'custom', path: ['mediaRequirements'],
+      message: '客户端生图需要逐张登记 PNG 媒体交付物，以及同 ID、同操作、单张的图片需求。' })
+  })
+
+export const scheduledImagePlanMissing = '工作计划缺少客户端生图交付物。请重新生成并确认工作计划，不要重试旧执行记录。'
+
+function requestsScheduledClientImage(goal: string): boolean {
+  // A PNG extension alone does not distinguish client media from a locally exported file.
+  return goal.split(/[。！？!?；;，,\r\n]+/).some(clause => {
+    if (/(?:不(?:要|可|应|必|用|得|再|需要|允许)?|无需|禁止|避免|仅说明|只说明|讨论|解释|介绍|如何|怎样)\s*(?:实际\s*)?(?:调用|使用|启用|由客户端)/u.test(clause)) return false
+    return /(?:调用|使用)\s*(?:客户端(?:的)?\s*(?:媒体\s*)?(?:生图|图像生成|图片生成)|\bmedia_generate_image\b)|(?:由|交由)\s*客户端\s*(?:生图|生成并保存(?:的)?\s*(?:图片|图像|媒体资产)|保存媒体资产)|客户端\s*(?:生图|图片生成)\s*工具\s*生成/u.test(clause)
+  })
+}
+
+export function missingScheduledImageContract(goal: string, plan: ScheduledWorkPlan): boolean {
+  return plan.kind !== 'arrangement' && !hasScheduledImageContract(plan) &&
+    (plan.deliverables.some(file => file.artifact?.kind === 'image' && file.artifact.source === 'media-output') || requestsScheduledClientImage(goal))
+}
+
+export function employeePlanSchemaForGoal(goal: string) {
+  return employeePlanSchema.superRefine((plan, context) => {
+    if (missingScheduledImageContract(goal, plan)) context.addIssue({ code: 'custom', path: ['mediaRequirements'],
+      message: '任务明确要求客户端生图，不能作为普通 PNG 交付。请逐张补齐 deliverables[].artifact 和同 ID 的 mediaRequirements。' })
+  })
+}
+
+export class ScheduledImageContractError extends Error {
+  constructor() { super(scheduledImagePlanMissing) }
+}
+
+type ScheduledImageContract = Pick<ArrangementNode, 'deliverables'> & {
+  mediaRequirements?: readonly Pick<NonNullable<ArrangementNode['mediaRequirements']>[number],
+    'id' | 'kind' | 'operation' | 'required' | 'specRevision' | 'requiredSpec' | 'inputFrom'>[]
+}
+
+export function hasScheduledImageContract(node: ScheduledImageContract): boolean {
+  const images = node.deliverables?.filter(file => file.artifact?.kind === 'image' && file.artifact.source === 'media-output') ?? []
+  const requirements = node.mediaRequirements ?? []
+  return images.length > 0 && images.length === requirements.length && images.every(file =>
+    file.format.toLowerCase() === 'png' && requirements.some(requirement => requirement.id === file.id &&
+      requirement.kind === 'image' && requirement.operation === file.artifact?.operation && requirement.required !== false &&
+      requirement.specRevision !== undefined && requirement.requiredSpec?.outputFormat === 'image/png' &&
+      'count' in requirement.requiredSpec && requirement.requiredSpec.count === 1 && !requirement.inputFrom?.nodeId))
+}
 const arrangementWorkPlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('arrangement'), title: z.string().trim().min(1).max(160),
   source: scheduledWorkSourceSchema.optional(),
@@ -325,6 +371,7 @@ export function scheduledWorkspaceErrorMessage(code: unknown): string | undefine
 }
 
 export function classifyScheduledError(error: unknown): ScheduledIssue {
+  if (error instanceof ScheduledImageContractError) return { code: 'SCHEDULED_IMAGE_CONTRACT_MISSING', message: error.message, action: 'fail' }
   if (error instanceof ScheduledDeliveryContractError) return { code: 'DELIVERY_CONTRACT_INVALID', message: error.message, action: 'fail' }
   if (error instanceof ScheduledPathDeniedError) return { ...error.issue, action: 'blocked' }
   const value = error && typeof error === 'object' ? error as Record<string, unknown> : {}
@@ -360,6 +407,9 @@ export function buildEmployeePlanningPrompt(input: ScheduleInput, employee: unkn
 ${general ? '不指定员工，不加载员工技能，不拆多员工节点。' : '只根据指定员工的 name、position、functionalCategory、description 判断职责，不得选择其他员工，不拆多员工节点。'}
 只能返回工作计划，不返回 blocked，不编造资料或承诺未来有权限。对依赖执行时数据的事项写明检查步骤和失败处理。
 返回严格 JSON：{"status":"ready","objective":"工作目标","instruction":"完整执行指令","expectedOutput":"最终成果","deliverables":[{"id":"report","name":"报告","format":"docx","path":"report.docx","contentOutline":["章节要求"],"acceptanceCriteria":["验收要求"]}]}。
+用户明确要求调用客户端生图、由客户端生成并保存图片时，必须逐张登记为真正的媒体交付物，不得只写在 instruction、预期输出或验收说明里。纯图片任务不得加凑数的报告。普通 PNG（如脚本绘制或导出图表）继续作为普通文件，省略 artifact 和 mediaRequirements。
+客户端生图交付物示例：{"id":"body-1","name":"内文图1","format":"png","path":"内文图1.png","contentOutline":["按用户要求生成"],"acceptanceCriteria":["由客户端生成并保存"],"artifact":{"kind":"image","source":"media-output","operation":"generate"}}。
+顶层 mediaRequirements 示例：[{"id":"body-1","kind":"image","operation":"generate","specRevision":1,"requiredSpec":{"count":1,"outputFormat":"image/png","width":1536,"height":864}}]。每张图的需求 ID 与交付物 ID 一致，只生产一张；逐张保留用户尺寸、质量等明确规格，示例尺寸不是默认值。用户要求获准参考图时，交付物和需求的 operation 都填 edit，仅使用运行时已绑定且获准的参考图；缺失或歧义时报告未执行，不能改成文生图或猜测资产。path 仅供客户端保存，模型不可用写文件工具代替。执行指令要求使用对应 requirementId 提交，提交状态未知不得重试。
 ${scheduledAssessmentPlanningRule}
 必须实际生成可用文件，不得仅提供聊天正文。交付路径必须相对于本次运行的独立工作目录，不得包含绝对路径或 ..。交付物 ID、路径不得重复。
 ${scheduledDeliveryPlanningRules}
