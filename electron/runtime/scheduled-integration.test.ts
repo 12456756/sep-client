@@ -37,7 +37,7 @@ const naturalGoals = {
 const tableSearchResult = JSON.stringify({ success: true, status: 'success', error: {}, data: { items: [{ name: '销售1' }] } })
 const tableSearchArgs = ['aitable', 'base', 'search', '--query', '销售1']
 const sqlArgs = ['aitable', 'psql', '-d', 'base', '-c', 'SELECT * FROM "销售1"']
-for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'changed-account', 'unknown', 'table-search', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only'] as const) {
+for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'changed-account', 'unknown', 'table-search', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'redirect-log-only', 'redirect-and-required-operation'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))
     const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
@@ -48,6 +48,9 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const targets: string[] = []
     let now = 1000, approvals = 0, connectionRevision = 'connected-1'
     let stopInjected = false
+    const redirect = mode === 'redirect-log-only' || mode === 'redirect-and-required-operation'
+    const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation'
+    const noSend = mode === 'file-only' || mode === 'report-only' || redirect
     const operations = new ScheduledOperations({ read: owner => storage.read(owner), update: async (owner, mutate) => {
       const result = await storage.update(owner, mutate)
       if (mode === 'stopped-before-submit' && result === 'started' && !stopInjected) {
@@ -122,16 +125,23 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
             assert.equal(result.details.isError, false)
             assert.deepEqual(result.content, [{ type: 'text', text: tableSearchResult }])
           }
-        } else if (send && mode !== 'file-only' && mode !== 'report-only') {
+        } else if (send && !noSend) {
           for (const target of ['胡锐', '胡锐', '赵宇杭']) {
             const result = await send.execute(target, { args: ['chat', '+dm', '--to', target, '--content', '定时任务钉钉测试'] }, undefined)
             if (result.details.isError) await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
               type: 'scheduled_operation_failed', data: { toolName: send.name }, occurredAt: now, sequence: 1 })
           }
         }
+        if (redirect) {
+          const toolName = 'mcp__playwright__browser_navigate'
+          const reason = 'browser-redirect-unverified'
+          await options.context.scheduledTools!.recordBlocked!(toolName, reason)
+          await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
+            type: 'tool_call_blocked', data: { toolName, reason }, occurredAt: now, sequence: 1 })
+        }
         await writeFile(join(options.context.workspaceDir, 'report.txt'), 'Report findings')
         const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: 'report.txt' }],
-          ...(!binding || mode === 'report-only' ? { externalWorkBlocked: true } : {}) })
+          ...(!binding || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
         assert.equal(await options.onResponseSettled?.({ text: reply, stopReason: 'stop' }), undefined)
       }, async abort() {}, async dispose() {} }),
     })
@@ -141,7 +151,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       planner: async () => plan, runner, connectorRevision: async () => connectionRevision, now: () => now })
     t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
     await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
-    const input: ScheduleInput = { name: 'Report', goal: mode === 'file-only' ? 'Produce a report' : mode === 'generic-connector'
+    const input: ScheduleInput = { name: 'Report', goal: mode === 'redirect-log-only' ? 'Verify public sources and produce a report, without publishing it.'
+      : mode === 'file-only' ? 'Produce a report' : mode === 'generic-connector'
       ? '用已连接的邮箱在原邮件线程里回复收到。' : mode === 'remote-connector' ? 'Publish the status update.'
         : mode === 'table-search' ? '查找钉钉 AI 表格销售1，生成报告。' : mode === '12:43' || mode === '13:24' ? naturalGoals[mode] : dingtalkGoal,
       subscriptionId: 'sub', modelId: 'model', workDir: root, scheduledAt: 2000, timezone: 'Asia/Shanghai',
@@ -161,12 +172,17 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       occurrence = (await service.list()).occurrences[0]!
     }
     const unknown = mode === 'unknown'
-    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only'].includes(mode)
+    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only', 'redirect-log-only'].includes(mode)
     assert.equal(occurrence.status, completed ? 'completed' : unknown ? 'review' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
     assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed ? 'completed' : unknown ? 'interrupted' : 'failed')
     assert.equal(occurrence.error?.code, completed ? undefined : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
       : mode === 'partial' ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
-    const expectedTargets = mode === 'changed-account' || mode === 'file-only' || mode === 'report-only' || mode === 'stopped-before-submit' ? []
+    if (mode === 'redirect-log-only') {
+      assert.equal(occurrence.attempts[0].status, 'completed')
+      assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
+      assert.equal(occurrence.nextRetryAt, null)
+    }
+    const expectedTargets = mode === 'changed-account' || noSend || mode === 'stopped-before-submit' ? []
       : mode === 'generic-connector' ? ['mail-reply'] : mode === 'remote-connector' ? ['remote-publish'] : mode === 'table-search' ? ['table-search', 'table-search'] : mode === 'ambiguous' ? ['赵宇杭'] : ['胡锐', '赵宇杭']
     assert.deepEqual(targets, expectedTargets)
     assert.equal(approvals, 0)
@@ -178,7 +194,9 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const blocked = occurrence.operations?.filter(item => !item.target) ?? []
     assert.deepEqual(blocked.map(item => [item.tool, item.status]), mode === 'generic-connector' ? [['qqmail_execute', 'succeeded']]
       : mode === 'remote-connector' ? [['mcp__test__publish', 'succeeded']]
+        : redirect ? [['mcp__playwright__browser_navigate', 'not-executed'], ...(externalWorkBlocked ? [['scheduled_external_work', 'not-executed']] : [])]
         : mode === 'changed-account' || mode === 'report-only' ? [['scheduled_external_work', 'not-executed']] : [])
+    if (redirect) assert.equal(blocked[0]?.reason, 'browser-redirect-unverified')
     assert.deepEqual((occurrence.operations ?? []).filter(item => item.target).map(item => [item.target, item.status]), expectedResults)
     if (mode === 'partial') {
       const saved = (await storage.read(scope)).occurrences[0].operations

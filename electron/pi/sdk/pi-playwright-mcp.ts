@@ -58,26 +58,30 @@ export function isOrdinaryBrowserOrigin(url: URL): boolean {
     !isIP(host) && !/\.(?:localhost|local|internal|lan|home|corp)$/i.test(host)
 }
 
+export function classifyBrowserNavigation(input: unknown): 'routine' | 'redirect-unverified' | 'restricted' {
+  const parsed = navigationInput.safeParse(input)
+  if (!parsed.success || !/^https?:\/\//i.test(parsed.data.url) || /[\\\s\p{Cc}]/u.test(parsed.data.url)) return 'restricted'
+  try {
+    const url = new URL(parsed.data.url)
+    if (!isOrdinaryBrowserOrigin(url)) return 'restricted'
+    const route = decodeURIComponent(`${url.pathname}${url.hash}`)
+    if (actionRoute.test(route) || /(?:^|\/)oauth2?\//i.test(route)) return 'restricted'
+    let redirect = false
+    for (const [key, value] of url.searchParams) {
+      if (actionRoute.test(key) || /^(?:action|op|operation|method|cmd|do)$/i.test(key) && actionRoute.test(value)) return 'restricted'
+      if (redirectParameter.test(key)) redirect = true
+    }
+    return redirect ? 'redirect-unverified' : 'routine'
+  } catch { return 'restricted' }
+}
+
 /** Built-in browser only; model-provided intent does not authorize an operation. */
 export function isRoutineBrowserCall(toolName: string, input: unknown): boolean {
   switch (toolName) {
     case 'mcp__playwright__browser_snapshot': return inlineSnapshotInput.safeParse(input).success
     case 'mcp__playwright__browser_tabs': return listTabsInput.safeParse(input).success
     case 'mcp__playwright__browser_wait_for': return waitInput.safeParse(input).success
-    case 'mcp__playwright__browser_navigate': {
-      const parsed = navigationInput.safeParse(input)
-      if (!parsed.success || !/^https?:\/\//i.test(parsed.data.url) || /[\\\s\p{Cc}]/u.test(parsed.data.url)) return false
-      try {
-        const url = new URL(parsed.data.url)
-        if (!isOrdinaryBrowserOrigin(url)) return false
-        const route = decodeURIComponent(`${url.pathname}${url.hash}`)
-        if (actionRoute.test(route) || /(?:^|\/)oauth2?\//i.test(route)) return false
-        for (const [key, value] of url.searchParams) {
-          if (actionRoute.test(key) || redirectParameter.test(key) || /^(?:action|op|operation|method|cmd|do)$/i.test(key) && actionRoute.test(value)) return false
-        }
-        return true
-      } catch { return false }
-    }
+    case 'mcp__playwright__browser_navigate': return classifyBrowserNavigation(input) === 'routine'
     default: return false
   }
 }

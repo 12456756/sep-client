@@ -68,7 +68,10 @@ export function scheduledOperationIssue(run: ScheduledOccurrence): ScheduledIssu
   if (run.operations?.some(item => item.status === 'failed')) {
     return { code: 'SCHEDULED_OPERATION_FAILED', action: 'fail', message: '至少一项外部操作未成功，请查看执行记录。' }
   }
-  if (run.operations?.some(item => item.status === 'not-executed')) return {
+  const unexecuted = run.operations?.filter(item => item.status === 'not-executed') ?? []
+  // A blocked redirect stays in the operation log; delivery and required work are checked separately.
+  const blockedRedirect = (item: ScheduledOperation) => item.tool === 'mcp__playwright__browser_navigate' && item.reason === 'browser-redirect-unverified'
+  if (unexecuted.some(item => !blockedRedirect(item))) return {
     code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail', message: '至少一项外部操作未执行，请查看执行记录。',
   }
 }

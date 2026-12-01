@@ -65,7 +65,7 @@ import type { McpRuntime } from './pi-mcp-client'
 import { BROWSER_MODE_TOOL, createHostMcpRuntime } from './pi-browser-runtime'
 import { allowsScheduledRegisteredTool } from './pi-scheduled-tool-policy'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL, browserSaveAssetsInput } from './pi-browser-page-tools'
-import { browserApprovalSummary, createPlaywrightMcpServer, isRoutineBrowserCall, loadHostMcpServers, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
+import { browserApprovalSummary, classifyBrowserNavigation, createPlaywrightMcpServer, isRoutineBrowserCall, loadHostMcpServers, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
 import { buildEmployeeSystemPrompt } from './employee-system-prompt'
 import { buildMediaExecutionPrompt } from './media-execution-prompts'
 import { GatewayRetryWait } from './gateway-retry-wait'
@@ -914,6 +914,11 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       if (registeredMcp && config.scheduledTools && !(toolName === OFFICE_TOOL_NAME && mcp.builtinOffice)) {
         if (allowsScheduledRegisteredTool(mcp, toolName, event.input)) return { block: false }
+        if (mcp.builtinBrowser && toolName === 'mcp__playwright__browser_navigate' && classifyBrowserNavigation(event.input) === 'redirect-unverified') {
+          await config.scheduledTools.recordBlocked?.(toolName, 'browser-redirect-unverified')
+          await config.reportPolicyEvent?.('tool_call_blocked', { toolName, reason: 'browser-redirect-unverified' })
+          return { block: true, reason: '跳转目标无法核实，未打开链接。可直接访问已知的原始来源，仍缺少证据时请如实说明。' }
+        }
         await config.scheduledTools.recordBlocked?.(toolName, toolName === BROWSER_MODE_TOOL && mcp.builtinBrowser ? 'interaction-required' : 'scope-unverified')
         await config.reportPolicyEvent?.('scheduled_operation_failed', { toolName })
         return { block: true, reason: '工具或参数不支持无人值守执行，未执行。' }
