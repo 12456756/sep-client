@@ -66,6 +66,8 @@ Run checks relevant to the changed area. Changes to `electron/main.ts`, `electro
 
 Use TypeScript strictness, explicit types for exported APIs, `unknown` for untrusted data, Zod at runtime boundaries, and immutable updates for application state. Follow existing naming and component patterns; avoid speculative abstractions and unnecessary dependencies. SDK event objects may be mutated only where the SDK contract explicitly requires it.
 
+For new or changed dialog controls, follow the keyboard focus rules in the [client dialog development guide](docs/开发遵守文档/客户端弹窗开发规范.md). Reuse shared dialog focus styles and verify them in both light and dark themes, including controls that appear after a state change.
+
 Use Conventional Commits, for example `fix(runtime): handle task cancellation`. Do not commit, push, or modify unrelated user changes. Before claiming completion, report the files changed, checks run, and any remaining risk.
 
 ## Communication Style
