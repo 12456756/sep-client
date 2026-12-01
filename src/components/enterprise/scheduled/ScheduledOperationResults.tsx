@@ -21,6 +21,7 @@ const reasons: Record<NonNullable<ScheduledOperation['reason']>, string> = {
   cancelled: '任务已停止或执行资格已变化',
   'connection-unavailable': '定时任务绑定的连接不可用',
   'target-unverified': '未能核实目标或参数',
+  'read-diagnostic-rejected': '客户端不允许调试参数，这次只读排查没有提交给钉钉',
   'browser-redirect-unverified': '跳转目标无法核实，未打开链接',
   'platform-rejected': '连接器返回失败，未记录更具体的原因',
   'receipt-unverified': '没有可核实的成功回执',

@@ -25,8 +25,8 @@ import { ScheduledTaskService } from '../service/scheduled-task-service'
 import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledOperations } from '../service/scheduled-operations'
 import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
-import type { McpRuntime } from '../pi/sdk/pi-mcp-client'
-import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly } from './dingtalk-command'
+import type { McpRuntime, McpToolResult } from '../pi/sdk/pi-mcp-client'
+import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, validateDingTalkArgs } from './dingtalk-command'
 import { PiCodingAgentAdapter } from '../pi/sdk/pi-coding-agent-adapter'
 import { PiTaskWorker } from '../pi/sdk/pi-task-worker'
 import { TaskManager } from './task-manager'
@@ -45,6 +45,7 @@ const naturalGoals = {
 const tableSearchResult = JSON.stringify({ success: true, status: 'success', error: {}, data: { items: [{ name: '销售1' }] } })
 const tableSearchArgs = ['aitable', 'base', 'search', '--query', '销售1']
 const sqlArgs = ['aitable', 'psql', '-d', 'base', '-c', 'SELECT * FROM "销售1"']
+const diagnosticArgs = [...sqlArgs, '--verbose']
 
 for (const scenario of ['saved', 'recover-save', 'recover-receipt', 'save-failed', 'receipt-unknown', 'revoked-in-setup', 'revoked-before-submit', 'revoked-after-quote', 'tool-unavailable', 'legacy-plain-png', 'missing-size', 'missing-quality', 'not-attempted', 'explicit-native-format'] as const) {
   test(`general scheduled image: ${scenario}`, async t => {
@@ -205,7 +206,15 @@ for (const scenario of ['saved', 'recover-save', 'recover-receipt', 'save-failed
     }
   })
 }
-for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'changed-account', 'unknown', 'table-search', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only', 'redirect-log-only', 'redirect-and-required-operation'] as const) {
+test('rejected SQL diagnostics never relax validation or classify writes as reads', () => {
+  assert.equal(describeScheduledDingTalkOperation(diagnosticArgs).readDiagnostic, true)
+  assert.equal(isScheduledDingTalkReadOnly(diagnosticArgs), false)
+  assert.throws(() => validateDingTalkArgs(diagnosticArgs), ConnectorInputError)
+  assert.equal(describeScheduledDingTalkOperation([...diagnosticArgs, '--yes']).readDiagnostic, undefined)
+  assert.equal(describeScheduledDingTalkOperation(['aitable', 'psql', '-d', 'base', '-c', 'UPDATE records SET x=1', '--verbose']).readDiagnostic, undefined)
+  assert.equal(describeScheduledDingTalkOperation(['chat', '+messages-send', '--file', 'report.txt']).dingTalkAction, 'chat +messages-send')
+})
+for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))
     const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
@@ -216,6 +225,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const targets: string[] = []
     let now = 1000, approvals = 0, connectionRevision = 'connected-1'
     let stopInjected = false
+    const diagnostic = mode === 'diagnostic-warning' || mode === 'diagnostic-and-send-failure'
+    const sendFailed = mode === 'partial' || mode === 'diagnostic-and-send-failure'
     const redirect = mode === 'redirect-log-only' || mode === 'redirect-and-required-operation'
     const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation'
     const noSend = mode === 'file-only' || mode === 'report-only' || redirect
@@ -238,6 +249,10 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
         isScheduledReadOnly: isScheduledDingTalkReadOnly,
         scheduledOperation: describeScheduledDingTalkOperation,
         execute: async args => {
+          if (diagnostic && args[0] === 'aitable') {
+            validateDingTalkArgs(args)
+            assert.fail('The rejected diagnostic must not reach the connector')
+          }
           if (mode === 'generic-connector') {
             assert.deepEqual(args, ['message', 'reply', '--json', '{"text":"received"}'])
             targets.push('mail-reply')
@@ -252,7 +267,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
           targets.push(args[3])
           assert.equal(args[5], '定时任务钉钉测试')
           const firstTarget = args[3] === '胡锐'
-          const rejected = mode === 'partial' && targets.length === 2
+          const rejected = sendFailed && targets.length === 2
           const text = rejected ? '{"error":{"category":"auth","message":"private connector diagnostic"}}' : 'send result'
           return { text, isError: mode === 'unknown' && firstTarget || rejected,
             ...(rejected ? { scheduledReason: dingTalkFailureReason(text) } : {}),
@@ -295,6 +310,14 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
             assert.deepEqual(result.content, [{ type: 'text', text: tableSearchResult }])
           }
         } else if (send && !noSend) {
+          if (diagnostic) {
+            for (const id of ['diagnostic', 'diagnostic-again']) {
+              const result: McpToolResult = await send.execute(id, { args: diagnosticArgs }, undefined)
+              assert.equal(result.details.isError, true)
+              assert.equal(result.details.scheduledReadOnly, true)
+              assert.match(result.content[0].text, /调试参数|受限选项/)
+            }
+          }
           for (const target of ['胡锐', '胡锐', '赵宇杭']) {
             const result = await send.execute(target, { args: ['chat', '+dm', '--to', target, '--content', '定时任务钉钉测试'] }, undefined)
             if (result.details.isError) await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
@@ -341,12 +364,14 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       occurrence = (await service.list()).occurrences[0]!
     }
     const unknown = mode === 'unknown'
-    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only', 'redirect-log-only'].includes(mode)
+    const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED' : undefined
+    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only', 'redirect-log-only'].includes(mode) || !!warningCode
     assert.equal(occurrence.status, completed ? 'completed' : unknown ? 'review' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
     assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed ? 'completed' : unknown ? 'interrupted' : 'failed')
-    assert.equal(occurrence.error?.code, completed ? undefined : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
-      : mode === 'partial' ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
-    if (mode === 'redirect-log-only') {
+    assert.equal(occurrence.error?.code, completed ? warningCode : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
+      : sendFailed ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
+    if (warningCode) assert.equal(occurrence.error?.action, 'warn')
+    if (warningCode || mode === 'redirect-log-only') {
       assert.equal(occurrence.attempts[0].status, 'completed')
       assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
       assert.equal(occurrence.nextRetryAt, null)
@@ -358,13 +383,15 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const expectedResults = mode === 'stopped-before-submit' ? [['胡锐', 'not-executed']]
       : !expectedTargets.length || mode === 'generic-connector' || mode === 'remote-connector' || mode === 'table-search' ? [] : [
         ['胡锐', mode === 'ambiguous' ? 'not-executed' : unknown ? 'unknown' : 'succeeded'],
-        ['赵宇杭', mode === 'partial' ? 'failed' : 'succeeded'],
+        ['赵宇杭', sendFailed ? 'failed' : 'succeeded'],
       ]
     const blocked = occurrence.operations?.filter(item => !item.target) ?? []
     assert.deepEqual(blocked.map(item => [item.tool, item.status]), mode === 'generic-connector' ? [['qqmail_execute', 'succeeded']]
       : mode === 'remote-connector' ? [['mcp__test__publish', 'succeeded']]
         : redirect ? [['mcp__playwright__browser_navigate', 'not-executed'], ...(externalWorkBlocked ? [['scheduled_external_work', 'not-executed']] : [])]
-        : mode === 'changed-account' || mode === 'report-only' ? [['scheduled_external_work', 'not-executed']] : [])
+        : mode === 'changed-account' || mode === 'report-only' ? [['scheduled_external_work', 'not-executed']]
+          : diagnostic ? [['dingtalk_execute', 'not-executed']] : [])
+    if (diagnostic) assert.equal(blocked[0]?.reason, 'read-diagnostic-rejected')
     if (redirect) assert.equal(blocked[0]?.reason, 'browser-redirect-unverified')
     assert.deepEqual((occurrence.operations ?? []).filter(item => item.target).map(item => [item.target, item.status]), expectedResults)
     if (mode === 'partial') {

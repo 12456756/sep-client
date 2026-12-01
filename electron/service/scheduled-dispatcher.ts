@@ -67,7 +67,7 @@ export class ScheduledDispatcher {
         })
         if (run.status === 'launching') {
           const result = await this.runner.inspect(run)
-          if (result.state === 'completed') await this.finish(scope, run.id, 'completed')
+          if (result.state === 'completed') await this.finish(scope, run.id, 'completed', result.error?.action === 'warn' ? result.error : undefined)
           else if (result.state === 'failed') await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error)
           else if (result.state === 'waiting_approval') await this.stopForInteraction(scope, run)
           else await this.review(scope, run.id, result.error)
@@ -191,7 +191,7 @@ export class ScheduledDispatcher {
     const result = await this.runner.inspect(run)
     this.assertScope(scope)
     if (result.state === 'completed') {
-      await this.finish(scope, run.id, run.stopReason ?? 'completed')
+      await this.finish(scope, run.id, run.stopReason ?? 'completed', !run.stopReason && result.error?.action === 'warn' ? result.error : undefined)
     } else if (result.state === 'failed') {
       await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error)
     } else if (result.state === 'interrupted' || result.state === 'missing') {

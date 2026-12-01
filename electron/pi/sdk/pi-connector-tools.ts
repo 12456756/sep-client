@@ -64,6 +64,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
               else {
                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', args] }
                 result = await scheduled.submit(name, operation, signal, () => execute(params, signal))
+                readOnly = result.notExecuted === true && result.scheduledReason === 'read-diagnostic-rejected'
               }
             } else result = await execute(params, signal)
             return response(result)

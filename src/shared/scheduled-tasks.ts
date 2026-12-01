@@ -80,7 +80,7 @@ export const scheduledOperationSchema = z.object({
   status: z.enum(['submitting', 'succeeded', 'failed', 'unknown', 'not-executed']),
   target: z.string().max(256).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u).optional(),
   receipt: z.string().max(256).optional(),
-  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'browser-redirect-unverified']).optional(),
+  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'browser-redirect-unverified']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>
 export const scheduledClientImagesSchema = z.object({
@@ -187,7 +187,7 @@ export interface ArrangementWorkPlan {
 export type ScheduledWorkPlan = EmployeeWorkPlan | ArrangementWorkPlan
 export type ScheduledRunStatus = 'pending' | 'preparing' | 'launching' | 'running' | 'waiting_approval' | 'waiting_retry' | 'waiting_auth' | 'blocked' | 'review' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'missed'
 export const scheduledIssueSchema = z.object({ code: z.string(), message: z.string(),
-  action: z.enum(['retry', 'auth', 'blocked', 'review', 'fail']), retryAfterMs: z.number().positive().optional(),
+  action: z.enum(['retry', 'auth', 'blocked', 'review', 'fail', 'warn']), retryAfterMs: z.number().positive().optional(),
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
 export interface ScheduledDefinition {

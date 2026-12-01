@@ -1,7 +1,13 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { scheduledInstant, localDateTime, definitionLabel, recurrenceLabel, runActions, scheduledTaskActions } from './scheduled-task-model'
+import { scheduledInstant, localDateTime, definitionLabel, recurrenceLabel, runActions, scheduledRunPresentation, scheduledTaskActions } from './scheduled-task-model'
 import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../../shared/scheduled-task-state'
+
+test('completed runs with warnings are shown as partially completed', () => {
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'READ', message: 'read diagnostic rejected' } }), { label: '部分完成', tone: 'partial' })
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null }), { label: '已完成', tone: 'completed' })
+  assert.deepEqual(scheduledRunPresentation({ status: 'failed', error: { action: 'fail', code: 'SEND', message: 'send failed' } }), { label: '执行失败', tone: 'failed' })
+})
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../shared/scheduled-tasks'
 
 test('one-off wall times use the selected timezone, rejecting DST gaps and ambiguous hours', () => {

@@ -107,6 +107,13 @@ export function describeScheduledDingTalkOperation(args: string[]): ScheduledExt
   const dingTalkAction = (Object.keys(scheduledDingTalkActionLabels) as (keyof typeof scheduledDingTalkActionLabels)[])
     .find(path => path.split(' ').every((part, index) => args[index] === part))
   const description = dingTalkAction ? { dingTalkAction } : {}
+  if (dingTalkAction === 'aitable psql') {
+    const withoutVerbose = args.filter((arg, index) => index < 2 || !/^--verbose(?:=|$)/i.test(arg))
+    // Classify the rejected diagnostic for reporting only; execution still validates the original flags.
+    if (withoutVerbose.length === args.length - 1 && isScheduledDingTalkReadOnly(withoutVerbose)) {
+      return { identity: ['command', args], ...description, readDiagnostic: true }
+    }
+  }
   const decision = evaluateDingTalkCommand(args)
   if (decision?.kind === 'approval' && decision.summary.kind === 'dingtalk-message') {
     const { target, body, targetType } = decision.summary

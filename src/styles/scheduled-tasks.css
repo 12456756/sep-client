@@ -18,7 +18,7 @@
 .ent-sch-status::before { content: ''; width: 6px; height: 6px; flex: none; background: var(--ent-ink-3); border-radius: 50%; }
 .ent-sch-status.completed::before { background: var(--ent-ready); }
 .ent-sch-status.running::before, .ent-sch-status.preparing::before, .ent-sch-status.launching::before { background: var(--ent-brand); }
-.ent-sch-status.review::before, .ent-sch-status.blocked::before, .ent-sch-status.waiting_auth::before, .ent-sch-status.waiting_approval::before { background: var(--ent-attention); }
+.ent-sch-status.partial::before, .ent-sch-status.review::before, .ent-sch-status.blocked::before, .ent-sch-status.waiting_auth::before, .ent-sch-status.waiting_approval::before { background: var(--ent-attention); }
 .ent-sch-status.failed::before, .ent-sch-status.timed_out::before { background: var(--ent-danger); }
 .ent-sch-empty { padding: 55px 20px; text-align: center; color: var(--ent-ink-3); }
 .ent-sch-empty > svg { margin: 0 auto 18px; }

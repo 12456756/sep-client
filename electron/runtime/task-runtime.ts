@@ -1138,7 +1138,7 @@ export class TaskRuntime {
         if (issue?.action === 'review' && (result.status === 'completed' || result.status === 'failed')) {
           result = { ...result, status: 'interrupted', error: issue.message }
         } else if (result.status === 'completed') {
-          if (issue) result = { ...result, status: 'failed', error: issue.message }
+          if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: issue.message }
           else if (scheduledOperationDenied) result = { ...result, status: 'failed', error: '至少一项定时业务操作未成功，请查看执行记录。' }
         }
       }

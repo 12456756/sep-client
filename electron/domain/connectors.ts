@@ -27,6 +27,7 @@ export interface ConnectorCommandBinding {
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
+  readDiagnostic?: true
 }
 export interface ScheduledToolExecution {
   isActive?(signal?: AbortSignal): Promise<boolean>

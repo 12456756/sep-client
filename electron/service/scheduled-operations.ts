@@ -71,8 +71,11 @@ export function scheduledOperationIssue(run: ScheduledOccurrence): ScheduledIssu
   const unexecuted = run.operations?.filter(item => item.status === 'not-executed') ?? []
   // A blocked redirect stays in the operation log; delivery and required work are checked separately.
   const blockedRedirect = (item: ScheduledOperation) => item.tool === 'mcp__playwright__browser_navigate' && item.reason === 'browser-redirect-unverified'
-  if (unexecuted.some(item => !blockedRedirect(item))) return {
+  if (unexecuted.some(item => item.reason !== 'read-diagnostic-rejected' && !blockedRedirect(item))) return {
     code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail', message: '至少一项外部操作未执行，请查看执行记录。',
+  }
+  if (unexecuted.some(item => item.reason === 'read-diagnostic-rejected')) return {
+    code: 'SCHEDULED_READ_DIAGNOSTIC_REJECTED', action: 'warn', message: '工作成果已交付，但一项表格 SQL 排查未执行，请查看报告中的统计限制。',
   }
 }
 
@@ -116,7 +119,8 @@ export class ScheduledOperations {
         if (!run) return 'inactive'
         const operations = run.operations ??= []
         const existing = operations.find(item => item.key === key)
-        if (existing) return existing.status === 'submitting' ? 'unknown' : existing.status
+        if (existing) return existing.status === 'submitting' ? 'unknown'
+          : existing.status === 'not-executed' && existing.reason === 'read-diagnostic-rejected' ? 'read-diagnostic-rejected' : existing.status
         // A separate explicit recipient can still be served. Do not assume that
         // writes to the same recipient, or writes with no recipient, are independent.
         if (operations.some(item => (item.status === 'unknown' || item.status === 'submitting') &&
@@ -128,6 +132,7 @@ export class ScheduledOperations {
       if (started !== 'started') return started === 'succeeded'
         ? { text: '该操作在本次定时任务中已成功，不再重复提交。', isError: false }
         : started === 'unknown' ? { text: '先前提交结果待核实，未再次提交。', isError: true, executionUncertain: true }
+        : started === 'read-diagnostic-rejected' ? { text: '只读排查未执行：客户端不允许调试参数。', isError: true, notExecuted: true, scheduledReason: 'read-diagnostic-rejected' }
         : started === 'blocked-by-uncertain' ? { text: '操作未执行：无法确认与先前待核实的操作相互独立。', isError: true, notExecuted: true }
         : { text: '操作未执行：本次执行已停止、已达操作上限或已有失败记录。', isError: true, notExecuted: true }
 
@@ -138,7 +143,8 @@ export class ScheduledOperations {
         else if (active(latest, signal)?.operations?.some(item => item.key === key && item.status === 'submitting')) {
           try { result = await invoke() }
           catch (error) {
-            result = error instanceof ConnectorInputError ? { text: `操作未执行：${error.message}`, isError: true, notExecuted: true, scheduledReason: 'target-unverified' }
+            result = error instanceof ConnectorInputError ? { text: `操作未执行：${error.message}`, isError: true, notExecuted: true,
+              scheduledReason: operation.readDiagnostic ? 'read-diagnostic-rejected' : 'target-unverified' }
               : { text: '外部操作结果待核实，请勿重发。', isError: true, executionUncertain: true }
           }
         }

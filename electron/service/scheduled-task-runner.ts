@@ -186,7 +186,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const snapshot = { ...(fresh ?? run), operations: (fresh ?? run).operations?.filter(operation => operation.tool !== scheduledFilePublicationTool) }
     const actionIssue = scheduledOperationIssue(snapshot)
     const showActionIssue = actionIssue?.action === 'review' || ['completed', 'failed', 'interrupted'].includes(task.status)
-    const actionFailure = actionIssue && showActionIssue ? { state: actionIssue.action === 'review' ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
+    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.action === 'review' ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const checkpoint = await this.options.checkpoints.get(scope, task.id)
     this.guard(scope)
     const records = await this.options.runs.list(scope, task.id)
@@ -247,7 +247,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
           return actionFailure ?? { state: 'failed', error: scheduledOutputNotDelivered }
         }
       }
-      return actionFailure ?? { state: 'completed' }
+      return actionFailure ?? { state: 'completed', ...(actionIssue?.action === 'warn' ? { error: actionIssue } : {}) }
     }
     if (actionFailure) return actionFailure
     if (task.status === 'failed') {

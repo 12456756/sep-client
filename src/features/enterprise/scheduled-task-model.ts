@@ -14,7 +14,9 @@ export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
 
 export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'manualRetry'>): { label: string; tone: string } {
   if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
-  return { label: RUN_LABELS[run.status], tone: run.status }
+  return run.status === 'completed' && run.error?.action === 'warn'
+    ? { label: '部分完成', tone: 'partial' }
+    : { label: RUN_LABELS[run.status], tone: run.status }
 }
 
 export function definitionLabel(status: ScheduledTaskState): string {
