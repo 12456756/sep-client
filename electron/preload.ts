@@ -10,7 +10,7 @@ import type {
   TaskExecutionEvent,
   ToolAuthorizationRequest,
 } from '../src/shared/types';
-import { attachmentImportLimits, pastedAttachmentFolderPath } from '../src/shared/attachment-contracts';
+import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits, pastedAttachmentFolderPath } from '../src/shared/attachment-contracts';
 import { EVENT_CHANNELS, INVOKE_CHANNELS, SEND_CHANNELS } from './controller/channels';
 import { getWindowChromeConfig } from './common/window-layout';
 import { windowCloseRequestId } from '../src/shared/window-close';
@@ -100,7 +100,7 @@ function registerPasteTarget(binding: Parameters<ElectronAPI['bindAttachmentPast
       if (paths.length) results.push(await importPaths(operationId, paths));
       for (const { file } of imageEntries) {
         if (!file.type.startsWith('image/')) { notifyPaste({ status: 'failed', error: '剪贴板没有提供可读取的附件数据' }); return; }
-        if (file.size > attachmentImportLimits.maxFileBytes) { notifyPaste({ status: 'failed', error: '粘贴图片不能超过 20 MiB' }); return; }
+        if (file.size > attachmentImportLimits.maxFileBytes) { notifyPaste({ status: 'failed', error: `粘贴图片不能超过 ${ATTACHMENT_MAX_FILE_MIB} MiB` }); return; }
         const bytes = new Uint8Array(await file.arrayBuffer());
         results.push(await ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_IMPORT_IMAGE, { sessionId: input.sessionId, operationId, name: file.name || 'pasted-image', type: file.type, bytes }));
       }

@@ -15,6 +15,7 @@ import { MediaStore } from '../data/media-store'
 import { MockMediaGateway, MOCK_MEDIA_CAPABILITIES, MOCK_MEDIA_PNG } from '../data/mock-media-gateway'
 import { MockVideoMediaGateway } from '../data/mock-video-media-gateway'
 import { VideoStore } from '../data/video-store'
+import { VideoReferenceStore } from '../data/video-reference-store'
 import { createVideoScopeAdapter } from '../data/video-scope-adapter'
 import { TaskManager } from '../runtime/task-manager'
 import { TaskRuntime } from '../runtime/task-runtime'
@@ -99,6 +100,54 @@ async function fixture() {
 }
 
 type ReferenceView = { referenceAssets: MediaAssetView[]; referenceSources: VideoReferenceSource[] }
+
+test('pasted video is listed without uploading and only the selected scoped attachment is bound', async () => {
+  const f = await fixture()
+  const bytes = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex')
+  const path = join(f.root, 'clip.mp4')
+  await writeFile(path, bytes)
+  const session = await f.attachments.beginSession({ kind: 'conversation', taskId: f.task.id })
+  const { item } = await f.attachments.importFile(owner, session.sessionId, 'paste', path, 'paste-file')
+  const snapshot = await f.attachments.claimTask(session.sessionId, f.task.id, [item])
+  const { attachments } = await f.attachments.resolveTaskInputs(owner, f.task.id, snapshot.attachments)
+  const store = new VideoReferenceStore(f.root)
+  const scope = { ...owner, subscriptionId: f.employee.subscriptionId }
+  let submissions = 0
+  const video = {
+    names: ['video_get_job', 'video_from_video'] as const,
+    execute: async (name: string, raw: unknown) => {
+      if (name === 'video_get_job') return { referenceAssets: [], referenceVideos: [] }
+      submissions++
+      const { localVideoAssetIds } = raw as { localVideoAssetIds: string[] }
+      const selected = await store.open(scope, f.task.id, localVideoAssetIds[0]!)
+      assert.deepEqual(Buffer.from(await selected.file.arrayBuffer()), bytes)
+      return { id: selected.asset.localAssetId }
+    },
+  }
+  const service = new ConversationMediaService({ ...f.options, videoReferences: store })
+  const tools = (await service.prepareRun({ taskId: f.task.id, runId: 'run-video', attachments,
+    signal: new AbortController().signal, video })).video!
+  const view = await tools.execute('video_get_job', {}) as { referenceVideos: Array<{ localAssetId: string; name: string }> }
+  assert.deepEqual(view.referenceVideos.map(ref => ref.name), ['clip.mp4'])
+  assert.equal((await store.list(scope, f.task.id)).length, 0)
+  assert.equal(submissions, 0)
+  const input = { creativeBrief: 'Use the source video', localVideoAssetIds: [view.referenceVideos[0]!.localAssetId],
+    protocolVersion: 3, requestedSpec: { durationSeconds: 4 }, specRevision: 1, parameterSources: { durationSeconds: 'model' } }
+  const attachment = attachments[0]!
+  const foreign = await f.manager.createTask('Other task', 'Other task', join(f.root, 'other'), scope.subscriptionId)
+  await assert.rejects(store.bindAttachment(scope, foreign.id, attachment, new AbortController().signal, () => {}))
+  const altered = Buffer.from(bytes)
+  altered[altered.length - 1] ^= 1
+  await writeFile(attachment.readPath!, altered)
+  await assert.rejects(tools.execute('video_from_video', input))
+  assert.equal(submissions, 0)
+  assert.equal((await store.list(scope, f.task.id)).length, 0)
+  await writeFile(attachment.readPath!, bytes)
+  await tools.execute('video_from_video', input)
+  await tools.execute('video_from_video', input)
+  assert.equal((await store.list(scope, f.task.id)).length, 1)
+  assert.equal(submissions, 2)
+})
 const videoInput = (id: string) => ({ creativeBrief: 'Animate this product', localAssetIds: [id],
   parameters: { ...videoFixture.quoteRequest.parameters, resolution: '720p', outputFormat: 'video/mp4' } })
 

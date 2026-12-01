@@ -32,6 +32,7 @@ import { mediaSpecToolFailureFrom } from './media-tool-error'
 import { transportKind } from '../common/transport-error'
 import { safeApiDiagnostic } from '../common/platform/api-diagnostic'
 import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
+import { ATTACHMENT_MAX_FILE_MIB } from '../../src/shared/attachment-contracts'
 import { platformDiagnosticMessage } from './platform-diagnostic-feedback'
 
 /** Popup copy stays separate from optional sanitized transport evidence. */
@@ -57,7 +58,7 @@ export interface IpcFailure {
 const SAFE_STORAGE = /safeStorage|secure storage|persist credentials/i
 
 const ATTACHMENT_ERRORS: Readonly<Record<string, readonly [ErrorCode, string]>> = {
-  ATTACHMENT_TOO_LARGE: ['INVALID_ARGUMENT', '单个附件不能超过 20 MiB。'],
+  ATTACHMENT_TOO_LARGE: ['INVALID_ARGUMENT', `单个附件不能超过 ${ATTACHMENT_MAX_FILE_MIB} MiB。`],
   ATTACHMENT_TOTAL_TOO_LARGE: ['INVALID_ARGUMENT', '附件最多 128 个，总大小不能超过 100 MiB。'],
   ATTACHMENT_EMPTY: ['INVALID_ARGUMENT', '附件为空，请重新选择文件。'],
   ATTACHMENT_DISK_FULL: ['INVALID_STATE', '保存附件的磁盘空间不足，请释放空间后重试。'],

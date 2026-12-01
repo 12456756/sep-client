@@ -3,8 +3,9 @@ import { lstat, open, rm } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, extname, join, resolve } from 'node:path'
 import { z } from 'zod'
-import { videoReferenceViewSchema, uploadedVideoReferenceSchema, videoReferenceProblem, type UploadedVideoReference, type VideoReferenceSupport } from '../../src/shared/video-references'
-import type { LocalVideoReference, VideoReferencePort } from '../domain/video-references'
+import { MAX_VIDEO_REFERENCE_BYTES, videoReferenceMimeSchema, videoReferenceViewSchema, uploadedVideoReferenceSchema, videoReferenceProblem, type UploadedVideoReference, type VideoReferenceSupport } from '../../src/shared/video-references'
+import { videoAttachmentAssetId, type LocalVideoReference, type VideoAttachment, type VideoReferencePort } from '../domain/video-references'
+import { attachmentRefSchema } from '../../src/shared/attachment-contracts'
 import { videoLocalIdSchema, videoScopeSchema, type VideoScope } from '../domain/video-media'
 import { AppError } from '../errors/app-error'
 import { VideoFiles } from './video-files'
@@ -51,23 +52,51 @@ export class VideoReferenceStore implements VideoReferencePort {
     if ((await this.list(scope, taskId)).length + paths.length > 100) throw new AppError('INVALID_ARGUMENT', { message: '本对话参考视频已达上限，请移除不再需要的视频后导入。' })
     const assets: LocalVideoReference[] = []
     for (const source of paths) {
+      assets.push(await this.importFile(scope, taskId, resolve(source), basename(source), support, signal, validate))
+    }
+    return assets
+  }
+
+  async bindAttachment(scope: VideoScope, taskId: string, attachment: VideoAttachment, signal: AbortSignal, validate: () => void): Promise<LocalVideoReference> {
+    const { attachmentId, sha256 } = attachmentRefSchema.parse({ attachmentId: attachment.attachmentId, sha256: attachment.sha256 })
+    const mime = videoReferenceMimeSchema.parse(attachment.mediaType)
+    const id = videoAttachmentAssetId(attachment)
+    return writes.run(this.directory(scope, taskId), async () => {
       signal.throwIfAborted(); validate()
-      const path = resolve(source), stat = await lstat(path)
+      const path = this.paths.attachmentTaskBlob(scope, taskId, attachmentId)
+      await this.files.assertPath(path)
+      signal.throwIfAborted(); validate()
+      const existing = await this.files.json(this.path(scope, taskId, id, 'json'), manifestSchema)
+      if (existing) {
+        if (existing.sha256 !== sha256 || existing.mime !== mime || existing.size !== attachment.byteLength || existing.taskId !== taskId || existing.localAssetId !== id) throw new AppError('INVALID_STATE')
+        if (await this.files.exists(this.path(scope, taskId, id, 'video'))) return existing
+      } else if ((await this.files.names(this.directory(scope, taskId))).filter(name => /^vref_[a-f0-9]{32}\.json$/.test(name)).length >= 100) {
+        throw new AppError('INVALID_ARGUMENT', { message: '本对话参考视频已达上限。' })
+      }
+      return this.importFile(scope, taskId, path, attachment.displayName,
+        { maxCount: 1, maxInputBytes: MAX_VIDEO_REFERENCE_BYTES, mimeTypes: [mime] }, signal, validate, { id, sha256, byteLength: attachment.byteLength })
+    })
+  }
+
+  private async importFile(scope: VideoScope, taskId: string, path: string, name: string, support: VideoReferenceSupport,
+    signal: AbortSignal, validate: () => void, binding?: { id: string; sha256: string; byteLength: number }): Promise<LocalVideoReference> {
+      signal.throwIfAborted(); validate()
+      const stat = await lstat(path)
+      if (binding && stat.size !== binding.byteLength) throw new AppError('INVALID_STATE')
       if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1 || stat.size <= 0 || stat.size > support.maxInputBytes) throw new AppError('INVALID_ARGUMENT', { message: '参考视频类型或大小不符合当前模型限制。' })
       const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-      const id = `vref_${randomUUID().replace(/-/g, '')}`
+      const id = binding?.id ?? `vref_${randomUUID().replace(/-/g, '')}`
       const part = this.path(scope, taskId, id, 'part'), target = this.path(scope, taskId, id, 'video')
       try {
         const actual = await handle.stat()
         if (actual.dev !== stat.dev || actual.ino !== stat.ino || actual.size !== stat.size || !actual.isFile() || actual.nlink !== 1) throw new AppError('INVALID_ARGUMENT')
         const header = Buffer.alloc(32)
         const { bytesRead } = await handle.read(header, 0, header.length, 0)
-        const extension = extname(path).toLowerCase()
+        const extension = extname(name).toLowerCase()
         const quicktime = header.toString('ascii', 8, 12) === 'qt  '
         const mime = quicktime ? 'video/quicktime' : 'video/mp4'
         if (bytesRead < 16 || header.toString('ascii', 4, 8) !== 'ftyp' || !/^(qt {2}|isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV)$/.test(header.toString('ascii', 8, 12)) || !['.mp4', '.mov'].includes(extension)
           || (extension === '.mov') !== quicktime) throw new AppError('INVALID_ARGUMENT', { message: '请选择有效的 MP4 或 MOV 视频，文件扩展名必须与内容一致。' })
-        const hash = createHash('sha256')
         async function* chunks() {
           const buffer = Buffer.alloc(64 * 1024)
           let offset = 0
@@ -80,19 +109,18 @@ export class VideoReferenceStore implements VideoReferencePort {
             yield buffer.subarray(0, read.bytesRead)
           }
         }
-        for await (const chunk of chunks()) hash.update(chunk)
-        const sha256 = hash.digest('hex')
-        const asset: LocalVideoReference = { localAssetId: id, taskId, name: basename(path).replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 256) || 'video', mime, size: stat.size, status: 'SAVED', sha256, createdAt: Date.now() }
+        const hash = createHash('sha256')
+        if (!binding) for await (const chunk of chunks()) hash.update(chunk)
+        const sha256 = binding?.sha256 ?? hash.digest('hex')
+        const asset: LocalVideoReference = { localAssetId: id, taskId, name: name.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 256) || 'video', mime, size: stat.size, status: 'SAVED', sha256, createdAt: Date.now() }
         const problem = videoReferenceProblem([asset], support)
         if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
         await this.files.stream(part, chunks(), { byteLength: stat.size, sha256 }, signal)
         signal.throwIfAborted(); validate()
         await this.files.publish(part, target)
         await this.files.writeJson(this.path(scope, taskId, id, 'json'), asset)
-        assets.push(asset)
+        return asset
       } finally { await handle.close(); await rm(part, { force: true }) }
-    }
-    return assets
   }
   async open(scope: VideoScope, taskId: string, id: string) {
     const asset = await this.get(scope, taskId, id)

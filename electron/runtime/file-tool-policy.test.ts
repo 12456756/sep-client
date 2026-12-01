@@ -3,6 +3,13 @@ import { test } from 'node:test'
 import { effectivePermissionPolicy } from '../domain/arrangement-plan'
 import { runtimeFileToolPolicy } from './file-tool-policy'
 
+test('interactive runs permit video-to-video without enabling it for unattended or read-only runs', () => {
+  assert.ok(runtimeFileToolPolicy(undefined, '/work').allowedTools.includes('video_from_video'))
+  assert.ok(!runtimeFileToolPolicy(undefined, '/work', { unattended: true }).allowedTools.includes('video_from_video'))
+  const readOnly = effectivePermissionPolicy({ preset: 'read-only', approvalMode: 'confirm-each' })
+  assert.ok(!runtimeFileToolPolicy(readOnly, '/work').allowedTools.includes('video_from_video'))
+})
+
 test('legacy unrestricted tasks get workspace access unless an interactive run explicitly grants local file access', () => {
   const previous = effectivePermissionPolicy({ preset: 'full-local', approvalMode: 'auto-approve' })
   assert.equal(runtimeFileToolPolicy(previous, '/work').fileAccess, 'workspace')

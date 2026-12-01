@@ -137,7 +137,7 @@ it('distinguishes actual transport errors from server failures and unknown excep
 
 it('preserves safe attachment and model reasons, but never trusts arbitrary AppError messages', () => {
   const context = { feedbackOperation: 'attachment' as const }
-  assert.match(toEnvelope(new Error('ATTACHMENT_TOO_LARGE'), context).message, /20 MiB/)
+  assert.match(toEnvelope(new Error('ATTACHMENT_TOO_LARGE'), context).message, /90 MiB/)
   assert.equal(toEnvelope(appError('MODEL_NOT_ALLOWED'), { feedbackOperation: 'start' }).message, '所选员工不支持当前模型，请重新选择')
   assert.match(toEnvelope(appError('MODEL_NOT_ALLOWED'), { feedbackOperation: 'planning' }).message, /模型不可用.*模型授权/)
   assert.equal(toEnvelope(appError('INVALID_STATE', { message: 'node:private-id:model-not-allowed' }), { feedbackOperation: 'preflight' }).message, '工作启动检查失败，客户端没有取得具体原因，请重试；持续失败请联系平台管理员。')

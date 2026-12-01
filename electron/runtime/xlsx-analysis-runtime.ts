@@ -1,4 +1,4 @@
-import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import { XLSX_RESULT_BYTES, xlsxFailureSchema, xlsxQuerySchema, xlsxResultSchema, type RunXlsxQuery, type XlsxResult } from '../domain/xlsx-analysis'
 import type { DocumentPreviewWorker } from './document-preview-runtime'
 
@@ -10,7 +10,7 @@ export class XlsxAnalysisRuntime {
     signal?.throwIfAborted()
     if (this.cancel) throw new Error('XLSX_BUSY')
     if (!xlsxQuerySchema.safeParse(query).success) throw new Error('XLSX_INVALID_REQUEST')
-    if (bytes.byteLength > attachmentImportLimits.maxFileBytes) throw new Error('XLSX_BUDGET_EXCEEDED')
+    if (bytes.byteLength > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) throw new Error('XLSX_BUDGET_EXCEEDED')
     let worker: DocumentPreviewWorker
     try { worker = this.createWorker() } catch { throw new Error('XLSX_WORKER_FAILED') }
     return new Promise<XlsxResult>((resolve, reject) => {

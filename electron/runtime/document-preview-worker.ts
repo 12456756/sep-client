@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { convertDocumentPreview } from './document-preview-converter'
 import { extractAttachment } from './attachment-extractor'
 import { DocumentPreviewError } from '../errors/document-preview-error'
-import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import { xlsxQuerySchema } from '../domain/xlsx-analysis'
 import { queryXlsx, XlsxAnalysisError } from './xlsx-analyzer'
 
@@ -12,8 +12,8 @@ interface ParentPort {
 }
 const parent = (process as NodeJS.Process & { parentPort: ParentPort }).parentPort
 const requestSchema = z.object({ format: z.string(), bytes: z.instanceof(Uint8Array) }).strict()
-const extractionSchema = z.object({ extract: z.literal(true), mediaType: z.string().max(128), bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= 20 * 1024 * 1024) }).strict()
-const xlsxRequestSchema = z.object({ xlsx: xlsxQuerySchema, bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= attachmentImportLimits.maxFileBytes) }).strict()
+const extractionSchema = z.object({ extract: z.literal(true), mediaType: z.string().max(128), bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) }).strict()
+const xlsxRequestSchema = z.object({ xlsx: xlsxQuerySchema, bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) }).strict()
 parent.on('message', ({ data }) => {
   void (async () => {
     if (data && typeof data === 'object' && 'xlsx' in data) {

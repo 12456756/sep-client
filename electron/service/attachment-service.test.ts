@@ -150,7 +150,7 @@ test('folder preview lists first-level media and only imports the confirmed scop
     writeFile(join(source, 'product.png'), png), writeFile(join(source, 'empty.wav'), ''),
     writeFile(join(source, 'notes.txt'), 'not media'), writeFile(join(source, 'nested', 'hidden.mp4'), 'not listed'),
   ])
-  await truncate(large, 20 * 1024 * 1024 + 1)
+  await truncate(large, 90 * 1024 * 1024 + 1)
   await symlink(join(source, 'nested'), join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
   let owner = ownerA
   const service = new AttachmentService(new AttachmentStore(root), () => owner)

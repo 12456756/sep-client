@@ -1,4 +1,4 @@
-import { attachmentExtractionSchema, type AttachmentExtraction } from '../domain/attachment-extraction'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, attachmentExtractionSchema, type AttachmentExtraction } from '../domain/attachment-extraction'
 import type { DocumentPreviewWorker } from './document-preview-runtime'
 
 export class AttachmentExtractionRuntime {
@@ -8,6 +8,10 @@ export class AttachmentExtractionRuntime {
   constructor(private readonly createWorker: () => DocumentPreviewWorker, private readonly timeoutMs = 30000) {}
 
   extract(mediaType: string, bytes: Uint8Array): Promise<AttachmentExtraction> {
+    if (mediaType.startsWith('image/')) return Promise.resolve({ status: 'not-required', text: '', warnings: [] })
+    if (bytes.byteLength > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) return Promise.resolve({
+      status: 'unsupported', text: '', warnings: ['文件已作为附件保存，但超过 20 MiB 的文档不自动提取内容。'],
+    })
     const epoch = this.epoch
     const result = this.tail.then(() => new Promise<AttachmentExtraction>(resolve => {
       const failed: AttachmentExtraction = { status: 'failed', text: '', warnings: ['EXTRACTION_FAILED'] }

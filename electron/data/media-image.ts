@@ -23,8 +23,8 @@ function dimensions(mime: ImageMime, width: number, height: number, size: number
 }
 
 /** Inspect container structure only; never decode untrusted pixel data in the main process. */
-export function inspectMediaImage(bytes: Uint8Array): MediaImageInfo {
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_MEDIA_BYTES) throw new Error('Media image size exceeds the supported limit.')
+export function inspectMediaImage(bytes: Uint8Array, maxBytes = MAX_MEDIA_BYTES): MediaImageInfo {
+  if (bytes.byteLength === 0 || bytes.byteLength > maxBytes) throw new Error('Media image size exceeds the supported limit.')
   const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (data.length >= 33 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
     if (data.readUInt32BE(8) !== 13 || data.toString('ascii', 12, 16) !== 'IHDR') invalid()

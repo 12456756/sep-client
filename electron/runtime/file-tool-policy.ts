@@ -31,7 +31,7 @@ export function runtimeFileToolPolicy(
     allowedTools: [...new Set([
       ...(saved?.allowedTools ?? ['read', 'grep', 'find', 'ls', 'write', 'edit']).filter(tool => tool !== 'bash'),
       // The media services still check employee grants, quotations and separate approvals.
-      ...(!readOnly && !options.unattended ? ['media_generate_image', 'media_cancel_job', 'video_generate', 'video_from_image', 'video_get_job'] : []),
+      ...(!readOnly && !options.unattended ? ['media_generate_image', 'media_cancel_job', 'video_generate', 'video_from_image', 'video_from_video', 'video_get_job'] : []),
       ...(!readOnly && options.unattended && options.scheduledImageGeneration ? ['media_generate_image'] : []),
     ])],
     allowedPaths: [...(saved?.allowedPaths ?? [])],

@@ -46,7 +46,7 @@ test('all attachment routes require trusted main-frame calls and bounded strict 
   const image = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_IMAGE)!
   const base = { sessionId: 'session-a', operationId: 'op-a', name: 'screenshot.png', type: 'image/png' }
   assert.equal(image.schema.safeParse({ ...base, bytes: new Uint8Array([1]) }).success, true)
-  assert.equal(image.schema.safeParse({ ...base, bytes: new Uint8Array(20 * 1024 * 1024 + 1) }).success, false)
+  assert.equal(image.schema.safeParse({ ...base, bytes: new Uint8Array(90 * 1024 * 1024 + 1) }).success, false)
   assert.equal(image.schema.safeParse({ ...base, bytes: [1] }).success, false)
   const preview = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_PREVIEW)!
   const previewInput = { taskId: 'task-a', attachmentId: 'attachment-a', sha256: 'a'.repeat(64) }

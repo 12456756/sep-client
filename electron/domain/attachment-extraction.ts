@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+export const ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES = 20 * 1024 * 1024
+
 export const attachmentExtractionSchema = z.object({
   status: z.enum(['ready', 'partial', 'not-required', 'unsupported', 'failed']),
   text: z.string().max(100000),

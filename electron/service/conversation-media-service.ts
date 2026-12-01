@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { videoToolGenerationInputSchema, videoToolJobInputSchema } from '../../src/shared/video-host'
+import { MAX_VIDEO_REFERENCE_BYTES, videoReferenceMimeSchema, videoReferenceViewSchema } from '../../src/shared/video-references'
+import { MAX_REFERENCE_IMAGE_UPLOAD_BYTES } from '../../src/shared/media-references'
+import { videoAttachmentAssetId, type VideoReferencePort } from '../domain/video-references'
 import { mediaToolGenerationInputSchema, mediaUnconfirmedJobsSchema, type MediaReferenceSource } from '../../src/shared/media-host'
 import type { ConversationMediaPort } from '../domain/conversation-media'
 import type { ArrangementMediaAssetsPort } from '../domain/arrangement-media-runtime'
@@ -13,6 +16,7 @@ export interface ConversationMediaServiceOptions {
   scope: ScopeSource
   images: Pick<MediaStorePort, 'listAssets' | 'getAsset'>
   assets: Pick<ArrangementMediaAssetsPort, 'attachmentReference' | 'reference'>
+  videoReferences?: Pick<VideoReferencePort, 'bindAttachment'>
   media: Pick<MediaRunPort, 'waitForRun'>
   getTask(taskId: string): Promise<{ subscriptionId?: string | null } | null>
 }
@@ -39,7 +43,7 @@ export class ConversationMediaService implements ConversationMediaPort {
     }
     const sources = new Map<string, MediaReferenceSource>()
     const addAttachment = async (attachment: (typeof input.attachments)[number], signal: AbortSignal) => {
-      if (!['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mediaType)) return
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mediaType) || attachment.byteLength > MAX_REFERENCE_IMAGE_UPLOAD_BYTES) return
       await check()
       if (!this.options.assets.attachmentReference) throw new AppError('SERVICE_UNAVAILABLE')
       const reference = await this.options.assets.attachmentReference(scope, input.taskId, attachment, signal, validate)
@@ -97,6 +101,16 @@ export class ConversationMediaService implements ConversationMediaPort {
     }
     const media = input.media
     const video = input.video
+    const videoAttachments = new Map<string, (typeof input.attachments)[number]>()
+    if (video && this.options.videoReferences && task.subscriptionId) {
+      for (const attachment of [...input.attachments, ...(input.historicalAttachments ?? [])]) {
+        if (!videoReferenceMimeSchema.safeParse(attachment.mediaType).success ||
+          attachment.byteLength <= 0 || attachment.byteLength > MAX_VIDEO_REFERENCE_BYTES) continue
+        const id = videoAttachmentAssetId(attachment)
+        if (!videoAttachments.has(id)) videoAttachments.set(id, attachment)
+      }
+    }
+    const videoScope = task.subscriptionId ? { ...scope, subscriptionId: task.subscriptionId } : undefined
     return {
       media: media ? { names: media.names, execute: async (name, raw, parent) => {
         const signal = parent ? AbortSignal.any([input.signal, parent]) : input.signal
@@ -156,6 +170,19 @@ export class ConversationMediaService implements ConversationMediaPort {
           const ids: string[] = []
           for (const id of parsed.localAssetIds) ids.push(await reference(id, signal))
           args = { ...parsed, localAssetIds: ids }
+        } else if (name === 'video_from_video') {
+          const parsed = videoToolGenerationInputSchema.parse(raw)
+          if (parsed.protocolVersion !== 3 || parsed.localAssetIds.length || !parsed.localVideoAssetIds?.length ||
+            (parsed.operation !== undefined && parsed.operation !== 'video-to-video')) throw new AppError('INVALID_ARGUMENT')
+          if (videoScope && this.options.videoReferences) {
+            for (const id of parsed.localVideoAssetIds) {
+              const attachment = videoAttachments.get(id)
+              if (!attachment) continue
+              await check()
+              await this.options.videoReferences.bindAttachment(videoScope, input.taskId, attachment, signal, validate)
+            }
+          }
+          args = parsed
         }
         signal.throwIfAborted()
         await check()
@@ -163,9 +190,15 @@ export class ConversationMediaService implements ConversationMediaPort {
         signal.throwIfAborted()
         await check()
         if (!query || query.jobId) return result
-        const view = z.object({ referenceAssets: z.array(z.object({ localAssetId: z.string(), status: z.string() }).passthrough()).optional() }).passthrough().parse(result)
+        const view = z.object({ referenceAssets: z.array(z.object({ localAssetId: z.string(), status: z.string() }).passthrough()).optional(),
+          referenceVideos: z.array(videoReferenceViewSchema).optional() }).passthrough().parse(result)
         const available = new Set(view.referenceAssets?.filter(asset => asset.status === 'SAVED').map(asset => asset.localAssetId))
-        return { ...view, referenceSources: [...sources.values(), ...generated.values()].filter(source => available.has(source.localAssetId)) }
+        const referenceVideos = [...videoAttachments].map(([localAssetId, attachment]) => ({
+          localAssetId, taskId: input.taskId, name: attachment.displayName.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 256) || 'video',
+          mime: attachment.mediaType, size: attachment.byteLength, status: 'SAVED',
+        }))
+        return { ...view, referenceSources: [...sources.values(), ...generated.values()].filter(source => available.has(source.localAssetId)),
+          referenceVideos: [...referenceVideos, ...(view.referenceVideos ?? []).filter(asset => !videoAttachments.has(asset.localAssetId))].slice(0, 100) }
       } } : undefined,
     }
   }

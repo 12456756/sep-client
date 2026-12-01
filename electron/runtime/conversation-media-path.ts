@@ -2,7 +2,7 @@ import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { managedFilePath } from '../../pi-extension/guard'
-import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits } from '../../src/shared/attachment-contracts'
 import { attachmentAudioVideoType } from '../../src/shared/attachment-media-formats'
 import type { TaskToolPolicy } from './run-types'
 
@@ -61,7 +61,7 @@ export function bindConversationMediaPath(prompt: string, policy: TaskToolPolicy
     if (!path) throw new Error(unavailable)
     const before = await lstat(path, { bigint: true }).catch(() => undefined)
     if (!before?.isFile() || before.nlink !== 1n || !before.ino) throw new Error(unavailable)
-    if (before.size <= 0n || before.size > attachmentImportLimits.maxFileBytes) throw new Error('路径素材为空或超过 20 MiB，请检查文件大小。')
+    if (before.size <= 0n || before.size > attachmentImportLimits.maxFileBytes) throw new Error(`路径素材为空或超过 ${ATTACHMENT_MAX_FILE_MIB} MiB，请检查文件大小。`)
     const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)).catch(() => undefined)
     if (!handle) throw new Error(unavailable)
     try {

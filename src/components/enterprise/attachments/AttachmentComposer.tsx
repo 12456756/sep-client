@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { FileText, Film, FolderOpen, Image, Music2, X } from 'lucide-react'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
-import { attachmentImportLimits, hasTruncatedXlsxSummary, type AttachmentFolderPreview, type AttachmentImportSession, type AttachmentImportTarget, type AttachmentView } from '../../../shared/attachment-contracts'
+import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits, hasTruncatedXlsxSummary, type AttachmentFolderPreview, type AttachmentImportSession, type AttachmentImportTarget, type AttachmentView } from '../../../shared/attachment-contracts'
 import { isAttachmentAudioVideo } from '../../../shared/attachment-media-formats'
 import { useAttachmentComposer, type AttachmentComposerOptions, type RetainedAttachmentState } from '../../../features/enterprise/use-attachment-composer'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
@@ -103,7 +103,7 @@ function FolderMaterials({ preview, busy, disabled, onClose, onImport, restoreFo
                 onChange={event => setSelected(event.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id))} />
               <Icon size={16} aria-hidden />
               <span title={item.name}>{item.name}</span>
-              <small>{item.unavailable === 'too-large' ? '超过 20 MiB' : item.unavailable === 'empty' ? '空文件' : formatBytes(item.byteLength)}</small>
+              <small>{item.unavailable === 'too-large' ? `超过 ${ATTACHMENT_MAX_FILE_MIB} MiB` : item.unavailable === 'empty' ? '空文件' : formatBytes(item.byteLength)}</small>
             </label></li>
           })}
         </ul> : <p role="status">未找到支持的图片、视频或音频文件。</p>}

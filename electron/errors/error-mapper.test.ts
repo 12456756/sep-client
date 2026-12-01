@@ -183,7 +183,7 @@ describe('toEnvelope', () => {
   })
 
   it('maps known attachment failures to actionable copy without exposing paths', () => {
-    assert.match(toEnvelope(new Error('ATTACHMENT_TOO_LARGE')).message, /20/)
+    assert.match(toEnvelope(new Error('ATTACHMENT_TOO_LARGE')).message, /90 MiB/)
     assert.equal(toEnvelope(new Error('ATTACHMENT_REVISION_CONFLICT')).code, 'CONFLICT')
     assert.match(toEnvelope(new Error('ATTACHMENT_SESSION_EXPIRED')).message, /重新/)
     assert.equal(toEnvelope(new Error('ATTACHMENT_IMAGE_SIGNATURE_INVALID')).code, 'INVALID_ARGUMENT')

@@ -13,7 +13,6 @@ import { mediaFailureSchema, mediaFailureNeedsBillingQuery } from '../../shared/
 import { mediaReplayJobs, mediaRetryState, type MediaJobSummary } from '../../shared/media-retry'
 import { mediaExecutionFields } from '../../shared/media-execution'
 import { videoReferenceViewSchema } from '../../shared/video-references'
-import { ReferenceVideoPanel } from './ReferenceVideoPanel'
 
 
 import { useOperationFeedback } from '../feedback/use-operation-feedback'
@@ -371,7 +370,6 @@ function VideoTaskController({ taskId, retryRunId, visible = true, onSummary, pr
     {visible && presentation === 'results' && (error
       ? <p className="media-notice" role="alert">{error}</p>
       : !loaded && <p className="artifact-empty" role="status">正在读取视频成果…</p>)}
-    {visible && presentation === 'full' && view && <ReferenceVideoPanel key={taskId} taskId={taskId} runtime={view.runtime} assets={view.referenceVideos ?? []} onChanged={() => refresh(true)} />}
     {visible ? <VideoTaskContent taskId={taskId} view={view} busy={busy} pending={pending} presentation={presentation}
       onAction={(job, action) => { void run(action, api => action === 'resume' ? api.resumeVideoTracking({ taskId, jobId: job.jobId }) : api.retryVideoSave({ taskId, jobId: job.jobId })) }}
       onPreview={setPreview} onExport={exportOutput} /> : null}

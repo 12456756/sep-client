@@ -21,6 +21,18 @@ test('persists 128 attachments and rejects a 129th import', async t => {
   await assert.rejects(store.importBytes(scope, session.sessionId, Buffer.from('extra'), 'extra.txt', 'text/plain'), /ATTACHMENT_TOTAL_TOO_LARGE/)
 })
 
+test('accepts a 90 MiB file while retaining the 100 MiB total and rejecting larger files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-attachment-size-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new AttachmentStore(root)
+  const mib = 1024 * 1024
+  const session = await store.begin(scope, { kind: 'compose', composerId: 'composer-size' })
+  const file = await store.importBytes(scope, session.sessionId, new Uint8Array(90 * mib), 'large.bin', 'application/octet-stream')
+  assert.equal(file.byteLength, 90 * mib)
+  await assert.rejects(store.importBytes(scope, session.sessionId, new Uint8Array(11 * mib), 'extra.bin', 'application/octet-stream'), /ATTACHMENT_TOTAL_TOO_LARGE/)
+  await assert.rejects(store.importBytes(scope, session.sessionId, new Uint8Array(90 * mib + 1), 'oversized.bin', 'application/octet-stream'), /ATTACHMENT_TOO_LARGE/)
+})
+
 test('frozen input copy can resume after an existing identical blob but never overwrites a corrupt one', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-copy-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -48,12 +60,20 @@ test('stores bytes in an owner scoped session and verifies hash on read', async 
   assert.equal(await store.get({ ...scope, memberId: 'other' }, session.sessionId), null)
 })
 
-test('rejects symlinks and oversized imports', async () => {
+test('rejects symlink imports', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
   const source = join(root, 'source.txt')
   const link = join(root, 'link.txt')
   await (await import('node:fs/promises')).writeFile(source, 'x')
-  await (await import('node:fs/promises')).symlink(source, link)
+  try { await (await import('node:fs/promises')).symlink(source, link) }
+  catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('Windows denied creation of a file symlink')
+      return
+    }
+    throw error
+  }
   const store = new AttachmentStore(root)
   const session = await store.begin(scope, { kind: 'compose', composerId: 'composer-a' })
   await assert.rejects(store.importPath(scope, session.sessionId, link, 'paste-file'), /ATTACHMENT_NOT_REGULAR_FILE/)

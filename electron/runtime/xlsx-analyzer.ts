@@ -1,6 +1,6 @@
 import { Unzip, UnzipInflate, unzipSync, zipSync } from 'fflate'
 import type { Cell, Worksheet } from 'exceljs'
-import { attachmentImportLimits } from '../../src/shared/attachment-contracts'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import { XLSX_RESULT_BYTES, type XlsxFailure, type XlsxQuery, type XlsxResult, type XlsxSample, type XlsxScalar } from '../domain/xlsx-analysis'
 import { loadXlsxWorkbook } from './xlsx-workbook'
 
@@ -236,7 +236,7 @@ function boundedArchive(bytes: Uint8Array): Uint8Array {
 }
 
 export async function queryXlsx(bytes: Uint8Array, query: XlsxQuery): Promise<XlsxResult> {
-  if (!bytes.length || bytes.length > attachmentImportLimits.maxFileBytes) fail('XLSX_BUDGET_EXCEEDED')
+  if (!bytes.length || bytes.length > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) fail('XLSX_BUDGET_EXCEEDED')
   const range = query.operation === 'xlsx_inspect' ? undefined : parseRange(query.range)
   if (range && (range.rows > MAX_ROWS || range.cells > (query.operation === 'xlsx_read_range' ? MAX_SAMPLE_CELLS : MAX_SCAN))) fail('XLSX_BUDGET_EXCEEDED')
   let workbook: Awaited<ReturnType<typeof loadXlsxWorkbook>>['workbook']

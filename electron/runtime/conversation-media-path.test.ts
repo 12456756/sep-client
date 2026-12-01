@@ -44,7 +44,7 @@ test('reads only the mentioned, permitted, unlinked media file within the worksp
   assert.deepEqual(await read(inWorkspace, signal), { bytes: Buffer.from('test media'), ext: '.mp4', displayName: '正文.mp4', mediaType: 'video/mp4' })
   await assert.rejects(read(outside, signal), /不在当前会话可访问的工作区内/)
   for (const path of [internal, hardLink, missing]) await assert.rejects(read(path, signal), /无法读取该素材/)
-  await assert.rejects(read(large, signal), /超过 20 MiB/)
+  await assert.rejects(read(large, signal), /超过 90 MiB/)
   await assert.rejects(read(original, signal), /明确给出素材路径/)
   await assert.rejects(read(inWorkspace, AbortSignal.abort()), { name: 'AbortError' })
   const denied = bindConversationMediaPath(inWorkspace, { ...policy, deniedPaths: [inWorkspace] })
