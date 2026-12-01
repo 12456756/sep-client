@@ -673,6 +673,29 @@ for (const width of [1280, 420]) {
   })
 }
 
+test('copy menu writes only the selected message text even if the selection is cleared after opening', async t => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 800 } })
+  t.after(() => page.close())
+  await openFixture(page)
+  await seedTextClipboard(page)
+  const message = page.getByText('Image reference', { exact: true })
+  const point = await message.evaluate(element => {
+    const range = document.createRange()
+    range.setStart(element.firstChild, 6)
+    range.setEnd(element.firstChild, 15)
+    window.getSelection().addRange(range)
+    const { x, y, width, height } = range.getBoundingClientRect()
+    return { x: x + width / 2, y: y + height / 2 }
+  })
+  await page.mouse.click(point.x, point.y, { button: 'right' })
+  const copy = page.getByRole('menuitem', { name: '复制文本' })
+  await copy.waitFor()
+  await page.evaluate(() => window.getSelection().removeAllRanges())
+  await copy.click()
+  await page.context().grantPermissions(['clipboard-read'])
+  await readClipboard(() => page.evaluate(() => window.navigator.clipboard.readText()), text => text === 'reference')
+})
+
 test('copy menu writes the full message and a full-size PNG to the clipboard', async t => {
   const page = await browser.newPage({ viewport: { width: 420, height: 800 } })
   t.after(() => page.close())

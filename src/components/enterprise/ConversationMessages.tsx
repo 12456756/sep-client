@@ -67,7 +67,13 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       const message = item.message
       if (message.role === 'system') return <p className="ent-talk-sys" key={item.id}>{message.content}</p>
       const copyText = (event: React.MouseEvent<HTMLParagraphElement> | React.KeyboardEvent<HTMLParagraphElement>) => {
-        if (message.content.trim()) showMenu(event, { label: '复制文本', run: () => navigator.clipboard.writeText(message.content) })
+        if (!message.content.trim()) return
+        const paragraph = event.currentTarget
+        const selection = paragraph.ownerDocument.getSelection()
+        // Capture the selection before the menu moves focus away from the message.
+        const selected = selection && !selection.isCollapsed && paragraph.contains(selection.anchorNode) && paragraph.contains(selection.focusNode)
+          ? selection.toString() : ''
+        showMenu(event, { label: '复制文本', run: () => navigator.clipboard.writeText(selected || message.content) })
       }
       return <div className="ent-say user" key={item.id}>
         <p tabIndex={message.content.trim() ? 0 : undefined} onContextMenu={copyText} onKeyDown={copyText}>{message.content}</p>
