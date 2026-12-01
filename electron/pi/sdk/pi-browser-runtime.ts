@@ -1,29 +1,38 @@
 import { createRequire } from 'node:module'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { createConnection } from '@playwright/mcp'
-import type { Browser, BrowserContext, BrowserServer, Page } from 'playwright-core'
+import type { Browser, BrowserContext, BrowserServer, CDPSession, Page, Request, Response } from 'playwright-core'
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { BrowserAssetStore } from '../../data/browser-asset-store'
 import { prepareBrowserProfile } from '../../data/browser-profile'
-import { withTimeout } from '../../common/with-timeout'
+import { logger } from '../../common/logger'
+import { settleWithTimeout, TimeoutError, withTimeout } from '../../common/with-timeout'
 import type { McpServerConfig } from './pi-agent-runtime'
-import { createMcpRuntime, type McpRuntime, type McpToolResult } from './pi-mcp-client'
+import { createMcpRuntime, type BrowserToolFailure, type McpRuntime, type McpToolResult } from './pi-mcp-client'
 import { createBrowserWindowController, type BrowserWindowController } from './pi-browser-window'
 import type { BrowserHandoff, SharedBrowserOwner } from './pi-browser-owner'
 import { BROWSER_SAVE_ASSETS, BrowserPageAssets, createBrowserPageTools } from './pi-browser-page-tools'
 import { handoffCompletionSchema, prepareHandoffDetection } from './pi-browser-handoff'
-import { BrowserAccessGuard, browserRateLimitMessage } from './pi-browser-access-guard'
-import { isOrdinaryBrowserOrigin, isRoutineBrowserCall } from './pi-playwright-mcp'
+import { BrowserAccessGuard, type BrowserRateLimit } from './pi-browser-access-guard'
+import { createPlaywrightMcpServer, isOrdinaryBrowserOrigin, isRoutineBrowserCall } from './pi-playwright-mcp'
 import type { ScheduledToolExecution } from '../../domain/connectors'
 
 export const BROWSER_MODE_TOOL = 'mcp__playwright__browser_set_mode'
 const BROWSER_SNAPSHOT_TOOL = 'mcp__playwright__browser_snapshot'
 const BROWSER_NAVIGATE_TOOL = 'mcp__playwright__browser_navigate'
 const BROWSER_CLICK_TOOL = 'mcp__playwright__browser_click'
+const log = logger.child('pi-browser')
+const launchTimeoutMs = 12_000
+const cleanupTimeoutMs = 3_000
+const operationTimeoutMs = 90_000
+const handoffTimeoutMs = 220_000
+const transientConnectionError = /^net::ERR_(?:CONNECTION_CLOSED|CONNECTION_RESET|NETWORK_CHANGED)$/
+class BrowserLaunchError extends Error {}
+const browserLaunchMessage = '无法启动浏览器。请检查 Microsoft Edge 或 Google Chrome 是否已安装且允许启动。'
 const inlineSnapshotSchema = z.object({ depth: z.number().optional(), boxes: z.boolean().optional() }).strict()
 const simpleClick = z.object({ target: z.string().regex(/^(?:f[1-9]\d{0,8})?e[1-9]\d{0,8}$/), element: z.string().max(500).optional(),
   button: z.literal('left').optional(), doubleClick: z.literal(false).optional(), modifiers: z.tuple([]).optional() }).strict()
@@ -57,11 +66,28 @@ const modeSchema = z.object({ mode: z.enum(['background', 'visible']), purpose: 
 type BrowserMode = z.infer<typeof modeSchema>['mode']
 const require = createRequire(import.meta.url)
 // Use the MCP package's pinned browser engine, including after asar unpacking.
-const playwright = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+const browserEngine = () => createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+
+async function releaseBrowser(server?: BrowserServer, context?: BrowserContext, window?: BrowserWindowController): Promise<boolean> {
+  try {
+    if (server) {
+      const closed = await settleWithTimeout(Promise.resolve().then(() => server.close()), cleanupTimeoutMs, 'Close dedicated browser')
+      if (!closed.ok) return (await settleWithTimeout(Promise.resolve().then(() => server.kill()), cleanupTimeoutMs, 'Kill dedicated browser')).ok
+    } else if (context) {
+      const closed = await settleWithTimeout(Promise.resolve().then(() => context.close()), cleanupTimeoutMs, 'Close persistent browser context')
+      if (!closed.ok) {
+        const browser = context.browser()
+        return !!browser && (await settleWithTimeout(Promise.resolve().then(() => browser.close()), cleanupTimeoutMs, 'Close persistent browser')).ok
+      }
+    }
+    return true
+  } finally {
+    if (window) await settleWithTimeout(Promise.resolve().then(() => window.dispose()), cleanupTimeoutMs, 'Release browser window controller')
+  }
+}
 
 export class BrowserModeSession {
   readonly pageAssets = new BrowserPageAssets()
-  private readonly accessGuard = new BrowserAccessGuard()
   private browser?: Browser
   private server?: BrowserServer
   private window?: BrowserWindowController
@@ -73,11 +99,12 @@ export class BrowserModeSession {
   private disposed = false
   private opening?: Promise<BrowserContext>
   private changing?: Promise<boolean>
+  private watchedNavigation?: { url: string; failedPage?: Page; httpStatus?: number; responseLimit?: BrowserRateLimit }
   private readonly lifetime = new AbortController()
   private closingResources: Promise<void> = Promise.resolve()
 
   constructor(private readonly createWindow = createBrowserWindowController, private readonly taskStateDir?: string,
-    private readonly unattended = false) {}
+    private readonly unattended = false, private readonly accessGuard = new BrowserAccessGuard()) {}
 
   enablePersistent(): void {
     if (!this.taskStateDir || this.disposed || this.lost || (!this.persistent && (this.context || this.opening))) {
@@ -89,7 +116,85 @@ export class BrowserModeSession {
   get backgroundHidden(): boolean { return this.mode === 'background' && this.visibilityApplied }
   get unavailable(): boolean { return this.disposed || this.lost }
 
-  isRateLimited(): Promise<boolean> { return this.accessGuard.isLimited(this.context) }
+  limitForUrl(url: string): BrowserRateLimit | undefined { return this.accessGuard.limitForUrl(url) }
+  beginLease(): void { this.accessGuard.beginLease() }
+  rateLimitSnapshot(): ReadonlyMap<string, BrowserRateLimit> { return this.accessGuard.snapshot() }
+  inspectRateLimit(page?: Page): Promise<BrowserRateLimit | undefined> { return this.accessGuard.inspect(page) }
+  openedPages(): Page[] { return this.context?.pages() ?? [] }
+
+  async watchNavigation(destination: URL, signal: AbortSignal, run: () => Promise<McpToolResult>): Promise<{
+    result: McpToolResult; canRetry: boolean; blocked?: BrowserRateLimit; httpStatus?: number
+  }> {
+    destination.hash = ''
+    const attempt: NonNullable<BrowserModeSession['watchedNavigation']> = { url: destination.href }
+    const sessions: CDPSession[] = []
+    let blocked: BrowserRateLimit | undefined
+    let outcome: { result: McpToolResult; canRetry: boolean; blocked?: BrowserRateLimit; httpStatus?: number }
+    let detachTimedOut = false
+    this.watchedNavigation = attempt
+    try {
+      const limits = this.accessGuard.snapshot()
+      if (limits.size) {
+        const context = await this.getContext()
+        const pages = context.pages()
+        if (!pages.length) pages.push(await withTimeout(context.newPage(), 5_000, 'Open navigation tab'))
+        // Playwright route handlers see only the first URL of a server redirect chain.
+        for (const page of pages) {
+          signal.throwIfAborted()
+          const session = await withTimeout(context.newCDPSession(page), 5_000, 'Attach navigation guard')
+          sessions.push(session)
+          const { frameTree } = await withTimeout(session.send('Page.getFrameTree'), 5_000, 'Read navigation frame')
+          session.on('Fetch.requestPaused', event => {
+            const limit = this.limitForUrl(event.request.url)
+            if (limit && event.frameId === frameTree.frame.id) {
+              blocked = limit
+              void session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' }).catch(() => undefined)
+            } else void session.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => undefined)
+          })
+          await withTimeout(session.send('Fetch.enable', { patterns: [...limits.keys()].map(origin => ({ urlPattern: `${origin}/*`, resourceType: 'Document' as const })) }), 5_000, 'Enable navigation guard')
+        }
+      }
+      signal.throwIfAborted()
+      const result = await run()
+      const pages = this.openedPages()
+      outcome = { result, blocked: attempt.responseLimit ?? (result.details.isError ? blocked : undefined), httpStatus: attempt.httpStatus,
+        canRetry: !!attempt.failedPage && pages.length === 1 && pages[0] === attempt.failedPage && this.mode === 'background' }
+    } finally {
+      this.watchedNavigation = undefined
+      const detached = await Promise.all(sessions.map(session => settleWithTimeout(session.detach(), cleanupTimeoutMs, 'Detach navigation guard')))
+      detachTimedOut = detached.some(result => !result.ok && result.timedOut)
+      if (detachTimedOut) await this.dispose()
+    }
+    if (detachTimedOut) throw new TimeoutError('Detach navigation guard', cleanupTimeoutMs)
+    return outcome
+  }
+
+  private recordNavigationResponse(response: Response): void {
+    const attempt = this.watchedNavigation
+    const request = response.request()
+    if (!attempt || !request.isNavigationRequest() || response.status() < 400 || response.status() > 599) return
+    try {
+      const frame = request.frame()
+      if (frame !== frame.page().mainFrame()) return
+      let initial = request
+      for (let prior = initial.redirectedFrom(); prior; prior = prior.redirectedFrom()) initial = prior
+      if (initial.url() !== attempt.url) return
+      attempt.httpStatus = response.status()
+      if (response.status() === 429) attempt.responseLimit = this.limitForUrl(response.url())
+    } catch { /* A request without an accessible frame is unrelated to the current navigation. */ }
+  }
+
+  private recordTransientNavigationFailure(request: Request): void {
+    const attempt = this.watchedNavigation
+    // Require a failure on the original top-level GET, not a redirect or a resource on an already loaded page.
+    if (!attempt || request.url() !== attempt.url || request.method() !== 'GET' || !request.isNavigationRequest() ||
+        request.redirectedFrom() || request.existingResponse() || !transientConnectionError.test(request.failure()?.errorText ?? '')) return
+    try {
+      const frame = request.frame()
+      const page = frame.page()
+      if (frame === page.mainFrame()) attempt.failedPage = page
+    } catch { /* A request without an accessible frame is not eligible for replay. */ }
+  }
 
   singleBackgroundPage(url: string): Page | undefined {
     const pages = this.context?.pages()
@@ -111,56 +216,80 @@ export class BrowserModeSession {
     return !!this.context?.pages().some(page => /^https?:\/\//i.test(page.url()))
   }
 
-  async getContext(): Promise<BrowserContext> {
+  async getContext(signal?: AbortSignal): Promise<BrowserContext> {
+    signal?.throwIfAborted()
     if (this.disposed) throw new Error('Browser session is closed.')
     if (this.lost) throw new Error('Browser window was closed. Login and page state were lost; start a new browser session explicitly.')
     if (this.context && this.browser?.isConnected()) return this.context
     if (this.opening) return this.opening
-    this.opening = this.openContext()
+    this.opening = this.openContext(signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal)
     try { return await this.opening }
     finally { this.opening = undefined }
   }
 
-  private async openContext(): Promise<BrowserContext> {
+  private async openContext(signal: AbortSignal): Promise<BrowserContext> {
     await this.closingResources
-    if (this.disposed) throw new Error('Browser session is closed.')
-    const channel = process.platform === 'win32' ? 'msedge' : 'chrome'
+    signal.throwIfAborted()
+    const channels = process.platform === 'win32' ? ['msedge', 'chrome'] as const : ['chrome', 'msedge'] as const
+    let playwright: ReturnType<typeof browserEngine>
+    try { playwright = browserEngine() }
+    catch (error) { throw new BrowserLaunchError(browserLaunchMessage, { cause: error }) }
+    for (const channel of channels) {
+      signal.throwIfAborted()
+      const context = await this.openCandidate(playwright, channel, channel === channels[0], signal)
+      if (context) return context
+    }
+    throw new BrowserLaunchError(browserLaunchMessage)
+  }
+
+  private async openCandidate(playwright: ReturnType<typeof browserEngine>, channel: 'msedge' | 'chrome', primary: boolean,
+    signal: AbortSignal): Promise<BrowserContext | undefined> {
     let server: BrowserServer | undefined
     let context: BrowserContext | undefined
     let window: BrowserWindowController | undefined
     try {
+      // Never let the fallback browser open the primary browser's profile.
+      const profile = this.persistent ? await withTimeout(prepareBrowserProfile(this.taskStateDir!, primary ? undefined : channel), 5_000, 'Prepare browser profile') : undefined
+      signal.throwIfAborted()
+      // Stage the first Windows window off screen before the controller has its PID.
+      const options = { channel, headless: false, timeout: launchTimeoutMs,
+        ...(process.platform === 'win32' ? { args: ['--window-position=-32000,-32000'] } : {}) }
+      if (profile) context = await playwright.chromium.launchPersistentContext(profile, options)
+      else server = await playwright.chromium.launchServer({ ...options, host: '127.0.0.1' })
+      signal.throwIfAborted()
       let browser: Browser | null
       let pid: number | undefined
-      if (this.persistent) {
-        const profile = await prepareBrowserProfile(this.taskStateDir!)
-        context = await playwright.chromium.launchPersistentContext(profile, { channel, headless: false, timeout: 20_000 })
+      if (context) {
         browser = context.browser()
         if (!browser) throw new Error('Persistent browser is unavailable.')
-        const cdp = await browser.newBrowserCDPSession()
+        const cdp = await withTimeout(browser.newBrowserCDPSession(), 5_000, 'Connect to dedicated browser')
         try {
           const { processInfo } = await withTimeout(cdp.send('SystemInfo.getProcessInfo'), 5_000, 'Resolve dedicated browser process')
           pid = processInfo.find(process => process.type === 'browser')?.id
-        } finally { await cdp.detach().catch(() => undefined) }
-      } else {
-        server = await playwright.chromium.launchServer({ channel, headless: false, host: '127.0.0.1', timeout: 20_000 })
+        } finally { await settleWithTimeout(cdp.detach(), cleanupTimeoutMs, 'Detach dedicated browser connection') }
+      } else if (server) {
         pid = server.process().pid
-        browser = await playwright.chromium.connect(server.wsEndpoint())
-        context = await browser.newContext(this.unattended ? { serviceWorkers: 'block' } : {})
-      }
-      if (this.unattended) await context.route('**/*', async route => {
+        browser = await playwright.chromium.connect(server.wsEndpoint(), { timeout: 5_000 })
+        context = await withTimeout(browser.newContext(this.unattended ? { serviceWorkers: 'block' } : {}), 5_000, 'Create isolated browser context')
+      } else throw new Error('Dedicated browser server is unavailable.')
+      if (this.unattended) await withTimeout(context.route('**/*', async route => {
         if (ordinaryPage(route.request().url())) await route.continue()
         else await route.abort('blockedbyclient')
-      })
+      }), 5_000, 'Install browser navigation guard')
       if (!pid) throw new Error('Dedicated browser process is unavailable.')
       window = this.createWindow(pid)
-      this.accessGuard.observe(context)
       await withTimeout(this.pageAssets.observe(context), 5_000, 'Observe browser media')
-      if (this.disposed) throw new Error('Browser session is closed.')
+      const applied = await withTimeout(window.setVisible(this.mode === 'visible'), 15_000, 'Set browser window visibility')
+      signal.throwIfAborted()
+      if (!browser.isConnected()) throw new Error('Dedicated browser disconnected before it was ready.')
+      this.accessGuard.observe(context)
+      context.on('response', response => this.recordNavigationResponse(response))
+      if (this.unattended) context.on('requestfailed', request => this.recordTransientNavigationFailure(request))
       this.server = server
       this.window = window
       this.browser = browser
       this.context = context
-      this.visibilityApplied = await window.setVisible(this.mode === 'visible')
+      this.visibilityApplied = applied
       const openedContext = context
       openedContext.on('page', page => {
         page.once('close', () => {
@@ -183,10 +312,12 @@ export class BrowserModeSession {
       })
       return context
     } catch (error) {
-      if (server) await server.close().catch(() => undefined)
-      else await context?.close().catch(() => undefined)
-      await window?.dispose()
-      throw error
+      if (!await releaseBrowser(server, context, window)) {
+        this.retireAfterFailedCleanup()
+        throw new BrowserLaunchError('浏览器启动失败，且无法确认本次启动的进程已关闭。请检查浏览器进程后再试。', { cause: error })
+      }
+      signal.throwIfAborted()
+      log.warn('Dedicated browser did not become ready', { channel })
     }
   }
 
@@ -201,11 +332,11 @@ export class BrowserModeSession {
     signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal
     signal?.throwIfAborted()
     if (this.disposed) throw new Error('Browser session is closed.')
-    await this.getContext()
+    await this.getContext(signal)
     signal.throwIfAborted()
     if (mode === this.mode && this.visibilityApplied) return false
     this.mode = mode
-    const applied = await this.window!.setVisible(mode === 'visible')
+    const applied = await withTimeout(this.window!.setVisible(mode === 'visible'), 15_000, 'Set browser window visibility')
     signal.throwIfAborted()
     if (mode === 'visible' && !applied) throw new Error('Browser window could not be shown.')
     this.visibilityApplied = applied
@@ -226,16 +357,21 @@ export class BrowserModeSession {
     this.browser = undefined
     this.context = undefined
     this.closingResources = this.closingResources.catch(() => undefined).then(async () => {
-      try { if (server) await server.close(); else await context?.close() } finally { await window?.dispose() }
+      if (!await releaseBrowser(server, context, window)) this.retireAfterFailedCleanup()
     })
     return this.closingResources
+  }
+
+  private retireAfterFailedCleanup(): void {
+    this.disposed = true
+    this.lifetime.abort()
+    log.warn('Dedicated browser could not be confirmed closed')
   }
 
   async dispose(): Promise<void> {
     this.disposed = true
     this.lifetime.abort()
-    await this.opening?.catch(() => undefined)
-    await this.changing?.catch(() => undefined)
+    if (this.opening) await settleWithTimeout(this.opening, cleanupTimeoutMs, 'Wait for browser startup cancellation')
     await this.close()
   }
 }
@@ -251,19 +387,29 @@ export async function createHostMcpRuntime(
   scheduledExecution?: ScheduledToolExecution,
 ): Promise<McpRuntime> {
   if (!builtinBrowser) return createMcpRuntime(servers, workspaceDir, fetches)
-  if (owner) {
-    const browserServers = servers.filter(server => server.name === 'playwright')
-    const otherServers = servers.filter(server => server.name !== 'playwright')
-    const browser = await owner.acquire(JSON.stringify([workspaceDir, browserArtifactTaskId, browserTaskStateDir]),
-      handoff => createHostMcpRuntime(browserServers, workspaceDir, true, undefined, handoff, undefined, browserArtifactTaskId, browserTaskStateDir), waitForHuman)
-    try {
-      const other = await createMcpRuntime(otherServers, workspaceDir, fetches)
-      return { builtinBrowser: true, browserRoutineAccess: browser.browserRoutineAccess, browserSnapshotApproval: browser.browserSnapshotApproval, tools: [...browser.tools, ...other.tools],
-        permissions: new Map([...browser.permissions, ...other.permissions]),
-        dispose: async () => { try { await other.dispose() } finally { await browser.dispose() } } }
-    } catch (error) { await browser.dispose(); throw error }
+  const browserServers = servers.filter(server => server.name === 'playwright')
+  const other = await createMcpRuntime(servers.filter(server => server.name !== 'playwright'), workspaceDir, fetches)
+  try {
+    const createBrowser = (handoff?: BrowserHandoff, accessGuard?: BrowserAccessGuard) => createBuiltinBrowserRuntime(browserServers.length ? browserServers : [createPlaywrightMcpServer()],
+      workspaceDir, handoff, browserArtifactTaskId, browserTaskStateDir, scheduledExecution, accessGuard)
+    const browser = owner ? await owner.acquire(JSON.stringify([workspaceDir, browserArtifactTaskId, browserTaskStateDir]), createBrowser, waitForHuman)
+      : await createBrowser(waitForHuman)
+    return { ...browser, tools: [...browser.tools, ...other.tools], permissions: new Map([...browser.permissions, ...other.permissions]),
+      dispose: async () => { try { await other.dispose() } finally { await browser.dispose() } } }
+  } catch (error) {
+    // Only the optional built-in browser degrades. Configured MCP servers still fail normally.
+    log.warn('Built-in browser tools unavailable for this session', { errorType: error instanceof TimeoutError ? 'timeout' : 'initialization' })
+    return { ...other, browserUnavailable: true }
   }
-  const browser = new BrowserModeSession(undefined, browserTaskStateDir, !!scheduledExecution)
+}
+
+async function createBuiltinBrowserRuntime(
+  servers: readonly McpServerConfig[], workspaceDir: string, waitForHuman?: BrowserHandoff,
+  browserArtifactTaskId?: string, browserTaskStateDir?: string, scheduledExecution?: ScheduledToolExecution,
+  accessGuard?: BrowserAccessGuard,
+): Promise<McpRuntime> {
+  const browser = new BrowserModeSession(undefined, browserTaskStateDir, !!scheduledExecution, accessGuard)
+  const { createConnection } = await import('@playwright/mcp')
   const server = await createConnection({ browser: { isolated: false }, imageResponses: 'omit',
     snapshot: { mode: 'full' }, codegen: 'none', webmcp: false,
     timeouts: { navigation: 20_000, action: 5_000 },
@@ -277,11 +423,13 @@ export async function createHostMcpRuntime(
   const dispose = (): Promise<void> => closing ??= (async () => {
     lifetime.abort()
     try { await runtime?.dispose() }
-    finally { try { await server.close() } finally { await browser.dispose() } }
+    finally {
+      await Promise.all([settleWithTimeout(server.close(), cleanupTimeoutMs, 'Close browser MCP server'), browser.dispose()])
+    }
   })()
   try {
-    await server.connect(serverTransport)
-    runtime = await createMcpRuntime(servers, workspaceDir, fetches, new Map([['playwright', { client, transport }]]))
+    await withTimeout(server.connect(serverTransport), cleanupTimeoutMs, 'Connect browser MCP server')
+    runtime = await createMcpRuntime(servers, workspaceDir, undefined, new Map([['playwright', { client, transport }]]))
     const active = runtime
     let tail = Promise.resolve()
     let lastNavigation: { url: string; page: Page; at: number } | undefined
@@ -313,19 +461,47 @@ export async function createHostMcpRuntime(
         detachSnapshotGrant = undefined
       },
     }
-    const checkRateLimit = async (signal: AbortSignal): Promise<boolean> => {
-      signal.throwIfAborted()
-      const limited = await browser.isRateLimited()
-      signal.throwIfAborted()
-      return limited
-    }
-    const rateLimited = (toolName: string): McpToolResult => ({ content: [{ type: 'text', text: browserRateLimitMessage }],
-      details: { serverName: 'playwright', toolName, isError: true } })
+    const rateLimited = (toolName: string, limit: BrowserRateLimit): McpToolResult => ({
+      content: [{ type: 'text', text: `${limit.origin} 提示访问频繁，已停止本轮对该站点的自动访问。请勿重试该站点；仍可使用其他独立来源。` }],
+      details: { serverName: 'playwright', toolName, isError: true, browserRateLimit: limit },
+    })
     const serial = <T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> => {
       const result = tail.then(() => { signal?.throwIfAborted(); return run() })
       tail = result.then(() => undefined, () => undefined)
       return result
     }
+    let poisoned = false
+    const browserFailure = (toolName: string, text: string, closed = false, uncertain = false, failure?: BrowserToolFailure): McpToolResult => ({ content: [{ type: 'text', text }],
+      details: { serverName: 'playwright', toolName, isError: true, ...(closed ? { browserSessionClosed: true } : {}),
+        ...(uncertain ? { executionUncertain: true } : {}), ...(failure ? { browserFailure: failure } : {}) } })
+    const runBrowserTool = (toolName: string, signal: AbortSignal | undefined, timeoutMs: number, run: (operationSignal: AbortSignal) => Promise<McpToolResult>) => serial(signal, async () => {
+      if (poisoned || lifetime.signal.aborted) return browserFailure(toolName, '浏览器会话已关闭，请勿重复提交此前的操作。', true)
+      if (browser.unavailable && toolName !== 'browser_close') return browserFailure(toolName, 'Browser session is closed. Do not reopen or retry automatically.', true)
+      const deadline = new AbortController()
+      const operationSignal = AbortSignal.any([deadline.signal, lifetime.signal, ...(signal ? [signal] : [])])
+      const timer = setTimeout(() => deadline.abort(new TimeoutError('Browser operation', timeoutMs)), timeoutMs)
+      let onAbort: (() => void) | undefined
+      try {
+        return await Promise.race([run(operationSignal), new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(operationSignal.reason)
+          if (operationSignal.aborted) onAbort()
+          else operationSignal.addEventListener('abort', onAbort, { once: true })
+        })])
+      } catch (error) {
+        if (error instanceof BrowserLaunchError && !operationSignal.aborted) return browserFailure(toolName, error.message, browser.unavailable, false, 'browser-launch-failed')
+        if (!operationSignal.aborted && !(error instanceof TimeoutError)) throw error
+        poisoned = true
+        deadline.abort(error)
+        await browser.dispose()
+        if (toolName !== 'browser_set_mode') signal?.throwIfAborted()
+        const timedOut = !signal?.aborted && !lifetime.signal.aborted && error instanceof TimeoutError
+        return browserFailure(toolName, '浏览器操作超时或已取消，会话已关闭，操作结果可能未能确认，请勿自动重试。', true, true,
+          timedOut ? 'browser-session-timeout' : undefined)
+      } finally {
+        clearTimeout(timer)
+        if (onAbort) operationSignal.removeEventListener('abort', onAbort)
+      }
+    })
     const navigate = active.tools.find(tool => tool.name === BROWSER_NAVIGATE_TOOL)
     const linkClaims = new Map<string, { page: Page; source: string; target: string; href: string }>()
     const browserRoutineAccess: NonNullable<McpRuntime['browserRoutineAccess']> = {
@@ -335,7 +511,7 @@ export async function createHostMcpRuntime(
         const page = browser.routinePage()
         if (!navigate || !page || !parsed.success || linkClaims.size >= 64 || linkClaims.has(id)) return false
         const source = page.url(), { target } = parsed.data
-        const href = await ordinaryLinkDestination(page, target)
+        const href = await withTimeout(ordinaryLinkDestination(page, target), 1_000, 'Resolve browser link').catch(() => undefined)
         if (!href || lifetime.signal.aborted || signal?.aborted || browser.routinePage() !== page || page.url() !== source) return false
         linkClaims.set(id, { page, source, target, href })
         return true
@@ -345,12 +521,21 @@ export async function createHostMcpRuntime(
     const listTabs = active.tools.find(tool => tool.name === 'mcp__playwright__browser_tabs')
     const inputVersions = new WeakMap<Page, number>()
     const currentPage = async (id: string, signal: AbortSignal) => {
+      const context = await browser.getContext(signal)
       const tabs = await listTabs?.execute(id, { action: 'list' }, signal)
       const matches = tabs?.content.flatMap(item => [...item.text.matchAll(/^- (\d+): \(current\) (.*)$/gm)])
       if (tabs?.details.isError || matches?.length !== 1) throw new Error('No unique active page.')
-      const page = (await browser.getContext()).pages()[Number(matches[0][1])]
+      const page = context.pages()[Number(matches[0][1])]
       if (!page || !/^https?:\/\//i.test(page.url()) || !matches[0][2].endsWith(`](${page.url()})`)) throw new Error('Active page changed.')
       return page
+    }
+    const inspectCurrentLimit = async (id: string, signal: AbortSignal, page?: Page) => {
+      signal.throwIfAborted()
+      const pages = browser.openedPages()
+      const selected = page ?? (pages.length <= 1 ? pages[0] : await currentPage(id, signal).catch(() => undefined))
+      const limit = await withTimeout(browser.inspectRateLimit(selected), 5_000, 'Inspect browser access limit')
+      signal.throwIfAborted()
+      return limit
     }
     const modeTool: McpRuntime['tools'][number] = {
       name: BROWSER_MODE_TOOL, label: '切换浏览器显示',
@@ -361,8 +546,7 @@ export async function createHostMcpRuntime(
         ...(browserTaskStateDir ? { profile: { type: 'string', enum: ['persistent'], description: 'Opt in before opening any page. Use with mode background, then verify site login.' } } : {}),
       }, required: ['mode'], additionalProperties: false }),
       executionMode: 'sequential',
-      execute: async (_id, input, signal): Promise<McpToolResult> => serial(signal, async () => {
-        const operationSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+      execute: async (_id, input, signal): Promise<McpToolResult> => runBrowserTool('browser_set_mode', signal, handoffTimeoutMs, async operationSignal => {
         const parsed = modeSchema.safeParse(input)
         const result = (text: string, isError = false, closed = false): McpToolResult => ({ content: [{ type: 'text', text }],
           details: { serverName: 'playwright', toolName: 'browser_set_mode', isError, ...(closed ? { browserSessionClosed: true as const } : {}) } })
@@ -376,7 +560,6 @@ export async function createHostMcpRuntime(
           : detection?.evidence === 'page-marker' ? 'The page showed the expected completion marker. Login status was not independently verified.'
             : 'Login status could not be confirmed.'
         try {
-          if (await checkRateLimit(operationSignal)) return rateLimited('browser_set_mode')
           lastNavigation = undefined
           if (parsed.data.mode === 'visible') browserSnapshotApproval.reset()
           const epoch = approvalEpoch
@@ -388,6 +571,8 @@ export async function createHostMcpRuntime(
           if (handoff && !browser.hasNavigatedPage()) return result('No target website is open. Navigate to the intended login page before requesting handoff; do not show a blank window.', true)
           page = handoff ? await currentPage(_id, operationSignal).catch(() => undefined) : undefined
           if (handoff && !page) return result('Select the target website tab before requesting login; the current tab is blank or unavailable.', true)
+          const blocked = page && await inspectCurrentLimit(_id, operationSignal, page)
+          if (blocked) return rateLimited('browser_set_mode', blocked)
           detection = page && await prepareHandoffDetection(page, parsed.data.completion)
           const switchMode = (mode: BrowserMode) => browser.setMode(mode, operationSignal)
           await switchMode(parsed.data.mode)
@@ -420,9 +605,9 @@ export async function createHostMcpRuntime(
             }
             if (page.isClosed()) throw new Error('Handed-off page closed.')
             await switchMode('background')
-            const limited = await checkRateLimit(operationSignal)
+            const limited = await inspectCurrentLimit(_id, operationSignal, page)
             if (page.isClosed() || browser.unavailable) throw new Error('Handed-off page closed.')
-            if (limited) return rateLimited('browser_set_mode')
+            if (limited) return rateLimited('browser_set_mode', limited)
             if (epoch === approvalEpoch && origin && pageOrigin(page) === origin && browser.singleBackgroundPage(page.url()) === page) {
               const grantedPage = page
               snapshotGrant = { page: grantedPage, origin }
@@ -436,8 +621,9 @@ export async function createHostMcpRuntime(
           if (parsed.data.mode === 'visible' && !handoff) return result('Browser window remains visible for the user to watch automated actions. Read a fresh snapshot. Use a manual handoff before the user edits the page; use background when observation ends. Window visibility does not authorize business submissions.')
           const nextStep = detection?.evidence === 'site-login' ? 'Login was confirmed. Read a fresh snapshot before continuing.'
             : 'Read a fresh snapshot and verify login if needed.'
-          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; the original browser window remains visible.'}${parsed.data.profile ? ' Conversation persistent profile enabled.' : ''} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
-        } catch {
+          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; browser window visibility could not be confirmed.'}${parsed.data.profile ? ' Conversation persistent profile enabled.' : ''} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
+        } catch (error) {
+          if (error instanceof BrowserLaunchError || error instanceof TimeoutError) throw error
           detection?.dispose()
           const pageClosed = handoff && !operationSignal.aborted && !!page && (page.isClosed() || browser.unavailable)
           await browser.dispose().catch(() => undefined)
@@ -447,7 +633,8 @@ export async function createHostMcpRuntime(
         } finally { detection?.dispose() }
       }),
     }
-    const tools = active.tools.map(tool => ({ ...tool, execute: (...args: Parameters<typeof tool.execute>) => tool.name.startsWith('mcp__playwright__') ? serial(args[2], async () => {
+    const tools = active.tools.map(tool => ({ ...tool, execute: (...args: Parameters<typeof tool.execute>) => tool.name.startsWith('mcp__playwright__')
+      ? runBrowserTool(tool.name.slice('mcp__playwright__'.length), args[2], operationTimeoutMs, async signal => {
       const name = tool.name.slice('mcp__playwright__'.length)
       const link = tool.name === BROWSER_CLICK_TOOL ? linkClaims.get(args[0]) : undefined
       if (link) linkClaims.delete(args[0])
@@ -459,15 +646,17 @@ export async function createHostMcpRuntime(
         content: [{ type: 'text' as const, text: 'Browser session is closed.' }],
         details: { serverName: 'playwright', toolName: name, isError: true, browserSessionClosed: true as const },
       }
-      const signal = args[2] ? AbortSignal.any([args[2], lifetime.signal]) : lifetime.signal
       if (scheduledExecution?.isActive && !await scheduledExecution.isActive(signal)) return {
         content: [{ type: 'text' as const, text: '本次定时任务已停止，未执行浏览器操作。' }],
         details: { serverName: 'playwright', toolName: name, isError: true },
       }
-      if (name !== 'browser_close' && await checkRateLimit(signal)) return rateLimited(name)
+      const url = name === 'browser_navigate' && typeof args[1].url === 'string' ? args[1].url : undefined
+      const targetUrl = url ?? link?.href
+      const pageOperation = name !== 'browser_close' && name !== 'browser_tabs'
+      const blocked = targetUrl ? browser.limitForUrl(targetUrl) : pageOperation ? await inspectCurrentLimit(args[0], signal, claim?.page) : undefined
+      if (blocked) return rateLimited(name, blocked)
       signal.throwIfAborted()
       if (claim && (claim !== currentSnapshotGrant() || !inlineSnapshotSchema.safeParse(args[1]).success)) return snapshotScopeChanged()
-      const url = name === 'browser_navigate' && typeof args[1].url === 'string' ? args[1].url : undefined
       if (url && lastNavigation?.url === url && performance.now() - lastNavigation.at < 10_000
         && lastNavigation.page === browser.singleBackgroundPage(url)) {
         return { content: [{ type: 'text' as const, text: 'The same URL was just opened. No new network request was sent. Reuse the previous navigation result; read the current page only if its state may have changed.' }],
@@ -481,11 +670,14 @@ export async function createHostMcpRuntime(
           details: { serverName: 'playwright', toolName: name, isError: true } }
       }
       signal.throwIfAborted()
+      // Start in the host so typed startup failures are not flattened into MCP text.
+      if (name !== 'browser_close') await browser.getContext(signal)
       const input = args[1]
       const updateInput = name === 'browser_fill_form' || name === 'browser_select_option' || name === 'browser_type' && input.submit !== true
       const maySubmit = name === 'browser_click' || name === 'browser_press_key' || name === 'browser_handle_dialog' ||
         name === 'browser_type' && input.submit === true
       const pageBefore = scheduledExecution && (maySubmit || updateInput) ? await currentPage(args[0], signal).catch(() => undefined) : undefined
+      const previousLimits = targetUrl ? browser.rateLimitSnapshot() : undefined
       const invoke = () => link && navigate ? navigate.execute(args[0], { url: link.href }, signal) : tool.execute(args[0], input, signal)
       let result: McpToolResult
       if (scheduledExecution && maySubmit && !link) {
@@ -501,13 +693,40 @@ export async function createHostMcpRuntime(
           serverName: 'playwright', toolName: name, isError: outcome.isError,
           ...(outcome.executionUncertain ? { executionUncertain: true as const } : {}),
         } }
+      } else if (targetUrl && URL.canParse(targetUrl) && /^https?:\/\//i.test(targetUrl)) {
+        const destination = new URL(targetUrl)
+        let attempt = await browser.watchNavigation(destination, signal, invoke)
+        if (scheduledExecution && url && destination.protocol === 'https:' && isRoutineBrowserCall(tool.name, input) &&
+            attempt.canRetry && attempt.result.details.isError && !attempt.result.details.executionUncertain &&
+            !attempt.blocked && !attempt.httpStatus && !browser.unavailable && !browser.limitForUrl(url)) {
+          await delay(350, undefined, { signal })
+          const stillActive = !scheduledExecution.isActive || await scheduledExecution.isActive(signal)
+          signal.throwIfAborted()
+          if (stillActive && !browser.unavailable && !browser.limitForUrl(url)) attempt = await browser.watchNavigation(destination, signal, invoke)
+        }
+        result = attempt.result
+        if (!result.details.executionUncertain && attempt.blocked) return rateLimited(name, attempt.blocked)
+        if (!result.details.executionUncertain && attempt.httpStatus && attempt.httpStatus !== 429) {
+          result = { content: [{ type: 'text', text: `资料页面不可用（HTTP ${attempt.httpStatus}）。可在授权范围内改用其他来源。` }],
+            details: { ...result.details, isError: true, browserHttpStatus: attempt.httpStatus } }
+        }
       } else result = await invoke()
+      if (link) result.details.toolName = name
       if (pageBefore && updateInput && !result.details.isError) inputVersions.set(pageBefore, (inputVersions.get(pageBefore) ?? 0) + 1)
       // A cancelled upstream action may still run. Close this isolated browser before another call.
-      if (result.details.executionUncertain) await browser.dispose()
+      if (result.details.executionUncertain) {
+        poisoned = true
+        await browser.dispose()
+      }
       else if (tool.name === 'mcp__playwright__browser_close' && !result.details.isError) await browser.close()
       if (browser.unavailable) result.details.browserSessionClosed = true
-      if (name !== 'browser_close' && !result.details.browserSessionClosed && await checkRateLimit(signal)) return rateLimited(name)
+      if (pageOperation && !result.details.browserSessionClosed) {
+        // A failed cross-site navigation can leave the previous site's document in place.
+        const targetLimit = targetUrl ? browser.limitForUrl(targetUrl) : undefined
+        if (targetLimit) return rateLimited(name, targetLimit)
+        const currentLimit = await inspectCurrentLimit(args[0], signal, claim?.page)
+        if (currentLimit && previousLimits?.get(currentLimit.origin) !== currentLimit) return rateLimited(name, currentLimit)
+      }
       if (claim && !result.details.browserSessionClosed && currentSnapshotGrant() !== claim) return snapshotScopeChanged()
       if (name === 'browser_close' || name === 'browser_tabs') browserSnapshotApproval.reset()
       const page = url && !result.details.isError ? browser.singleBackgroundPage(url) : undefined
@@ -519,16 +738,18 @@ export async function createHostMcpRuntime(
     }).then(result => scheduledExecution && isRoutineBrowserCall(tool.name, args[1])
       ? { ...result, details: { ...result.details, scheduledReadOnly: true as const } } : result) : tool.execute(...args) }))
     const pageTools = listTabs ? createBrowserPageTools({
-      currentPage: () => currentPage('current-tab', lifetime.signal),
+      currentPage: signal => withTimeout(currentPage('current-tab', signal), 35_000, 'Resolve active browser page'),
       assets: browser.pageAssets,
       store: browserArtifactTaskId ? new BrowserAssetStore(workspaceDir, browserArtifactTaskId) : undefined,
-      lifetime: lifetime.signal, serial,
-      checkAccess: async signal => {
+      lifetime: lifetime.signal, serial, runBrowserTool: (name, signal, run) => runBrowserTool(name, signal, operationTimeoutMs, run),
+      checkAccess: async (toolName, signal) => {
         lastNavigation = undefined
-        return await checkRateLimit(signal) ? browserRateLimitMessage : undefined
+        const limited = await inspectCurrentLimit('current-tab', signal)
+        return limited ? rateLimited(toolName, limited) : undefined
       },
     }) : []
-    return { builtinBrowser: true, browserRoutineAccess, browserSnapshotApproval, tools: [...tools, modeTool, ...pageTools], permissions: new Map([...active.permissions,
+    return { builtinBrowser: true, beginBrowserLease: () => { browser.beginLease(); lastNavigation = undefined },
+      browserRoutineAccess, browserSnapshotApproval, tools: [...tools, modeTool, ...pageTools], permissions: new Map([...active.permissions,
       [BROWSER_MODE_TOOL, 'confirm-each' as const],
       ...pageTools.map(tool => [tool.name, tool.name === BROWSER_SAVE_ASSETS ? 'confirm-each' : 'auto-approve'] as const)]), dispose }
   } catch (error) { await dispose(); throw error }

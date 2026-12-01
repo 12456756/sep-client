@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
-import { createPackage } from '@electron/asar'
+import { createPackageWithOptions } from '@electron/asar'
 import { verifyAfterPack, verifyPackagedRuntime } from './verify-packaged-runtime.mjs'
 
 const provider = '@earendil-works/pi-ai'
@@ -21,7 +21,8 @@ process.parentPort.on('message', ({ data }) => {
   process.parentPort.postMessage(valid ? { status: 'ready', text: 'A1: packaged-xlsx-probe' } : { error: 'INVALID_INPUT' })
 })`
 
-async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production', documentSource = documentWorker } = {}) {
+async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production',
+  documentSource = documentWorker, browser = 'ready' } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'sep-packaged-runtime-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const app = join(directory, 'app')
@@ -39,10 +40,17 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
     exports: { './api/*': { import: './dist/api/*.js' } },
   }))
   await writeFile(join(providerRoot, 'dist/api/openai-completions.js'), source)
+  const mcpRoot = join(app, 'node_modules/@playwright/mcp')
+  const browserCore = join(mcpRoot, 'node_modules/playwright-core')
+  await mkdir(browserCore, { recursive: true })
+  await writeFile(join(mcpRoot, 'package.json'), JSON.stringify({ exports: { '.': './index.js', './package.json': './package.json' } }))
+  await writeFile(join(mcpRoot, 'index.js'), 'exports.createConnection = () => {}')
+  await writeFile(join(mcpRoot, 'cli.js'), 'module.exports = {}')
+  if (browser !== 'missing-core') await writeFile(join(browserCore, 'index.js'), 'exports.chromium = { launchServer() {} }')
   const resources = join(directory, 'resources')
   await mkdir(resources)
   const archive = join(resources, 'app.asar')
-  const output = await createPackage(app, archive)
+  const output = await createPackageWithOptions(app, archive, browser === 'packed-only' ? {} : { unpack: '**/node_modules/@playwright/mcp/**' })
   await finished(output)
   return { archive, directory, resources }
 }
@@ -53,12 +61,21 @@ test('imports a packaged provider with Electron, including Chinese and spaced ar
   await mkdir(destination)
   const moved = join(destination, 'app.asar')
   await rename(archive, moved)
+  await rename(`${archive}.unpacked`, `${moved}.unpacked`)
   const result = await verifyPackagedRuntime(moved)
   assert.equal(result.version, '0.2.0')
   assert.equal(result.module, `${provider}/api/openai-completions`)
+  assert.equal(result.browser, 'ready')
   assert.equal(result.xlsx, 'ready')
   assert.equal(result.xlsxAnalysis, 'ready')
   assert.match(result.electron, /^33\./)
+})
+
+test('rejects a browser runtime with a missing engine or a missing unpacked CLI', async t => {
+  const noEngine = await fixture(t, { browser: 'missing-core' })
+  await assert.rejects(verifyPackagedRuntime(noEngine.archive), /Cannot find module 'playwright-core'/)
+  const packedOnly = await fixture(t, { browser: 'packed-only' })
+  await assert.rejects(verifyPackagedRuntime(packedOnly.archive), /Missing unpacked browser runtime file/)
 })
 
 test('rejects the released nested-only dependency layout even when development has a root copy', async t => {
@@ -121,6 +138,7 @@ test('afterPack verifies the target archive for macOS and Windows layouts', asyn
       const resources = join(directory, 'Client.app/Contents/Resources')
       await mkdir(resources, { recursive: true })
       await rename(archive, join(resources, 'app.asar'))
+      await rename(`${archive}.unpacked`, join(resources, 'app.asar.unpacked'))
     }
     await verifyAfterPack({ appOutDir: directory, electronPlatformName: platform, packager: { appInfo: { productFilename: 'Client' } } })
   }

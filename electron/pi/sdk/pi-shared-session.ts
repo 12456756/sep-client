@@ -8,6 +8,7 @@ import { SharedBrowserOwner } from './pi-browser-owner'
  */
 export class SharedPiSession {
   private browserPolicyKey?: string
+  private browserLeaseRevision = 0
   private session: PiAgentSession | null = null
   private sessionFile: string | null = null
   private vision: boolean | null = null
@@ -40,7 +41,7 @@ export class SharedPiSession {
     return this.enqueue(async () => {
       if (this.disposed) throw new Error('Shared Pi session adapter has been disposed.')
       this.browserOwner.resume()
-      if (this.session && this.browserPolicyKey !== this.browserPolicy(config)) await this.disposeCurrent()
+      if (this.session && (this.browserPolicyKey !== this.browserPolicy(config) || this.browserLeaseRevision !== this.browserOwner.revision)) await this.disposeCurrent()
       // The registered media schema is fixed for the lifetime of the AgentSession.
       const sameLocalMedia = !!this.localMediaBinding === !!config.localMedia &&
         this.localMediaBinding?.pathImport === config.localMedia?.pathImport
@@ -50,6 +51,7 @@ export class SharedPiSession {
         if (this.scheduleBinding && config.conversationSchedule) this.scheduleBinding.submit = config.conversationSchedule
         if (this.scheduleManagementBinding && config.conversationScheduleManagement) this.scheduleManagementBinding.manage = config.conversationScheduleManagement
         if (this.approvalBinding) this.approvalBinding.authorize = config.authorizeTool
+        this.browserOwner.beginTurn()
         return this.session
       }
       if (this.session) await this.disposeCurrent()
@@ -59,6 +61,7 @@ export class SharedPiSession {
         resumeSessionFile: this.sessionFile ?? config.resumeSessionFile,
       })
       this.session = session
+      this.browserLeaseRevision = this.browserOwner.revision
       this.modelId = config.modelId
       this.vision = config.vision ?? null
       this.connectorRevision = config.connectorBinding?.revision
@@ -76,6 +79,7 @@ export class SharedPiSession {
       await this.disposeCurrent()
       const session = await this.runtime.createSession({ ...this.bindTurn(config), browserOwner: this.browserOwner, resumeSessionFile: resumeSessionFile ?? undefined })
       this.session = session
+      this.browserLeaseRevision = this.browserOwner.revision
       this.modelId = config.modelId
       this.vision = config.vision ?? null
       this.connectorRevision = config.connectorBinding?.revision

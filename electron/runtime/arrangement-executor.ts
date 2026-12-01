@@ -111,6 +111,15 @@ type NodeExecutionResult =
   | { ok: true; nodeId: string; output: string | null; completion: ArrangementNodeEvent }
   | { ok: false; nodeId: string; error: string; terminal: boolean; failure: ArrangementNodeEvent; inputRequest?: ArrangementInputRequest; employeeReplacement?: Omit<ArrangementEmployeeReplacement, 'status' | 'updatedAt'>; repair?: { nodeId: string; issues: DeliveryIssue[] } }
 
+const browserIssues = new Map([
+  ['browser-rate-limited', { code: 'BROWSER_RATE_LIMITED', reason: '网站限制了自动访问' }],
+  ['browser-http-error', { code: 'BROWSER_HTTP_ERROR', reason: '资料网站返回了错误页面' }],
+  ['browser-network-error', { code: 'BROWSER_NETWORK_ERROR', reason: '浏览器无法连接到资料网站' }],
+  ['browser-launch-failed', { code: 'BROWSER_LAUNCH_FAILED', reason: '本机浏览器启动失败' }],
+  ['browser-session-timeout', { code: 'BROWSER_SESSION_TIMEOUT', reason: '浏览器会话操作超时' }],
+  ['browser-initialization-failed', { code: 'BROWSER_INITIALIZATION_FAILED', reason: '内置浏览器工具初始化失败' }],
+])
+
 class ArrangementInputRequiredError extends Error {
   constructor(readonly request: ArrangementInputRequest) { super('Media specifications require user input.') }
 }
@@ -531,6 +540,7 @@ export class ArrangementExecutor {
     let mediaSession: ArrangementMediaSession | undefined
     let terminalMediaFailure: unknown
     let scheduledAccessError: ScheduledPathDeniedError | undefined
+    let browserIssue: { code: string; reason: string } | undefined
     let diagnosticPhase: DiagnosticPhase = 'node-setup'
     const mediaEvidence = this.options.arrangementDiagnostics ? trackMediaToolFailureEvidence() : undefined
     const requiresMediaBridge = !!node.mediaRequirements?.length ||
@@ -830,6 +840,14 @@ export class ArrangementExecutor {
           return { continueWith: result.continueWith }
         } } : {}),
         onEvent: async event => {
+          if (event.type === 'tool_execution_end') {
+            const result = event.data as { toolName?: unknown; success?: unknown; failureReason?: unknown } | null
+            // A successful navigation is not evidence: login walls and unrelated pages can return HTTP 200.
+            if (result?.success === false && typeof result.failureReason === 'string') browserIssue = browserIssues.get(result.failureReason) ?? browserIssue
+          }
+          if (event.type === 'browser_tool_unavailable' && (event.data as { reason?: unknown } | null)?.reason === 'browser-initialization-failed') {
+            browserIssue ??= browserIssues.get('browser-initialization-failed')
+          }
           if (plan.scheduledOrigin && !scheduledAccessError && event.type === 'tool_call_blocked') {
             const reason = (event.data as { reason?: unknown } | null)?.reason
             if (reason === 'path-not-allowed' || reason === 'scheduled-skill-unavailable' || reason === 'scheduled-file-exists') {
@@ -931,7 +949,19 @@ export class ArrangementExecutor {
           correctionStopped: true, finalFiles: [], summary: undefined, pendingSubmission: undefined }
         await saveDelivery(delivery)
       }
+      const firstDeliveryIssue = delivery.firstIssue
+      const browserBlocker = !accessIssue && !interrupted && browserIssue && error instanceof DeliveryExecutionError && delivery.correctionStopped &&
+        firstDeliveryIssue && delivery.issues.length && delivery.issues.every(issue => ['INVALID_SUBMISSION', 'MISSING_DELIVERY', 'FILE_MISSING'].includes(issue.code))
+        ? {
+          code: browserIssue.code,
+          message: `资料获取受阻：本轮曾遇到${browserIssue.reason}。交付验收：${firstDeliveryIssue.message}`,
+        } : undefined
+      if (browserBlocker) {
+        delivery = { ...delivery, executionBlocker: browserBlocker, correctionStopped: true }
+        await saveDelivery(delivery)
+      }
       const { message, terminal } = accessIssue ? { message: accessIssue.message, terminal: true }
+        : browserBlocker ? { message: browserBlocker.message, terminal: true }
         : resolveArrangementNodeFailure(error, interrupted, terminalMediaFailure !== undefined)
       let diagnosticAvailable = false
       if (!interrupted && this.options.scope && this.options.arrangementDiagnostics) {

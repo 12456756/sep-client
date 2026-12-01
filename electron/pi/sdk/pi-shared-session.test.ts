@@ -200,4 +200,27 @@ describe('SharedPiSession', () => {
       assert.notEqual(configs[0].browserOwner, configs[2].browserOwner)
     } finally { await first.dispose(); await other.dispose() }
   })
+
+  it('keeps healthy leases across turns but rebuilds a revoked browser binding without losing history', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    let turns = 0
+    const adapter = new SharedPiSession({ async createSession(config) {
+      configs.push(config)
+      const lease = await config.browserOwner!.acquire(config.workspaceDir, async () => ({ tools: [], permissions: new Map(),
+        beginBrowserLease: () => { turns++ }, dispose: async () => undefined }))
+      const session = new FakeSession(`session-${configs.length}`)
+      session.dispose = lease.dispose
+      return session
+    } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'm', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'x', authorizeTool: async () => false }
+    try {
+      const first = await adapter.open(config)
+      assert.equal(await adapter.open({ ...config, runId: 'second' }), first)
+      assert.equal(turns, 2)
+      await adapter.closeBrowser()
+      assert.notEqual(await adapter.open({ ...config, runId: 'third' }), first)
+      assert.equal(configs[1].resumeSessionFile, first.sessionFile)
+      assert.equal(turns, 3)
+    } finally { await adapter.dispose() }
+  })
 })

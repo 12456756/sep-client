@@ -150,43 +150,49 @@ export class BrowserPageAssets {
 
 type BrowserTool = McpRuntime['tools'][number]
 type Options = {
-  currentPage: () => Promise<Page>
+  currentPage: (signal: AbortSignal) => Promise<Page>
   assets: BrowserPageAssets
   store?: BrowserAssetStore
   lifetime: AbortSignal
   serial: <T>(signal: AbortSignal | undefined, run: () => Promise<T>) => Promise<T>
-  checkAccess?: (signal: AbortSignal) => Promise<string | undefined>
+  runBrowserTool: (toolName: string, signal: AbortSignal | undefined, run: (operationSignal: AbortSignal) => Promise<McpToolResult>) => Promise<McpToolResult>
+  checkAccess?: (toolName: string, signal: AbortSignal) => Promise<McpToolResult | undefined>
 }
 
 export function createBrowserPageTools(options: Options): BrowserTool[] {
   const tool = (name: string, label: string, description: string, parameters: TSchema,
     run: (input: unknown, signal: AbortSignal) => Promise<unknown>): BrowserTool => ({
     name, label, description, promptSnippet: label, parameters: Type.Unsafe<Record<string, unknown>>(parameters), executionMode: 'sequential',
-    execute: async (_id, input, signal) => options.serial(signal, async () => {
-      const combined = signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime
-      const reply = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }],
-        details: { serverName: 'playwright', toolName: name.slice('mcp__playwright__'.length), isError } })
-      try {
-        combined.throwIfAborted()
-        const blocked = await options.checkAccess?.(combined)
-        combined.throwIfAborted()
-        if (blocked) return reply({ error: blocked }, true)
-        const result = await run(input, combined)
-        const limited = await options.checkAccess?.(combined)
-        combined.throwIfAborted()
-        if (limited) return reply({ error: limited }, true)
-        return reply(result)
-      } catch (error) {
-        combined.throwIfAborted()
-        return reply({ error: error instanceof z.ZodError ? 'Invalid tool input.' : 'Page, target container or artifact directory unavailable. Recheck the active tab and target.' }, true)
+    execute: async (_id, input, signal) => {
+      const toolName = name.slice('mcp__playwright__'.length)
+      const execute = async (combined: AbortSignal): Promise<McpToolResult> => {
+        const reply = (value: unknown, isError = false): McpToolResult => ({ content: [{ type: 'text', text: JSON.stringify(value) }],
+          details: { serverName: 'playwright', toolName, isError } })
+        try {
+          combined.throwIfAborted()
+          const blocked = await options.checkAccess?.(toolName, combined)
+          combined.throwIfAborted()
+          if (blocked) return blocked
+          const result = await run(input, combined)
+          const limited = await options.checkAccess?.(toolName, combined)
+          combined.throwIfAborted()
+          if (limited) return limited
+          return reply(result)
+        } catch (error) {
+          combined.throwIfAborted()
+          return reply({ error: error instanceof z.ZodError ? 'Invalid tool input.' : 'Page, target container or artifact directory unavailable. Recheck the active tab and target.' }, true)
+        }
       }
-    }),
+      // Do not abandon an in-progress atomic file publication on a browser deadline.
+      return name === BROWSER_SAVE_ASSETS ? options.serial(signal, () => execute(signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime))
+        : options.runBrowserTool(toolName, signal, execute)
+    },
   })
   const tools = [tool(BROWSER_SCROLL, '滚动网页容器', 'Scroll the uniquely matched visible CSS container (body for document scrolling) by one viewport step. Returns moved, atStart and atEnd.',
     Type.Object({ container: Type.String({ maxLength: 300 }), direction: Type.Optional(Type.Union([Type.Literal('up'), Type.Literal('down')])) }, { additionalProperties: false }),
-    async input => {
+    async (input, signal) => {
       const { container, direction = 'down' } = scrollInput.parse(input)
-      const page = await options.currentPage()
+      const page = await options.currentPage(signal)
       return page.locator(`css=${container}`).evaluate((target, direction) => {
         const element = target as unknown as BrowserElement
         if (!element.checkVisibility({ visibilityProperty: true, opacityProperty: true })) throw new Error()
@@ -200,9 +206,9 @@ export function createBrowserPageTools(options: Options): BrowserTool[] {
     Type.Object({ container: Type.String({ maxLength: 300 }), item: Type.Optional(Type.String({ maxLength: 300 })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 30 })), offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 20_000 })), fields: Type.Array(Type.Object({ key: Type.String(),
         selector: Type.Optional(Type.String({ maxLength: 300 })), kind: Type.Union(modes.map(kind => Type.Literal(kind))) }, { additionalProperties: false }), { minItems: 1, maxItems: 8 }) }, { additionalProperties: false }),
-    async input => {
+    async (input, signal) => {
       const parsed = extractInput.parse(input)
-      const page = await options.currentPage()
+      const page = await options.currentPage(signal)
       const state = options.assets.document(page)
       const extracted = await page.locator(`css=${parsed.container}`).evaluate((target, { item, fields, offset = 0, limit = 30 }) => {
         const root = target as unknown as BrowserElement
@@ -243,7 +249,7 @@ export function createBrowserPageTools(options: Options): BrowserTool[] {
     Type.Object({ folder: Type.String({ maxLength: 40 }), refs: Type.Array(Type.String({ format: 'uuid' }), { minItems: 1, maxItems: 12, uniqueItems: true }) }, { additionalProperties: false }),
     async (input, signal) => {
       const { folder, refs } = browserSaveAssetsInput.parse(input)
-      const page = await options.currentPage()
+      const page = await options.currentPage(signal)
       const state = options.assets.document(page)
       const results = []
       let total = 0

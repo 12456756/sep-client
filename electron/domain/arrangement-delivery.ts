@@ -64,6 +64,7 @@ export const nodeDeliveryProgressSchema = z.object({
   validationAttempts: z.number().int().min(0),
   issues: z.array(deliveryIssueSchema).max(128),
   firstIssue: deliveryIssueSchema.optional(),
+  executionBlocker: deliveryIssueSchema.optional(),
   correctionStopped: z.literal(true).optional(),
   finalFiles: z.array(finalDeliveryFileSchema).max(32),
   summary: z.string().max(4_000).optional(),

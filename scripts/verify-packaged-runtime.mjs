@@ -18,7 +18,7 @@ const probe = `
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import Module from 'node:module'
-import { isAbsolute, relative } from 'node:path'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const [archive, parent, specifier, worker, marker] = process.argv.slice(1)
 assert.ok(process.versions.electron, 'The packaged runtime probe must run under Electron')
@@ -31,17 +31,29 @@ assert.ok(inArchive(fileURLToPath(url)), 'Provider resolved outside app.asar: ' 
 const { streamSimple } = await import(url)
 assert.equal(typeof streamSimple, 'function', 'Missing provider streamSimple export')
 
-// An archive under the checkout can otherwise pick up missing ExcelJS dependencies from disk.
+// An archive under the checkout can otherwise pick up missing dependencies from disk.
 const resolveFilename = Module._resolveFilename
 let externalDependency
+let dependencyKind = 'browser'
 Module._resolveFilename = function (...args) {
   const resolved = Reflect.apply(resolveFilename, this, args)
   if (isAbsolute(resolved) && args[1]?.filename && inArchive(args[1].filename) && !inArchive(resolved)) {
     externalDependency = args[0]
-    throw new Error('Packaged document dependency resolved outside app.asar: ' + externalDependency)
+    throw new Error('Packaged ' + dependencyKind + ' dependency resolved outside app.asar: ' + externalDependency)
   }
   return resolved
 }
+const taskRequire = Module.createRequire(parent)
+const browserPackage = taskRequire.resolve('@playwright/mcp/package.json')
+const browserRequire = Module.createRequire(browserPackage)
+assert.equal(typeof taskRequire('@playwright/mcp').createConnection, 'function', 'Missing packaged browser MCP createConnection export')
+assert.equal(typeof browserRequire('playwright-core').chromium?.launchServer, 'function', 'Missing packaged Chromium launchServer export')
+assert.equal(externalDependency, undefined, 'Packaged browser dependency resolved outside app.asar: ' + externalDependency)
+for (const file of [join(dirname(browserPackage), 'cli.js'), browserRequire.resolve('playwright-core')]) {
+  const physical = join(archive + '.unpacked', relative(archive, file))
+  assert.ok(taskRequire('original-fs').existsSync(physical), 'Missing unpacked browser runtime file: ' + physical)
+}
+dependencyKind = 'document'
 let receive
 let respond
 process.parentPort = {
@@ -63,7 +75,7 @@ const analysis = await request({ xlsx: { operation: 'xlsx_analyze', sheet: 'Prob
 assert.equal(analysis.result?.operation, 'xlsx_analyze', 'Packaged XLSX analysis failed: ' + JSON.stringify(analysis.xlsxError))
 assert.deepEqual([analysis.result.scannedRows, analysis.result.emptyRows, analysis.result.includedRows, analysis.result.total], [8001, 7999, 2, 11])
 assert.deepEqual(analysis.result.groups, [{ key: ['001'], count: 2, sum: 11 }])
-console.log(JSON.stringify({ module: specifier, xlsx: extraction.status, xlsxAnalysis: 'ready', electron: process.versions.electron, node: process.versions.node }))
+console.log(JSON.stringify({ module: specifier, browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', electron: process.versions.electron, node: process.versions.node }))
 `
 
 export async function verifyPackagedRuntime(archivePath) {
@@ -124,7 +136,7 @@ export async function verifyAfterPack(context) {
     ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
     : join(context.appOutDir, 'resources')
   const result = await verifyPackagedRuntime(join(resources, 'app.asar'))
-  console.log(`Verified packaged task provider imports, XLSX preview, extraction and analysis: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
+  console.log(`Verified packaged task provider imports, browser runtime, and XLSX preview, extraction and analysis: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

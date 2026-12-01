@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { Module } from 'node:module'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { PiCodingAgentAdapter, normalizeEvent, normalizeGatewayPayload, sessionToolOptions, classifyToolFailure, buildGatewayRequestLogFields, buildGatewayThinkingLogFields } from './pi-coding-agent-adapter'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
@@ -227,6 +229,17 @@ describe('SEP gateway payload compatibility', () => {
 })
 
 describe('tool failure classification', () => {
+  it('attributes startup and session timeouts only to matching browser failure metadata', () => {
+    const toolName = 'browser_snapshot'
+    const tool = `mcp__playwright__${toolName}`
+    for (const browserFailure of ['browser-launch-failed', 'browser-session-timeout'] as const) {
+      const content = [{ type: 'text', text: 'Browser failure' }]
+      const details = { serverName: 'playwright', toolName, isError: true, browserFailure }
+      assert.equal(classifyToolFailure(tool, { content, details }), browserFailure)
+      assert.equal(classifyToolFailure(tool, { content, details: { ...details, toolName: 'browser_navigate' } }), 'execution-failed')
+      assert.equal(classifyToolFailure(tool, { content, details: { ...details, isError: false } }), 'execution-failed')
+    }
+  })
   it('classifies "Tool xxx not found" as unknown-tool', () => {
     assert.equal(classifyToolFailure('tool', 'Tool tool not found'), 'unknown-tool')
     assert.equal(classifyToolFailure('foo', 'Tool foo not found'), 'unknown-tool')
@@ -243,6 +256,40 @@ describe('tool failure classification', () => {
     assert.equal(classifyToolFailure('read', 'file not found'), 'execution-failed')
     assert.equal(classifyToolFailure('bash', 'command exited with code 1'), 'execution-failed')
     assert.equal(classifyToolFailure('grep', 'invalid regex pattern'), 'execution-failed')
+  })
+
+  it('classifies a host browser limit only from structured tool details', () => {
+    const tool = 'mcp__playwright__browser_navigate'
+    const result = { content: [{ type: 'text', text: '访问频繁' }], details: {
+      serverName: 'playwright', isError: true, browserRateLimit: { origin: 'https://example.test', trigger: 'http-429' },
+    } }
+    assert.equal(classifyToolFailure(tool, result), 'browser-rate-limited')
+    assert.equal(classifyToolFailure(tool, result.content[0].text), 'execution-failed')
+    assert.equal(classifyToolFailure('other_tool', result), 'execution-failed')
+  })
+
+  it('classifies a browser HTTP failure only from validated navigation metadata', () => {
+    const tool = 'mcp__playwright__browser_navigate'
+    const content = [{ type: 'text', text: 'HTTP status: 503 Service Unavailable' }]
+    const details = { serverName: 'playwright', toolName: 'browser_navigate', isError: true, browserHttpStatus: 503 }
+    assert.equal(classifyToolFailure(tool, { content, details }), 'browser-http-error')
+    assert.equal(classifyToolFailure(tool, { content, details: { ...details, isError: false } }), 'execution-failed')
+    assert.equal(classifyToolFailure(tool, { content, details: { ...details, browserHttpStatus: 200 } }), 'execution-failed')
+    assert.equal(classifyToolFailure(tool, { content, details: { ...details, browserHttpStatus: undefined } }), 'execution-failed')
+    assert.equal(classifyToolFailure('mcp__playwright__browser_snapshot', { content, details }), 'execution-failed')
+  })
+
+  it('classifies actual Playwright navigation connection errors without treating page text or an abort as a network failure', () => {
+    const tool = 'mcp__playwright__browser_navigate'
+    const details = { serverName: 'playwright', toolName: 'browser_navigate', isError: true }
+    const error = '### Error\nError: browserBackend.callTool: net::ERR_CONNECTION_CLOSED at https://example.test/'
+    const result = (text: string) => ({ content: [{ type: 'text', text }], details })
+    assert.equal(classifyToolFailure(tool, result(error)), 'browser-network-error')
+    assert.equal(classifyToolFailure(tool, result('Error: page.goto: net::ERR_NAME_NOT_RESOLVED')), 'browser-network-error')
+    assert.equal(classifyToolFailure(tool, result('Error: browserBackend.callTool: net::ERR_ABORTED')), 'execution-failed')
+    assert.equal(classifyToolFailure(tool, result(`### Page snapshot\n${error}`)), 'execution-failed')
+    assert.equal(classifyToolFailure(tool, error), 'execution-failed')
+    assert.equal(classifyToolFailure('mcp__playwright__browser_snapshot', result(error)), 'execution-failed')
   })
 })
 
@@ -640,6 +687,30 @@ describe('conversation attachments through the real Pi SDK', () => {
 })
 
 describe('browser instructions in real provider requests', () => {
+  for (const stage of ['package resolution', 'tool discovery']) it(`continues a local task when built-in browser ${stage} fails`, async t => {
+    if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
+      t.skip('Requires default browser configuration.'); return
+    }
+    if (stage === 'package resolution') {
+      const loader = Module as unknown as { _resolveFilename(request: string, ...args: unknown[]): string }
+      const resolve = loader._resolveFilename
+      t.mock.method(loader, '_resolveFilename', function (this: typeof loader, request: string, ...args: unknown[]) {
+        if (request === '@playwright/mcp/package.json') throw Object.assign(new Error('test browser dependency missing'), { code: 'MODULE_NOT_FOUND' })
+        return resolve.call(this, request, ...args)
+      })
+    } else t.mock.method(Client.prototype, 'listTools', async () => { throw new Error('test browser discovery failure') })
+    const events: Array<{ type: string; data: unknown }> = []
+    const { bodies } = await mediaSession({ mcpServers: undefined, toolPolicy: readOnlyPolicy, disableSkills: true,
+      reportPolicyEvent: (type, data) => { if (type === 'browser_tool_unavailable') events.push({ type, data }) } },
+      { name: 'read', input: { path: 'input.txt' } }, undefined, async root => { await writeFile(join(root, 'input.txt'), 'Local task evidence') })
+    assert.equal(bodies.length, 2)
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === 'read'))
+    assert.ok(!bodies[0].tools?.some(tool => tool.function.name.startsWith('mcp__playwright__')))
+    assert.match(bodies[0].messages.filter(message => message.role === 'system').map(message => messageText(message.content)).join('\n'), /内置浏览器工具初始化失败/)
+    assert.match(messageText(bodies[1].messages.find(message => message.role === 'tool')!.content), /Local task evidence/)
+    assert.deepEqual(events, [{ type: 'browser_tool_unavailable', data: { reason: 'browser-initialization-failed' } }])
+  })
+
   const cases: Array<{ name: string; overrides: Partial<PiAgentSessionConfig> }> = [
     { name: 'native general assistant', overrides: { useNativeSystemPrompt: true, disableSkills: true,
       transformSystemPrompt: translatePiNativeSystemPrompt, systemPrompt: 'IGNORED_NATIVE_OVERRIDE' } },
@@ -687,6 +758,27 @@ describe('browser instructions in real provider requests', () => {
     }
     assert.ok(bodies[0].tools?.some(tool => tool.function.name === BROWSER_MODE_TOOL))
     assert.match(system, /watching automated actions/)
+  })
+
+  it('provides mainland search defaults and source verification to unattended scheduled runs', async t => {
+    if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
+      t.skip('Requires default browser configuration.'); return
+    }
+    const { bodies } = await mediaSession({ mcpServers: undefined, disableSkills: true, mediaTools: undefined,
+      fixedSystemPrompt: 'NODE_EXECUTION_RULES', scheduledTools: { issue: async () => undefined,
+        submit: async () => { throw new Error('The fixture should not submit an operation.') } } })
+    const system = bodies[0].messages.filter(message => message.role === 'system').map(message => messageText(message.content)).join('\n')
+    assert.match(system, /用户指定了站点就遵循；已知.*直接访问，不先搜一遍/)
+    assert.match(system, /中文公开资料优先百度.*必应中国作备选；海外企业或外文资料优先必应中国.*Google 不作为默认入口/)
+    assert.match(system, /只有明确要找已发布的微信公众号文章时，才用搜狗微信搜索补充/)
+    assert.match(system, /关键事实应读取原始页面/)
+    for (const url of [
+      'https://www.baidu.com/s?wd=%E4%BC%81%E4%B8%9A',
+      'https://cn.bing.com/search?q=annual%20report',
+      'https://weixin.sogou.com/weixin?type=2&query=%E4%BC%81%E4%B8%9A',
+    ]) assert.equal(isRoutineBrowserCall('mcp__playwright__browser_navigate', { url }), true, url)
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === 'mcp__playwright__browser_navigate'))
+    assert.match(system, /不请求确认或人工接管/)
   })
 
   for (const overrides of [

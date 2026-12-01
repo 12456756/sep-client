@@ -248,6 +248,11 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         ? checkpoint.state.nodes.filter(node => node.status === 'failed' && node.delivery?.correctionStopped) : []
       const accessIssue = [scheduledPathDenied, scheduledSkillUnavailable].find(issue => failedNodes.some(node => node.delivery?.firstIssue?.code === issue.code))
       if (accessIssue) return { state: 'failed', error: classifyScheduledError(new ScheduledPathDeniedError(accessIssue)) }
+      const executionBlocker = failedNodes.find(node => node.delivery?.executionBlocker)?.delivery?.executionBlocker
+      if (executionBlocker && !blocked) {
+        const issue: ScheduledIssue = { code: executionBlocker.code, message: executionBlocker.message, action: 'fail' }
+        return { state: 'failed', error: issue }
+      }
       const first = failedNodes[0]?.delivery?.firstIssue
       if (first && !blocked) {
         const issue: ScheduledIssue = { code: first.code, message: `交付验收未通过。首次失败：${first.message}`, action: 'fail' }

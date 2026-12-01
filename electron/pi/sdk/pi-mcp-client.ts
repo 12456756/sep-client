@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { ErrorCode, McpError, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import { Type } from 'typebox'
 import type { RegisteredToolPermissions } from '../../../pi-extension/guard'
 import { logger } from '../../common/logger'
@@ -24,9 +24,12 @@ const MAX_TOOL_RESULT_CHARS = 128_000
 const PUBLIC_RUNTIME_ENV = new Map([['ELECTRON_RUN_AS_NODE', '1'], ['OFFICECLI_SKIP_UPDATE', '1'],
   ['OFFICECLI_NO_AUTO_RESIDENT', '1'], ['OFFICECLI_RESIDENT_FLUSH', 'each']])
 
+export type BrowserToolFailure = 'browser-launch-failed' | 'browser-session-timeout'
+
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>
-  details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; browserSessionClosed?: true; scheduledReadOnly?: true }
+  details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; browserSessionClosed?: true; scheduledReadOnly?: true;
+    browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure }
 }
 
 function safeText(text: string, config: McpServerConfig, maxLength?: number): string {
@@ -89,6 +92,9 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool) {
         // Returned as a tool result, never retried here. The Pi extension sets isError.
         const result = resultFor(config, tool.name, { isError: true, content: [{ type: 'text', text: `MCP tool failed (${name}): ${message}` }] })
         result.details.executionUncertain = true
+        if (config.name === 'playwright' && !controller.signal.aborted && error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
+          result.details.browserFailure = 'browser-session-timeout'
+        }
         return result
       } finally {
         signal?.removeEventListener('abort', onAbort)
@@ -103,6 +109,8 @@ export interface McpRuntime {
   readonly scheduledConnectorExecutors?: ReadonlySet<string>
   /** Set only by the host browser facade; its handoff owns the completion prompt. */
   readonly builtinBrowser?: true
+  readonly browserUnavailable?: true
+  readonly beginBrowserLease?: () => void
   readonly browserRoutineAccess?: {
     canReadCurrentPage(): boolean
     claimLink(toolCallId: string, input: unknown, signal?: AbortSignal): Promise<boolean>

@@ -1,6 +1,11 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { EventEmitter } from 'node:events'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
+import type { Browser, BrowserContext, BrowserServer, Response } from 'playwright-core'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,7 +18,7 @@ import { SharedBrowserOwner } from './pi-browser-owner'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwMDAxAADAA0dAQNV85kQAAAAAElFTkSuQmCC', 'base64')
 
-async function fixture() {
+async function fixture(redirects: Record<string, string> = {}) {
   let posts = 0
   let mediaRequests = 0
   const visits = new Map<string, number>()
@@ -29,6 +34,13 @@ async function fixture() {
       return
     }
     if (request.method === 'POST') posts++
+    const redirect = request.url && redirects[request.url]
+    if (redirect) { response.writeHead(302, { location: redirect }); response.end(); return }
+    if (request.url === '/unavailable') {
+      response.writeHead(503, { 'content-type': 'text/html' })
+      response.end('<p>Unavailable</p>')
+      return
+    }
     if (request.url === '/rate-limit-text' || request.url === '/rate-limit-http') {
       const message = request.url === '/rate-limit-text'
       response.writeHead(message ? 200 : 429, { 'content-type': 'text/html; charset=utf-8' })
@@ -104,6 +116,185 @@ async function fixture() {
 }
 
 describe('background browser and manual window', () => {
+  it('degrades built-in tool discovery failures without hiding configured MCP errors', async t => {
+    t.mock.method(Client.prototype, 'listTools', async () => { throw new Error('test discovery failure') })
+    const preset = createPlaywrightMcpServer()
+    const runtime = await createHostMcpRuntime([preset], tmpdir(), true)
+    try {
+      assert.equal(runtime.browserUnavailable, true)
+      assert.deepEqual(runtime.tools, [])
+      assert.equal(runtime.builtinBrowser, undefined)
+    } finally { await runtime.dispose() }
+    // An invalid explicitly configured server still fails normally.
+    await assert.rejects(createHostMcpRuntime([{ ...preset, name: '' }], tmpdir(), false))
+  })
+
+  it('tries the other supported browser and bounds graceful shutdown before killing its dedicated process', async t => {
+    const require = createRequire(import.meta.url)
+    const { chromium } = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+    const channels: Array<string | undefined> = []
+    const context = Object.assign(new EventEmitter(), { pages: () => [] }) as unknown as BrowserContext
+    let killCalls = 0
+    let closing!: () => void
+    const startedClosing = new Promise<void>(resolve => { closing = resolve })
+    const server = {
+      process: () => ({ pid: 100 }), wsEndpoint: () => 'ws://127.0.0.1',
+      close: () => { closing(); return new Promise<void>(() => undefined) },
+      kill: async () => { killCalls++ },
+    } as unknown as BrowserServer
+    t.mock.method(chromium, 'launchServer', async (options: { channel?: string }) => {
+      channels.push(options.channel)
+      if (channels.length === 1) throw new Error('test primary missing')
+      return server
+    })
+    t.mock.method(chromium, 'connect', async () => ({ newContext: async () => context, isConnected: () => true }) as unknown as Browser)
+    const session = new BrowserModeSession(() => ({ setVisible: async () => true, dispose: async () => undefined }))
+    try {
+      assert.equal(await session.getContext(), context)
+      assert.deepEqual(channels, process.platform === 'win32' ? ['msedge', 'chrome'] : ['chrome', 'msedge'])
+    } finally {
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const disposing = session.dispose()
+      await startedClosing
+      t.mock.timers.tick(3_000)
+      await disposing
+      t.mock.timers.reset()
+    }
+    assert.equal(killCalls, 1)
+    assert.equal(session.unavailable, true)
+  })
+
+  for (const outcome of ['fallback', 'both-fail', 'cleanup-fails', 'cancelled'] as const) it(`handles browser readiness failure: ${outcome}`, async t => {
+    const require = createRequire(import.meta.url)
+    const { chromium } = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+    const context = Object.assign(new EventEmitter(), { pages: () => [] }) as unknown as BrowserContext
+    const events: string[] = []
+    const controller = new AbortController()
+    let launched = 0
+    t.mock.method(chromium, 'launchServer', async () => {
+      const id = ++launched
+      events.push(`launch:${id}`)
+      return { process: () => ({ pid: id }), wsEndpoint: () => `ws://127.0.0.1/${id}`,
+        close: async () => { events.push(`close:${id}`); if (outcome === 'cleanup-fails') throw new Error('close failed') },
+        kill: async () => { events.push(`kill:${id}`); throw new Error('kill failed') },
+      } as unknown as BrowserServer
+    })
+    t.mock.method(chromium, 'connect', async (endpoint: string) => {
+      events.push(`connect:${endpoint.at(-1)}`)
+      if (outcome === 'cancelled') controller.abort()
+      if (endpoint.endsWith('/1') || outcome === 'both-fail') throw new Error('control connection failed')
+      return { newContext: async () => context, isConnected: () => true } as unknown as Browser
+    })
+    const session = new BrowserModeSession(() => ({ setVisible: async () => true, dispose: async () => undefined }))
+    t.after(() => session.dispose())
+    const opening = session.getContext(controller.signal)
+    if (outcome === 'fallback') assert.equal(await opening, context)
+    else if (outcome === 'cancelled') await assert.rejects(opening, { name: 'AbortError' })
+    else await assert.rejects(opening, /浏览器.*(?:启动|关闭)/)
+    assert.deepEqual(events, ['launch:1', 'connect:1', 'close:1', ...(outcome === 'fallback' ? ['launch:2', 'connect:2']
+      : outcome === 'both-fail' ? ['launch:2', 'connect:2', 'close:2'] : outcome === 'cleanup-fails' ? ['kill:1'] : [])])
+    if (outcome === 'cleanup-fails') assert.equal(session.unavailable, true)
+  })
+
+  it('reports a failed launch without invoking the MCP browser action', async t => {
+    const require = createRequire(import.meta.url)
+    const { chromium } = createRequire(require.resolve('@playwright/mcp/package.json'))('playwright-core') as typeof import('playwright-core')
+    t.mock.method(chromium, 'launchServer', async () => { throw new Error('channel unavailable') })
+    const runtime = await createHostMcpRuntime([], tmpdir(), true)
+    t.after(() => runtime.dispose())
+    const call = t.mock.method(Client.prototype, 'callTool', async () => { throw new Error('must not run') })
+    for (const [name, input] of [['browser_navigate', { url: 'https://example.test/' }], ['browser_set_mode', { mode: 'background' }]] as const) {
+      const result = await runtime.tools.find(tool => tool.name.endsWith(`__${name}`))!.execute(name, input, undefined)
+      assert.equal(result.details.browserFailure, 'browser-launch-failed')
+      assert.equal(result.details.executionUncertain, undefined)
+    }
+    assert.equal(call.mock.callCount(), 0)
+  })
+
+  it('keeps MCP timeouts uncertain and does not label a subsequent closed-session result as another timeout', async t => {
+    const runtime = await createHostMcpRuntime([], tmpdir(), true)
+    t.after(() => runtime.dispose())
+    t.mock.method(BrowserModeSession.prototype, 'getContext', async () => ({} as BrowserContext))
+    const call = t.mock.method(Client.prototype, 'callTool', async () => { throw new McpError(ErrorCode.RequestTimeout, 'test deadline') })
+    const navigate = runtime.tools.find(tool => tool.name.endsWith('__browser_navigate'))!
+    const result = await navigate.execute('timeout', { url: 'https://example.test/' }, undefined)
+    assert.equal(result.details.browserFailure, 'browser-session-timeout')
+    assert.equal(result.details.executionUncertain, true)
+    assert.equal(result.details.browserSessionClosed, true)
+    const closed = await navigate.execute('closed', { url: 'https://other.test/' }, undefined)
+    assert.equal(closed.details.browserFailure, undefined)
+    assert.equal(call.mock.callCount(), 1)
+  })
+
+  it('retains rate limits until both the next turn and Retry-After, including across browser recreation', async t => {
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const owner = new SharedBrowserOwner()
+    t.after(() => owner.dispose())
+    const origin = 'https://limited.test'
+    let record = true
+    const factory: Parameters<SharedBrowserOwner['acquire']>[1] = async (_handoff, guard) => {
+      const context = new EventEmitter()
+      guard.observe(context as unknown as BrowserContext)
+      if (record) {
+        record = false
+        const frame = { page: () => ({ mainFrame: () => frame }) }
+        context.emit('response', { status: () => 429, url: () => origin, headers: () => ({ 'retry-after': '900' }),
+          request: () => ({ frame: () => frame, resourceType: () => 'document' }) } as unknown as Response)
+      }
+      return { tools: [{ name: 'test', label: 'Test', description: '', promptSnippet: '', executionMode: 'sequential',
+        parameters: {} as McpRuntime['tools'][number]['parameters'], execute: async () => ({ content: [], details: { serverName: 'test',
+          toolName: 'test', isError: false, browserRateLimit: guard.limitForUrl(origin) } }) }], permissions: new Map(),
+      beginBrowserLease: () => guard.beginLease(), dispose: async () => undefined }
+    }
+    const first = await owner.acquire('w', factory)
+    const limited = async (lease: McpRuntime) => (await lease.tools[0].execute('test', {}, undefined)).details.browserRateLimit?.trigger
+    assert.equal(await limited(first), 'http-429')
+    now += 600_000
+    await owner.close()
+    const next = await owner.acquire('w', factory)
+    assert.equal(await limited(next), 'http-429')
+    now += 300_000
+    assert.equal(await limited(next), 'http-429')
+    owner.beginTurn()
+    assert.equal(await limited(next), undefined)
+  })
+
+  for (const reason of ['timeout', 'cancellation'] as const) it(`closes a stalled browser on ${reason} and does not run queued actions`, async t => {
+    const runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], tmpdir(), true)
+    let start!: () => void
+    const started = new Promise<void>(resolve => { start = resolve })
+    let callCount = 0
+    t.mock.method(BrowserModeSession.prototype, 'getContext', () => {
+      callCount++
+      start()
+      return new Promise<BrowserContext>(() => undefined)
+    })
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const controller = new AbortController()
+    try {
+      const navigate = runtime.tools.find(tool => tool.name === 'mcp__playwright__browser_navigate')!
+      const first = navigate.execute('first', { url: 'https://example.com/' }, controller.signal)
+      const second = navigate.execute('second', { url: 'https://example.org/' }, undefined)
+      await started
+      if (reason === 'timeout') {
+        t.mock.timers.tick(90_000)
+        const result = await first
+        assert.equal(result.details.browserFailure, 'browser-session-timeout')
+        assert.equal(result.details.executionUncertain, true)
+        assert.equal(result.details.browserSessionClosed, true)
+      } else {
+        controller.abort()
+        await assert.rejects(first, { name: 'AbortError' })
+      }
+      assert.equal((await second).details.browserSessionClosed, true)
+      assert.equal(callCount, 1)
+    } finally {
+      t.mock.timers.reset()
+      await runtime.dispose()
+    }
+  })
+
   it('submits a form using the regular scheduled browser tools and does not submit the same click twice', { timeout: 40_000 }, async t => {
     const origin = 'https://scheduled-form.test'
     let posts = 0
@@ -159,6 +350,75 @@ describe('background browser and manual window', () => {
     } finally { await runtime.dispose() }
   })
 
+  it('recovers a transient scheduled navigation once without retrying permanent errors, redirects or throttling', { timeout: 60_000 }, async t => {
+    const origin = 'https://scheduled-recovery.test'
+    const limitedOrigin = 'https://scheduled-limited.test'
+    const visits = new Map<string, number>()
+    const installed = new WeakSet<object>()
+    const getContext = BrowserModeSession.prototype.getContext
+    t.mock.method(BrowserModeSession.prototype, 'getContext', async function (this: BrowserModeSession) {
+      const context = await getContext.call(this)
+      if (!installed.has(context)) {
+        installed.add(context)
+        await context.route(/^https:\/\/scheduled-(?:recovery|limited)\.test\//, async route => {
+          const path = new URL(route.request().url()).pathname
+          const count = (visits.get(path) ?? 0) + 1
+          visits.set(path, count)
+          if (path === '/recover' && count === 1 || path === '/always' || path === '/stop' || path === '/abort') return route.abort('connectionclosed')
+          if (path === '/dns') return route.abort('namenotresolved')
+          if (path === '/navigation-aborted') return route.abort('aborted')
+          if (path === '/redirect') return route.fulfill({ status: 302, headers: { location: 'https://127.0.0.1/blocked-target' } })
+          if (path === '/limited') return route.fulfill({ status: 429, contentType: 'text/html', body: '<p>Too Many Requests</p>' })
+          return route.fulfill({ contentType: 'text/html', body: '<p>Public evidence</p>' })
+        })
+      }
+      return context
+    })
+    let checkActive: () => boolean = () => true
+    const runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], tmpdir(), true, undefined, undefined,
+      undefined, undefined, undefined, { isActive: async () => checkActive(), issue: async () => undefined,
+        submit: async () => assert.fail('navigation is read-only') })
+    const navigate = runtime.tools.find(tool => tool.name === 'mcp__playwright__browser_navigate')!
+    const open = (path: string, signal?: AbortSignal) => navigate.execute(path, { url: `${origin}${path}` }, signal)
+    try {
+      const recovered = await open('/recover')
+      assert.equal(recovered.details.isError, false, recovered.content[0]?.text)
+      assert.equal(recovered.details.scheduledReadOnly, true)
+      const snapshot = await runtime.tools.find(tool => tool.name === 'mcp__playwright__browser_snapshot')!.execute('snapshot', {}, undefined)
+      assert.match(snapshot.content[0].text, /Public evidence/)
+      assert.equal(visits.get('/recover'), 2)
+      const failed = await open('/always')
+      assert.equal(failed.details.isError, true)
+      assert.match(failed.content[0].text, /ERR_CONNECTION_CLOSED/)
+      assert.equal(visits.get('/always'), 2)
+      assert.equal((await open('/dns')).details.isError, true)
+      assert.equal(visits.get('/dns'), 1)
+      assert.equal((await open('/redirect')).details.isError, true)
+      assert.equal(visits.get('/redirect'), 1)
+      const limited = await navigate.execute('limited', { url: `${limitedOrigin}/limited` }, undefined)
+      assert.equal(limited.details.browserRateLimit?.trigger, 'http-429')
+      assert.equal(visits.get('/limited'), 1)
+      const aborted = await open('/navigation-aborted')
+      assert.equal(aborted.details.browserRateLimit, undefined)
+      assert.match(aborted.content[0].text, /ERR_ABORTED/)
+      assert.equal(visits.get('/navigation-aborted'), 1)
+      const fallback = await open('/fallback')
+      assert.equal(fallback.details.isError, false, fallback.content[0]?.text)
+
+      let checks = 0
+      checkActive = () => ++checks === 1
+      assert.equal((await open('/stop')).details.isError, true)
+      assert.equal(checks, 2)
+      assert.equal(visits.get('/stop'), 1)
+
+      const controller = new AbortController()
+      checks = 0
+      checkActive = () => { if (++checks === 2) controller.abort(new Error('Cancelled before retry')); return true }
+      await assert.rejects(open('/abort', controller.signal), /Cancelled before retry/)
+      assert.equal(visits.get('/abort'), 1)
+    } finally { await runtime.dispose() }
+  })
+
   it('skips a duplicate navigation on the same background tab but allows reopening after leaving', { timeout: 40_000 }, async () => {
     const http = await fixture()
     let runtime: McpRuntime | undefined
@@ -177,8 +437,9 @@ describe('background browser and manual window', () => {
   })
 
   for (const path of ['/rate-limit-text', '/rate-limit-http']) {
-    it(`stops queued browser operations and allows cleanup after ${path}`, { timeout: 40_000 }, async () => {
+    it(`stops only the limited site and allows independent evidence after ${path}`, { timeout: 40_000 }, async () => {
       const http = await fixture()
+      const independent = await fixture({ '/restricted-redirect': `${http.url}/redirect-landing` })
       let runtime: McpRuntime | undefined
       try {
         runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], tmpdir(), true)
@@ -186,18 +447,51 @@ describe('background browser and manual window', () => {
         const limited = call('browser_navigate', { url: http.url + path })
         const scroll = call('browser_scroll', { container: 'body' })
         const retry = call('browser_navigate', { url: `${http.url}/retry` })
+        const fallback = call('browser_navigate', { url: `${independent.url}/source` })
         for (const result of await Promise.all([limited, scroll, retry])) {
           assert.equal(result.details.isError, true)
-          assert.match(result.content[0].text, /站点提示访问频繁/)
+          assert.deepEqual(result.details.browserRateLimit, { origin: http.url, trigger: path.endsWith('http') ? 'http-429' : 'page-message' })
         }
+        assert.equal((await fallback).details.isError, false)
+        assert.equal(independent.visits('/source'), 1)
+        assert.match((await call('browser_snapshot', {})).content[0].text, /Public query content/)
+        const redirected = await call('browser_navigate', { url: `${independent.url}/restricted-redirect` })
+        assert.equal(redirected.details.isError, true)
+        assert.equal(redirected.details.browserRateLimit?.origin, http.url, redirected.content[0]?.text)
+        assert.equal(independent.visits('/restricted-redirect'), 1)
+        assert.equal(http.visits('/redirect-landing'), 0)
+        const unavailable = await call('browser_navigate', { url: `${independent.url}/unavailable` })
+        assert.equal(unavailable.details.isError, true)
+        assert.equal(unavailable.details.browserHttpStatus, 503)
+        assert.equal(unavailable.details.browserRateLimit, undefined)
+        assert.equal(independent.visits('/unavailable'), 1)
+        const recovered = await call('browser_navigate', { url: `${independent.url}/source` })
+        assert.equal(recovered.details.isError, false, recovered.content[0]?.text)
         assert.equal(http.visits(path), 1)
         assert.equal(http.visits('/retry'), 0)
         assert.equal((await call('browser_close', {})).details.isError, false)
         assert.equal((await call('browser_navigate', { url: `${http.url}/retry` })).details.isError, true)
         assert.equal(http.visits('/retry'), 0)
-      } finally { await runtime?.dispose(); await http.close() }
+        const reopened = await call('browser_navigate', { url: `${independent.url}/restricted-redirect` })
+        assert.equal(reopened.details.browserRateLimit?.origin, http.url, reopened.content[0]?.text)
+        assert.equal(http.visits('/redirect-landing'), 0)
+      } finally { await runtime?.dispose(); await http.close(); await independent.close() }
     })
   }
+
+  it('classifies an HTTP failure on an unrestricted redirect destination', { timeout: 40_000 }, async () => {
+    const target = await fixture()
+    const source = await fixture({ '/follow': `${target.url}/unavailable` })
+    let runtime: McpRuntime | undefined
+    try {
+      runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], tmpdir(), true)
+      const navigate = runtime.tools.find(tool => tool.name === 'mcp__playwright__browser_navigate')!
+      const failure = await navigate.execute('redirect', { url: `${source.url}/follow` }, undefined)
+      assert.equal(failure.details.isError, true)
+      assert.equal(failure.details.browserHttpStatus, 503)
+      assert.equal(target.visits('/unavailable'), 1)
+    } finally { await runtime?.dispose(); await source.close(); await target.close() }
+  })
 
   it('reopens persistent Edge state only within the same conversation, without exporting credentials', { timeout: 60_000 }, async () => {
     const http = await fixture()
@@ -733,7 +1027,7 @@ describe('background browser and manual window', () => {
       const retry = call('browser_navigate', { url: `${http.url}/retry` })
       for (const result of await Promise.all([handoff, retry])) {
         assert.equal(result.details.isError, true)
-        assert.match(result.content[0].text, /站点提示访问频繁/)
+        assert.deepEqual(result.details.browserRateLimit, { origin: http.url, trigger: 'page-message' })
       }
       assert.equal(http.visits('/retry'), 0)
       assert.equal((await call('browser_close', {})).details.isError, false)

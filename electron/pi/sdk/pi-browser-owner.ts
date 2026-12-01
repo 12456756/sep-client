@@ -1,8 +1,9 @@
 import type { McpRuntime } from './pi-mcp-client'
 import type { BrowserHandoffDetection } from '../../domain/browser-handoff'
+import { BrowserAccessGuard } from './pi-browser-access-guard'
 
 export type BrowserHandoff = (detection?: BrowserHandoffDetection) => Promise<boolean>
-type BrowserFactory = (waitForHuman: BrowserHandoff) => Promise<McpRuntime>
+type BrowserFactory = (waitForHuman: BrowserHandoff, accessGuard: BrowserAccessGuard) => Promise<McpRuntime>
 type Lease = { cancellation: AbortController; waitForHuman?: BrowserHandoff; pending: number }
 
 /** Owns only the built-in browser, not employee-specific connectors or permissions. */
@@ -14,6 +15,8 @@ export class SharedBrowserOwner {
   private closing: Promise<void> = Promise.resolve()
   private blocked = false
   private retired = false
+  private leaseRevision = 0
+  private readonly accessGuard = new BrowserAccessGuard()
 
   constructor(private readonly idleMs = 30 * 60_000) {}
 
@@ -40,12 +43,13 @@ export class SharedBrowserOwner {
           const active = this.lease
           if (!active || active.cancellation.signal.aborted || !active.waitForHuman) return false
           return active.waitForHuman(detection)
-        })
+        }, this.accessGuard)
         if (this.lease !== lease) { await runtime.dispose(); assertLease() }
         this.runtime = runtime
         this.workspace = workspace
       }
       const active = this.runtime!
+      active.beginBrowserLease?.()
       const snapshotApproval = active.browserSnapshotApproval
       const routineAccess = active.browserRoutineAccess
       snapshotApproval?.reset()
@@ -89,6 +93,9 @@ export class SharedBrowserOwner {
     }
   }
 
+  beginTurn(): void { this.runtime?.beginBrowserLease?.() }
+  get revision(): number { return this.leaseRevision }
+
   resume(): void {
     if (this.retired) throw new Error('Browser owner has been disposed.')
     this.blocked = false
@@ -102,6 +109,7 @@ export class SharedBrowserOwner {
   close(): Promise<void> {
     if (this.idle) clearTimeout(this.idle)
     this.idle = undefined
+    if (this.lease) this.leaseRevision++
     this.lease?.cancellation.abort()
     this.lease = undefined
     const runtime = this.runtime

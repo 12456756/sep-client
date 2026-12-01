@@ -211,7 +211,13 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
   })
 }
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
+const browserRuntimeFailures = {
+  'browser-launch-failed': ['BROWSER_LAUNCH_FAILED', '本机浏览器启动失败'],
+  'browser-session-timeout': ['BROWSER_SESSION_TIMEOUT', '浏览器会话操作超时'],
+  'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
+} as const
+
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const runs = new TaskRunStore(root)
@@ -224,6 +230,14 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let validations = 0
     let skillLoads = 0
     let plannerCalls = 0
+    const browserHttpFailure = mode === 'browser-http-error' || mode === 'browser-http-fallback'
+    const browserFailure = browserHttpFailure ? 'browser-http-error'
+      : mode === 'browser-network-error' || mode === 'browser-network-fallback' ? 'browser-network-error'
+      : mode === 'browser-rate-limited' || mode === 'browser-fallback' || mode === 'browser-verified-delivery' ? 'browser-rate-limited'
+      : mode === 'browser-launch-failed' || mode === 'browser-session-timeout' || mode === 'browser-initialization-failed' ? mode : undefined
+    const verifiedDelivery = mode === 'success' || mode === 'browser-verified-delivery'
+    const browserFallback = mode === 'browser-fallback' || mode === 'browser-network-fallback' || mode === 'browser-http-fallback' || mode === 'browser-verified-delivery'
+    const badSubmission = mode === 'invalid-submission' || !!browserFailure && !verifiedDelivery
     const liveSkill = mode === 'skill-alias' || mode === 'skill-alias-changed'
     const missingWorkspaceRead = mode === 'missing-workspace-read'
     const dailyReport = mode === 'daily-report-read-fallback'
@@ -349,15 +363,33 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           assert.deepEqual(options.context.additionalSkillPaths, ['current-employee-skills'])
           const path = mode === 'empty-file' ? executions === 1 ? '20261120-1200.txt' : '20261120-1205.txt' : 'report.txt'
           assert.ok(options.context.fixedSystemPrompt?.includes(path))
+          if (browserFailure) {
+            const { taskId, runId, subscriptionId } = options.context
+            const toolName = 'mcp__playwright__browser_navigate'
+            if (browserHttpFailure) await options.onEvent({ taskId, runId, subscriptionId, type: 'tool_execution_end', data: {
+              toolName, success: false, failureReason: 'browser-network-error',
+            }, occurredAt: now, sequence: 1 })
+            if (browserFailure === 'browser-initialization-failed') await options.onEvent({ taskId, runId, subscriptionId, type: 'browser_tool_unavailable',
+              data: { reason: browserFailure }, occurredAt: now, sequence: 2 })
+            else await options.onEvent({ taskId, runId, subscriptionId, type: 'tool_execution_end', data: {
+              toolName, success: false, failureReason: browserFailure,
+            }, occurredAt: now, sequence: 2 })
+            if (browserFailure === 'browser-session-timeout') await options.onEvent({ taskId, runId, subscriptionId, type: 'tool_execution_end', data: {
+              toolName, success: false, failureReason: 'execution-failed', error: 'Browser session is closed.',
+            }, occurredAt: now, sequence: 3 })
+            if (browserFallback) await options.onEvent({ taskId, runId, subscriptionId, type: 'tool_execution_end', data: {
+              toolName, success: true,
+            }, occurredAt: now, sequence: 3 })
+          }
           if (mode === 'empty-file') await writeFile(join(options.context.workspaceDir, path), Buffer.alloc(0), { flag: 'wx' })
-          if (mode === 'success' || mode === 'publication-denied' || mode === 'publication-interrupted') await writeFile(join(options.context.workspaceDir, path), reportContent, 'utf8')
+          if (verifiedDelivery || mode === 'publication-denied' || mode === 'publication-interrupted') await writeFile(join(options.context.workspaceDir, path), reportContent, 'utf8')
           for (let i = 0; i < 5; i++) {
             validations++
-            const response = mode === 'invalid-submission' ? { status: 'blocked', reason: 'Required sales input is missing' }
+            const response = badSubmission ? { status: 'blocked', reason: 'Required sales input is missing' }
               : { nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path }] }
             const correction = await options.onResponseSettled?.({ text: JSON.stringify(response), stopReason: 'stop' })
             if (!correction) return
-            assert.ok(mode === 'missing-file' || mode === 'invalid-submission')
+            assert.ok(mode === 'missing-file' || badSubmission)
           }
           assert.fail('Invalid delivery should have terminated the same-session validation loop')
         },
@@ -431,7 +463,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     }
     await service.scan()
     occurrence = (await service.list()).occurrences[0]
-    assert.equal(occurrence.status, mode === 'success' || mode === 'empty-file' || mode === 'skill-alias' || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
     if (dateDirectory) {
       assert.equal(sawExpandedDatePath, true)
       assert.equal(validations, 1)
@@ -515,8 +547,13 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     assert.equal(executions, 1)
     assert.equal(plannerCalls, 1)
     assert.ok(skillLoads >= 1)
-    assert.equal(validations, mode === 'missing-file' || mode === 'invalid-submission' ? 2 : 1)
-    if (mode === 'success') {
+    assert.equal(validations, mode === 'missing-file' || badSubmission ? 2 : 1)
+    if (mode === 'browser-verified-delivery') {
+      const task = await tasks.getTask(occurrence.taskId)
+      assert.equal(await readFile(join(task!.workDir!, 'report.txt'), 'utf8'), 'Verified research findings')
+      assert.equal(occurrence.error, null)
+      assert.equal((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.executionBlocker, undefined)
+    } else if (mode === 'success') {
       assert.deepEqual(occurrence.operations?.map(({ tool, status, target }) => [tool, status, target]), [['scheduled_file_publish', 'succeeded', reportPath]])
       const task = await tasks.getTask(occurrence.taskId)
       assert.equal(await readFile(join(task!.workDir!, 'report.txt'), 'utf8'), 'Verified research findings')
@@ -530,6 +567,15 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       assert.equal((await readFile(join(task!.workDir!, '20261120-1200.txt'))).length, 0)
       const checkpoint = await checkpoints.get(scope, occurrence.taskId)
       assert.equal(checkpoint?.state.nodes[0]?.delivery?.finalFiles[0]?.snapshot?.size, 0)
+    } else if (browserFailure) {
+      const delivery = (await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery
+      assert.equal(delivery?.firstIssue?.code, 'INVALID_SUBMISSION')
+      const [code, reason] = browserFailure === 'browser-rate-limited' ? ['BROWSER_RATE_LIMITED', '网站限制了自动访问']
+        : browserFailure === 'browser-http-error' ? ['BROWSER_HTTP_ERROR', '资料网站返回了错误页面']
+        : browserFailure === 'browser-network-error' ? ['BROWSER_NETWORK_ERROR', '浏览器无法连接到资料网站'] : browserRuntimeFailures[browserFailure]
+      assert.equal(occurrence.error?.code, code)
+      assert.match(occurrence.error?.message ?? '', new RegExp(`^资料获取受阻：本轮曾遇到${reason}.*交付验收：`))
+      assert.equal((await tasks.getTask(occurrence.taskId))?.error, occurrence.error?.message)
     } else assert.equal(occurrence.error?.code, mode === 'missing-file' ? 'FILE_MISSING' : mode === 'invalid-submission' ? 'INVALID_SUBMISSION' : 'EXECUTION_UNCERTAIN')
     service.stop()
     const restarted = makeService()
