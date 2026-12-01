@@ -187,9 +187,10 @@ test('a shared WeChat overwrite rechecks the binding immediately before commit',
   let checks = 0
   const path = join(workspaceDir, 'existing.md')
   await writeFile(path, 'before')
-  const save = write({ ...config, isolatedWorkspace: { signal: controller.signal, allowWorkspaceWritesWithoutApproval: true,
-    assertCurrent() { if (++checks === 2) controller.abort(); controller.signal.throwIfAborted() },
-  }, authorizeTool: async () => assert.fail('unexpected approval') })
+  const save = write({ ...config,
+    assertToolCurrent() { if (++checks === 2) controller.abort(); controller.signal.throwIfAborted() },
+    authorizeTool: async request => { assert.equal(request.registeredTool, true); return true },
+  })
   await assert.rejects(save(path, 'after'), { name: 'AbortError' })
   assert.equal(await readFile(path, 'utf8'), 'before')
 })

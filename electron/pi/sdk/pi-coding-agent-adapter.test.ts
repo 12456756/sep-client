@@ -451,6 +451,15 @@ async function mediaSession(
   }
 }
 
+it('keeps normal tool registration but blocks dispatch when a bound turn is revoked', async () => {
+  const result = await mediaSession({ assertToolCurrent() { throw new Error('binding revoked') } },
+    { name: 'media_generate_image', input: generationInput })
+  assert.ok(result.bodies[0]?.tools?.some(tool => tool.function.name === 'media_generate_image'))
+  assert.deepEqual(result.executions, [])
+  assert.equal(result.approvals, 0)
+  assert.match(String(result.bodies.at(-1)?.messages.find(message => message.role === 'tool')?.content), /当前会话授权已失效/)
+})
+
 describe('isolated text sessions through the real Pi SDK', () => {
   it('allows one explicitly authorized image without enabling tools or disk sessions', async () => {
     const result = await mediaSession({ isolatedTextOnly: true, isolatedImageInput: true, vision: true, systemPrompt: 'Fixed vision policy' },

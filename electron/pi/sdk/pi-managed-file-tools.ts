@@ -62,10 +62,12 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   const create = async (path: string, bytes: Buffer, signal: AbortSignal | undefined, external = false) => {
     signal?.throwIfAborted()
     config.isolatedWorkspace?.assertCurrent()
+    config.assertToolCurrent?.()
     if (!external) await mkdir(dirname(path), { recursive: true })
     if (safe(path, external) !== path || await realpath(dirname(path)) !== dirname(path)) throw new Error('Output path changed.')
     signal?.throwIfAborted()
     config.isolatedWorkspace?.assertCurrent()
+    config.assertToolCurrent?.()
     const handle = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow)
     try {
       const info = await handle.stat({ bigint: true })
@@ -125,6 +127,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     try {
       signal?.throwIfAborted()
       workspace?.assertCurrent()
+      config.assertToolCurrent?.()
       if (safe(input, selected) !== path) throw new Error('File changed; request approval again.')
       const handle = await open(temporary, 'wx', 0o600)
       staged = true
@@ -142,6 +145,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       }
       signal?.throwIfAborted()
       workspace?.assertCurrent()
+      config.assertToolCurrent?.()
       await rename(temporary, path)
       staged = false
       if (owned) created.set(path, identity)

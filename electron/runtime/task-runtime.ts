@@ -542,7 +542,7 @@ export class TaskRuntime {
       scheduleDraftAction?: import('../../src/shared/scheduled-creation').ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn'] } = {},
   ): Promise<void> {
     this.startLifecycleAudit()
-    const knowledge = recovery.wechatTurn ? { mode: 'none' as const, knowledgeBaseIds: [] } : recovery.knowledge ?? await this.latestKnowledgeSelection(taskId)
+    const knowledge = recovery.knowledge ?? await this.latestKnowledgeSelection(taskId)
     return this.conversationExecutor.continue(taskId, prompt, {
       ...recovery,
       ...(knowledge ? { knowledge } : {}),
