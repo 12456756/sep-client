@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
-import { retiredScheduledExecutionMessage, scheduleInputSchema, scheduledGeneralUnavailable } from '../../../shared/scheduled-tasks'
+import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduledClientImagesMissing, scheduledClientImagesSchema, scheduledGeneralUnavailable } from '../../../shared/scheduled-tasks'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import { scheduledSaveTarget, type ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { initialTiming, timingConfiguration } from '../../../features/enterprise/scheduled-time-form'
@@ -45,6 +45,8 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     const filename = retired.naming === 'fixed' ? retired.filename : `按${retired.naming === 'started' ? '启动' : '计划'}时间命名（yyyyMMdd-HHmm.txt）`
     return `创建一个 0 字节的空白 .txt 文件：${filename}。不得覆盖已有文件。`
   })
+  const [imageCounts, setImageCounts] = useState(() => ({ generate: original?.input.clientImages?.generate ?? 0, edit: original?.input.clientImages?.edit ?? 0 }))
+  const requiresImageCounts = (!original || goal.trim() !== original.input.goal) && mentionsCountedScheduledClientImages(goal)
   const [mode, setMode] = useState<ScheduledTaskDraft['mode']>(original && original.input.mode !== 'empty-text' ? original.input.mode ?? 'employee' : prefill?.mode === 'employee' || prefill?.mode === 'auto' ? prefill.mode : 'general')
   const [employeeId, setEmployeeId] = useState(original?.input.subscriptionId ?? prefill?.subscriptionId ?? '')
   const [timing, setTiming] = useState(() => initialTiming(original?.input))
@@ -74,7 +76,11 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     const { scheduledAt, recurrence } = configuration
     const base = { mode, name, workDir: settings.workDir, scheduledAt, timezone: timing.timezone, recurrence,
       ...(outputDirectory ? { outputDirectory: { path: outputDirectory } } : {}) }
-    const input = scheduleInputSchema.safeParse({ ...base, goal, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
+    const clientImages = imageCounts.generate || imageCounts.edit ? imageCounts : undefined
+    if (requiresImageCounts && !clientImages) { setError(scheduledClientImagesMissing); return }
+    if (clientImages && !scheduledClientImagesSchema.safeParse(clientImages).success) { setError('客户端图片交付总数不得超过 32 张。'); return }
+    if (!clientImages && original?.input.clientImages && goal.trim() === original.input.goal) { setError('取消客户端图片交付时，请同时修改工作目标。'); return }
+    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
     if (!input.success) { setError('请检查标题、工作目录、执行设置和时间。'); return }
     submitting.current = true
     try {
@@ -94,6 +100,10 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
         <label className="sr-only" htmlFor="scheduled-goal">工作目标</label><textarea id="scheduled-goal" ref={input} value={goal} maxLength={16000} required rows={5} onChange={event => setGoal(event.target.value)} placeholder="描述要完成的工作及需要交付的文件" />
         <ScheduledExecutionFields value={{ goal, mode, subscriptionId: employeeId, settings }} employees={workspace.myEmployees} onChange={patch => { if (patch.mode) setMode(patch.mode); if (patch.subscriptionId !== undefined) setEmployeeId(patch.subscriptionId); if (patch.settings) setSettings(value => ({ ...value, ...patch.settings })) }} action={<ComposerResizeHandle inputRef={input} />} onChooseFolder={async path => { try { return await workspace.chooseFolder(path) } catch { setError('无法选择目录，请重试。'); return null } }} />
       </div>
+      {(requiresImageCounts || original?.input.clientImages || !!imageCounts.generate || !!imageCounts.edit) && <div className="ent-sch-repeat" role="group" aria-label="客户端图片交付">
+        <div className="ent-sch-time-row"><label htmlFor="scheduled-image-generate">客户端生图（张）</label><input id="scheduled-image-generate" type="number" min={0} max={32} value={imageCounts.generate} onChange={event => setImageCounts(counts => ({ ...counts, generate: Number(event.target.value) }))} /></div>
+        <div className="ent-sch-time-row"><label htmlFor="scheduled-image-edit">参考图编辑（张）</label><input id="scheduled-image-edit" type="number" min={0} max={32} value={imageCounts.edit} onChange={event => setImageCounts(counts => ({ ...counts, edit: Number(event.target.value) }))} /></div>
+      </div>}
       {retired && <p className="ent-sch-help">{retiredScheduledExecutionMessage}</p>}
       {original?.input.actions?.length ? <p className="ent-sch-help">旧版附加发送已停用。请将仍需发送的对象和正文写入工作目标。</p> : null}
       {(generalUnavailable || !available.length) ? <p className="ent-sch-modal-error" role="status">{general ? scheduledGeneralUnavailable : '当前没有可用员工，请先检查员工授权。'}</p> : null}

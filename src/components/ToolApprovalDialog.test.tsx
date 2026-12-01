@@ -213,6 +213,16 @@ test('a browser summary is bound to the tool and contains only an origin', () =>
   }
 })
 
+test('schedule confirmation separates generated and reference-edited image counts', () => {
+  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '公众号日报', goal: '准备正文与配图', timezone: 'Asia/Shanghai',
+    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', clientImages: { generate: 3, edit: 1 } })
+  try {
+    assert.deepEqual(ui.feedback.getSnapshot()?.review?.facts.find(fact => fact.label === '客户端图片交付'),
+      { label: '客户端图片交付', value: '生图 3 张，参考图编辑 1 张' })
+    assert.deepEqual(ui.decisions, [])
+  } finally { ui.cleanup() }
+})
+
 test('scheduled tasks require explicit confirmation showing the task and first execution time', async () => {
   const goal = '汇总昨天的销售数据\n\n发送统计文档给指定收件人。'
   const deliverables = '- 销售统计文档\n- 钉钉发送结果'

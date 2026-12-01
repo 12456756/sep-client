@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { isValidCron } from './cron-schedule'
-import { employeeScheduleInputSchema, emptyTextActionSchema, scheduleInputSchema } from './scheduled-tasks'
+import { employeeScheduleInputSchema, emptyTextActionSchema, scheduledClientImagesSchema, scheduleInputSchema } from './scheduled-tasks'
 import { scheduledInstant } from './zoned-time'
 import { referenceAttachmentSelectionSchema, referenceMaterialsSchema, type ReferenceMaterials } from './attachment-contracts'
 
@@ -17,6 +17,7 @@ const scheduleInterpretationFields = z.object({
     title: z.string().trim().min(1).max(160).nullable(),
     goal: textSchema.nullable(),
     deliverables: z.array(z.string().trim().min(1).max(2000)).max(32),
+    clientImages: scheduledClientImagesSchema.optional().describe('Required when the user explicitly asks for client-generated or client-edited images with a known count (including images the client generates/edits and saves for delivery). Use {generate:3,edit:1} for three new images and one reference-based cover. Preserve on time-only changes. Omit for ordinary PNG exports, existing images, or no such request. If the required count or operation is ambiguous, ask a deliverables question instead of guessing.'),
     execution: z.union([
       z.object({ mode: z.literal('employee'), subscriptionId: subscriptionIdSchema.nullable() }).strict(),
       z.object({ mode: z.literal('auto'), subscriptionId: subscriptionIdSchema.nullable(), collaborationRequest: z.string().trim().min(1).max(2000).optional() }).strict(),
@@ -115,6 +116,7 @@ export type ConversationScheduleToolInput = z.infer<typeof conversationScheduleT
 export const conversationScheduleApprovalSchema = z.object({
   title: z.string().min(1).max(160), goal: textSchema, timezone: timezoneSchema,
   firstRunAt: timestampSchema, recurrence: z.string().max(200).nullable(), executor: z.string().trim().min(1).max(300).optional(),
+  clientImages: scheduledClientImagesSchema.optional(),
 }).strict()
 export const conversationScheduleReceiptSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('pending') }).strict(),

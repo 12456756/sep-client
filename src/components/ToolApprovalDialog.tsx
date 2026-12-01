@@ -206,7 +206,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (scheduling) {
       const schedule = conversationScheduleApprovalSchema.safeParse(request.input)
       if (!schedule.success) { settle(false); return }
-      const { title, goal, firstRunAt, timezone, recurrence, executor } = schedule.data
+      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages } = schedule.data
       scheduleTitle = title
       const separator = '\n\nDeliverables:\n'
       const split = goal.lastIndexOf(separator)
@@ -219,6 +219,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
           { label: '重复规则', value: recurrence ? scheduleRecurrenceLabel(recurrence) : '仅执行一次' },
           { label: '时区', value: timezone === 'Asia/Shanghai' ? '北京时间（UTC+8）' : timezone },
           ...(executor ? [{ label: '执行方式', value: executor }] : []),
+          ...(clientImages ? [{ label: '客户端图片交付', value: `生图 ${clientImages.generate} 张，参考图编辑 ${clientImages.edit} 张` }] : []),
         ],
       }
     }

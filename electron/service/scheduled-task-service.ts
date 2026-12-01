@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
-import { retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
-import { occurrenceId, planInputKey, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
+import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
+import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
 import type { ModelScheduledInput } from '../../src/shared/scheduled-tasks'
 import { AppError } from '../errors/app-error'
 import { inspectScheduledOutputDirectory } from '../data/scheduled-output-directory'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { WriteChain } from '../data/write-chain'
-import { withTimeout } from '../common/with-timeout'
+import { TimeoutError, withTimeout } from '../common/with-timeout'
+import { ScheduledPlanningTimeout } from '../errors/scheduled-planning'
 import { ScheduledDispatcher, type ScheduledRunnerPort, type ScheduledRunIntent } from './scheduled-dispatcher'
 import { ScheduledTimer } from './scheduled-timer'
 import { logger } from '../common/logger'
@@ -20,6 +21,8 @@ import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
 import { manualRetryRestriction } from '../../src/shared/scheduled-task-state'
 
 const log = logger.child('scheduled-tasks')
+const planningTimeoutMs = 150_000
+const modelPlanningOperations = new Set(['employee-planning', 'scheduled-general-planning', 'scheduled-arrangement-planning'])
 type SelectOutputDirectory = (path: string) => Promise<string | null>
 type CreationReference = { id: string; revision: number; guard?: () => void }
 
@@ -140,6 +143,7 @@ export class ScheduledTaskService {
         this.linkCreation(data, existing, creation)
         return existing
       }
+      if (!input.clientImages && mentionsCountedScheduledClientImages(input.goal)) throw new AppError('INVALID_ARGUMENT', { message: scheduledClientImagesMissing })
       const now = this.now()
       let initialInput = input
       if (input.scheduledAt <= now) {
@@ -178,9 +182,12 @@ export class ScheduledTaskService {
       if (input.scheduledAt <= this.now()) throw new AppError('INVALID_ARGUMENT')
       const localIdentity = item.input.localWorkspaceIdentity
       if (localIdentity && input.workDir !== item.input.workDir) throw new AppError('INVALID_ARGUMENT', { message: '微信定时任务不能切换到另一个工作区。请在新目录重新创建。' })
-      const normalized = scheduleInputSchema.parse({ ...input, ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
+      const goalChanged = input.goal !== item.input.goal
+      const clientImages = input.clientImages ?? (!goalChanged ? item.input.clientImages : undefined)
+      if (goalChanged && !clientImages && mentionsCountedScheduledClientImages(input.goal)) throw new AppError('INVALID_ARGUMENT', { message: scheduledClientImagesMissing })
+      const normalized = scheduleInputSchema.parse({ ...input, ...(clientImages ? { clientImages } : {}), ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
         recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
-      if (planInputKey(normalized) !== item.planInputKey || item.plan && missingScheduledImageContract(normalized.goal, item.plan)) {
+      if (planInputKey(normalized) !== item.planInputKey || item.plan && (missingScheduledImageContract(normalized.goal, item.plan) || scheduledClientImageMismatch(normalized.clientImages, item.plan))) {
         item.plan = null; item.planInputKey = null
       }
       Object.assign(item, { input: normalized, enabled: false, nextRunAt: null, pausedAt: null, revision: item.revision + 1, updatedAt: this.now() })
@@ -203,7 +210,8 @@ export class ScheduledTaskService {
     guard?.()
     this.assertCreationAccess(data, id, creation)
     if (snapshot.enabled) throw new AppError('INVALID_STATE')
-    if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input) && !missingScheduledImageContract(snapshot.input.goal, snapshot.plan)) return snapshot
+    if (snapshot.plan && snapshot.planInputKey === planInputKey(snapshot.input) && !missingScheduledImageContract(snapshot.input.goal, snapshot.plan) &&
+      !scheduledClientImageMismatch(snapshot.input.clientImages, snapshot.plan)) return snapshot
     return this.withPlanning(id, signal, async planningSignal => {
       const plan = await this.generatePlan(snapshot.input, scope, generation, planningSignal)
       return this.options.repository.update(scope, data => {
@@ -225,9 +233,15 @@ export class ScheduledTaskService {
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
     this.planning.set(id, controller)
-    const timeout = setTimeout(() => controller.abort(), 120000)
+    const timeout = setTimeout(() => controller.abort(new ScheduledPlanningTimeout(planningTimeoutMs)), planningTimeoutMs)
     try {
       return await operation(controller.signal)
+    } catch (error) {
+      const deadline: unknown = controller.signal.reason
+      // The bounded planner wait can finish before the worker finishes cleaning up after the same deadline.
+      if (deadline instanceof ScheduledPlanningTimeout && (error instanceof Error && error.name === 'AbortError' ||
+        error instanceof TimeoutError && modelPlanningOperations.has(error.operation))) throw deadline
+      throw error
     } finally {
       signal?.removeEventListener('abort', abort)
       clearTimeout(timeout)
@@ -239,17 +253,19 @@ export class ScheduledTaskService {
     check()
     const input = raw.outputDirectory ? { ...raw, goal: scheduledWorkspaceGoal(raw), outputDirectory: undefined } : raw
     let result: NonNullable<ScheduledDefinition['plan']> | { status: 'blocked'; reasons: string[] }
+    const planSchema = raw.clientImages ? employeePlanSchema : employeePlanSchemaForGoal(raw.goal)
     if (input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (input.mode === 'general') {
       if (!this.options.authorizeModel) throw new AppError('INVALID_STATE')
       const grant = await withTimeout(this.options.authorizeModel(input.modelId), 60000, 'scheduled-model-authorization')
       check()
-      result = employeePlanSchemaForGoal(raw.goal).parse(await withTimeout(this.options.planner(input, null, signal, grant.subscriptionId), 120000, 'scheduled-general-planning'))
+      result = planSchema.parse(await withTimeout(this.options.planner(input, null, signal, grant.subscriptionId), planningTimeoutMs, 'scheduled-general-planning'))
     } else if (input.mode === 'auto') {
       if (!this.options.arrangementPlanner) throw new AppError('INVALID_STATE', { message: 'Multi-employee planning is unavailable' })
       await withTimeout(this.options.employee(input.subscriptionId, input.modelId), 60000, 'arrangement-planning-authorization')
       check()
-      result = scheduledPlanResultSchema.parse(await withTimeout(this.options.arrangementPlanner(input, signal), 120000, 'scheduled-arrangement-planning'))
+      const arrangementInput = input.clientImages ? { ...input, goal: `${input.goal}\n\n${scheduledClientImagePlanningRule(input.clientImages)}` } : input
+      result = scheduledPlanResultSchema.parse(await withTimeout(this.options.arrangementPlanner(arrangementInput, signal), planningTimeoutMs, 'scheduled-arrangement-planning'))
       check()
       if ('kind' in result && result.kind === 'arrangement') {
         if (result.source) throw new AppError('INVALID_ARGUMENT')
@@ -261,10 +277,12 @@ export class ScheduledTaskService {
     } else {
       const employee = await withTimeout(this.options.employee(input.subscriptionId, input.modelId), 60000, 'employee-planning-authorization')
       check()
-      result = employeePlanSchemaForGoal(raw.goal).parse(await withTimeout(this.options.planner(input, employee, signal), 120000, 'employee-planning'))
+      result = planSchema.parse(await withTimeout(this.options.planner(input, employee, signal), planningTimeoutMs, 'employee-planning'))
     }
     check()
     if (result.status === 'blocked') throw new AppError('INVALID_ARGUMENT', { message: result.reasons.join('；') })
+    const mismatch = scheduledClientImageMismatch(raw.clientImages, result)
+    if (mismatch) throw new AppError('PLANNING_FAILED', { message: mismatch, details: { stage: 'client-images' } })
     try {
       const { assessmentItems: candidate, ...plan } = result
       const assessmentItems = parseScheduledAssessment(candidate, raw.goal, result.kind === 'arrangement'
@@ -385,6 +403,8 @@ export class ScheduledTaskService {
       const item = this.definition(data, id, revision)
       if (preparation && JSON.stringify(preparation.definitionInput) !== JSON.stringify(item.input)) throw new AppError('DRAFT_REVISION_CONFLICT')
       if (!item.plan || item.planInputKey !== planInputKey(item.input)) throw new AppError('INVALID_STATE', { message: '请先生成并确认工作计划。' })
+      const mismatch = scheduledClientImageMismatch(item.input.clientImages, item.plan)
+      if (mismatch) throw new AppError('INVALID_STATE', { message: mismatch })
       const recurrence = item.input.recurrence ?? { frequency: 'once' as const, interval: 1 }
       if (data.occurrences.some(run => run.definitionId === id && !TERMINAL_SCHEDULE_STATUSES.has(run.status))) throw new AppError('INVALID_STATE')
       let nextRunAt: number | null = item.input.scheduledAt
@@ -441,6 +461,9 @@ export class ScheduledTaskService {
         throw new AppError('INVALID_STATE', { message: '此类型的定时任务不能通过会话修改工作内容。' })
       }
       const input = revisedInput(snapshot)
+      if (input.goal !== snapshot.input.goal && (snapshot.input.clientImages || mentionsCountedScheduledClientImages(input.goal))) {
+        throw new AppError('INVALID_ARGUMENT', { message: '请在定时任务配置中修改工作目标，并核对客户端生图和参考图编辑的张数。原任务未修改。' })
+      }
       if (requestsRestrictedWindowsSchedulePath(input.permissions, scheduledWorkspaceGoal(input))) {
         throw new AppError('INVALID_ARGUMENT', { message: scheduledPathDenied.message })
       }
@@ -448,7 +471,7 @@ export class ScheduledTaskService {
         let plan: NonNullable<ScheduledDefinition['plan']>
         try { plan = await this.generatePlan(input, scope, generation, planningSignal) }
         catch (error) {
-          if (error instanceof AppError && error.code === 'AUTH_REQUIRED') throw error
+          if (error instanceof ScheduledPlanningTimeout || error instanceof AppError && (error.code === 'AUTH_REQUIRED' || error.details?.stage === 'client-images')) throw error
           throw new AppError('PLANNING_FAILED', { message: '未能生成新的执行计划，原任务未修改。', cause: error })
         }
         // The scheduler never sees the new goal paired with an old or missing plan.

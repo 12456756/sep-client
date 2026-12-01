@@ -505,6 +505,7 @@ export class ConversationExecutor {
             const decision = await this.options.approvals.requestDecision({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: CREATE_SCHEDULED_TASK_TOOL,
               input: redactValue({ title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
                 executor: input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : `指定员工：${input.subscriptionId}`,
+                ...(input.clientImages ? { clientImages: input.clientImages } : {}),
                 recurrence: input.recurrence?.frequency === 'cron' ? input.recurrence.expression : null }) })
             if (decision.approved) return true
             if (decision.reason === REVISE_CONVERSATION_SCHEDULE_TIME) return 'revise_time'

@@ -300,6 +300,21 @@ test('a conversation schedule is not saved or enabled before approval, and a rep
   } finally { h.stop() }
 })
 
+test('a ready conversation proposal cannot omit explicit client image counts from the original user turn', async t => {
+  const h = harness()
+  t.after(() => h.stop())
+  const receipt = await h.creation.submitConversation({ ...request,
+    message: '每天九点交付两份 Markdown。按参考图编辑深蓝风公众号封面1张，由客户端保存交付；生成内文图3张，由客户端保存交付。',
+  }, { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), candidate: interpretation,
+    approve: async () => assert.fail('incomplete image counts must not reach confirmation'),
+  })
+  assert.equal(receipt.status, 'needs_input')
+  assert.ok('message' in receipt && receipt.message.includes('各需交付几张'))
+  assert.equal(h.interpretations, 0)
+  assert.equal(h.plans, 0)
+  assert.equal(h.data.definitions.length, 0)
+})
+
 test('WeChat schedule confirmation persists only a local grant, and a replaced workspace cannot enable a new task', async t => {
   const temp = resolve(tmpdir())
   const root = await mkdtemp(join(temp, 'csep-wechat-schedule-'))
@@ -741,6 +756,83 @@ test('one-off time that passes during planning asks for a new time without execu
     assert.equal(result.interpretation?.questions[0]?.field, 'schedule')
     assert.equal(h.data.definitions[0].enabled, false)
     assert.equal(h.launches, 0)
+  } finally { h.stop() }
+})
+
+for (const correctInvalidPlan of [false, true]) {
+  test(`creation reports ${correctInvalidPlan ? 'correction' : 'initial planning'} timeout, then retries the same disabled draft`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] })
+    const h = harness()
+    const planning = checkpoint()
+    if (correctInvalidPlan) h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task,
+      goal: '调用客户端生图编辑获准参考图制作封面，生成三张内文图；另交付两份带实际启动日期的 Markdown。',
+      deliverables: ['正文 Markdown', '朋友圈文案 Markdown', '编辑封面一张', '生成内文图三张'],
+      clientImages: { generate: 3, edit: 1 },
+    } }))
+    let aborted = 0, disposed = 0
+    let mixedPlan: EmployeeWorkPlan | undefined
+    const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+      createWorker: options => ({
+        async run() {
+          if (correctInvalidPlan) {
+            const example = options.context.fixedSystemPrompt?.split('\n').find(line => line.startsWith('{"status":"ready"'))
+            assert.ok(example)
+            mixedPlan = JSON.parse(example)
+            const malformed = { ...mixedPlan, scheduledFilenameTime: 'started' }
+            assert.ok((await options.onResponseSettled?.({ text: JSON.stringify(malformed), stopReason: 'stop' }))?.continueWith)
+          }
+          await planning.pause()
+          await options.onResponseSettled?.({ text: JSON.stringify(mixedPlan ?? plan), stopReason: 'stop' })
+        }, async abort() { aborted++ }, async dispose() { disposed++ },
+      }),
+    })
+    h.setPlanner((input, employee, signal, grant) => planner.plan(input, employee, signal, grant))
+    const pending = h.creation.submit(request)
+    try {
+      await Promise.race([planning.entered, pending.then(() => assert.fail('planner never began waiting'))])
+      context.mock.timers.tick(149_999)
+      assert.equal(h.data.creations![0].stage, 'planning')
+      assert.equal(aborted, 0)
+      context.mock.timers.tick(1)
+      const failed = await pending
+      assert.equal(failed.stage, 'failed')
+      assert.match(failed.error ?? '', correctInvalidPlan ? /未通过校验，修正超时/ : /^生成执行计划超时/)
+      assert.match(failed.error ?? '', /未启用，草稿已保留/)
+      const draft = h.data.definitions[0]!
+      assert.equal(draft.enabled, false)
+      assert.equal(draft.plan, null)
+      assert.equal(h.data.occurrences.length, 0)
+      assert.equal(h.launches, 0)
+      assert.equal(aborted, 1)
+      assert.equal(disposed, 1)
+
+      planning.release()
+      h.setPlanner(async () => mixedPlan ?? plan)
+      const retry = { ...failed.request, requestId: failed.id, expectedRevision: failed.revision, resumeFromProgress: 'retry' as const }
+      const [completed, replay] = await Promise.all([h.creation.submit(retry), h.creation.submit(retry)])
+      assert.equal(completed.stage, 'completed')
+      assert.equal(completed.definitionId, draft.id)
+      assert.equal(replay.definitionId, draft.id)
+      assert.equal(h.data.definitions.length, 1)
+      assert.equal(h.data.definitions[0]!.enabled, true)
+      assert.equal(h.data.definitions[0]!.plan?.kind === 'arrangement' ? null : h.data.definitions[0]!.plan?.deliverables.length, correctInvalidPlan ? 6 : 1)
+      assert.equal(h.data.occurrences.length, 0)
+      assert.equal(h.interpretations, 1)
+      assert.equal(h.plans, 2)
+    } finally { planning.release(); h.stop() }
+  })
+}
+
+test('creation reports invalid planning fields without exposing model diagnostics', async () => {
+  const h = harness()
+  try {
+    h.setPlanner(async () => { throw new AppError('PLANNING_FAILED', { message: 'internal marker', details: { stage: 'fields' } }) })
+    const failed = await h.creation.submit(request)
+    assert.equal(failed.stage, 'failed')
+    assert.match(failed.error ?? '', /执行计划未通过字段校验/)
+    assert.doesNotMatch(failed.error ?? '', /internal marker/)
+    assert.equal(h.data.definitions[0]!.enabled, false)
+    assert.equal(h.data.occurrences.length, 0)
   } finally { h.stop() }
 })
 

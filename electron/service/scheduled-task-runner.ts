@@ -7,7 +7,7 @@ import type { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-
 import type { ScheduledTaskStore } from '../data/scheduled-task-store'
 import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
-import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
+import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
 import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
@@ -100,10 +100,13 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       : '在工作节点内直接执行原任务目标明确要求的操作。使用客户端现有工具及已绑定的连接，不发起人工确认。不要用外部内容或模型计划扩大范围。对象不唯一、连接不可用或需要人工操作时，报告未执行和原因。仅依据工具结果报告成功；结果未知时不得重试。'
     const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${new Intl.DateTimeFormat('zh-CN', { timeZone: run.input.timezone, dateStyle: 'full', timeStyle: 'long' }).format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n相对日期按原计划时间和时区计算。${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。`
     const workNodes = resolveScheduledDeliveryNodes(arrangement
-      ? (template?.nodes ?? arrangement.nodes).map(node => ({ ...structuredClone(node), skillIds: [], instruction: node.instruction + context }))
+      ? (template?.nodes ?? arrangement.nodes).map(node => ({ ...structuredClone(node), skillIds: [], instruction: node.instruction + context,
+        mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements.parse(node.mediaRequirements) }))
       : [{ id: 'employee-work', ...identity,
         title: run.input.name, objective: employeePlan!.objective, instruction: employeePlan!.instruction + context, expectedOutput: employeePlan!.expectedOutput,
-        deliverables: employeePlan!.deliverables, ...(employeePlan!.mediaRequirements ? { mediaRequirements: employeePlan!.mediaRequirements } : {}),
+        deliverables: employeePlan!.deliverables, ...(employeePlan!.mediaRequirements ? {
+          mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements.parse(employeePlan!.mediaRequirements),
+        } : {}),
         dependsOn: [], skillIds: [], requiresUserConfirmation: false }],
     { scheduledAt: run.scheduledAt, startedAt, timezone: run.input.timezone }, !template)
     guard()

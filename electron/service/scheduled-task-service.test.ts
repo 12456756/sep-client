@@ -29,8 +29,9 @@ test('an old PNG-only plan cannot be re-enabled or reused for an explicit client
   const h = harness({}, { authorizeModel: async () => ({ subscriptionId: 'sub' }), planner: async () => { calls++; return candidate } })
   t.after(() => h.service.stop())
   const { subscriptionId: _subscriptionId, ...base } = input
-  const created = await h.service.create('client-image', { ...base, mode: 'general', goal: '实际调用客户端生图工具生成一张封面。' })
-  Object.assign(h.data.definitions[0]!, { plan: legacy, planInputKey: planInputKey(created.input) })
+  const created = await h.service.create('client-image', { ...base, mode: 'general' })
+  const legacyInput = { ...created.input, goal: '实际调用客户端生图工具生成一张封面。' }
+  Object.assign(h.data.definitions[0]!, { input: legacyInput, plan: legacy, planInputKey: planInputKey(legacyInput) })
   await assert.rejects(h.service.confirm(created.id, created.revision), /缺少客户端生图交付物/)
   await assert.rejects(h.service.plan(created.id, created.revision), /不能作为普通 PNG 交付/)
   assert.equal(h.data.definitions[0]!.revision, created.revision)
@@ -44,12 +45,63 @@ test('an old PNG-only plan cannot be re-enabled or reused for an explicit client
   assert.equal(h.starts, 0)
 })
 
+test('structured image delivery rejects missing, ordinary PNG, and substituted outputs and reuses a valid plan on time-only edits', async t => {
+  const operations = ['edit', 'generate', 'generate', 'generate'] as const
+  const images = operations.map((operation, index) => ({ ...plan.deliverables[0]!, id: `image-${index}`, format: 'png', path: `image-${index}.png`,
+    artifact: { kind: 'image' as const, source: 'media-output' as const, operation } }))
+  const requirements = images.map(({ id, artifact }) => ({ id, kind: 'image' as const, operation: artifact.operation, specRevision: 1,
+    requiredSpec: { outputFormat: 'image/png' as const, count: 1 } }))
+  const documents = [...plan.deliverables, { ...plan.deliverables[0]!, id: 'summary', path: 'summary.md' }]
+  const complete = { ...plan, deliverables: [...documents, ...images], mediaRequirements: requirements }
+  const wrongOperation: EmployeeWorkPlan = { ...complete,
+    deliverables: [...documents, ...images.map(image => ({ ...image, artifact: { ...image.artifact, operation: 'generate' as const } }))],
+    mediaRequirements: requirements.map(requirement => ({ ...requirement, operation: 'generate' })),
+  }
+  let candidate: EmployeeWorkPlan = complete, calls = 0
+  const h = harness({}, { planner: async () => { calls++; return candidate } })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('structured-images', { ...input, clientImages: { generate: 3, edit: 1 } })
+  for (const invalid of [
+    { ...plan, deliverables: documents },
+    { ...plan, deliverables: [...documents, ...images.map(({ artifact: _artifact, ...image }) => image)] },
+    { ...complete, deliverables: complete.deliverables.slice(0, -1), mediaRequirements: requirements.slice(0, -1) },
+    wrongOperation,
+  ]) {
+    candidate = invalid
+    await assert.rejects(h.service.plan(created.id, created.revision), /要求生成 3 张、参考图编辑 1 张/)
+    assert.equal(h.data.definitions[0]!.plan, null)
+    assert.equal(h.data.definitions[0]!.enabled, false)
+  }
+  Object.assign(h.data.definitions[0]!, { plan: wrongOperation, planInputKey: planInputKey(created.input) })
+  await assert.rejects(h.service.confirm(created.id, created.revision), /当前计划登记生成 4 张、编辑 0 张/)
+  candidate = complete
+  const planned = await h.service.plan(created.id, created.revision)
+  assert.equal(calls, 5)
+  const { clientImages: _clientImages, ...timeEdit } = planned.input
+  const edited = await h.service.edit(planned.id, planned.revision, { ...timeEdit, scheduledAt: 3000 })
+  assert.deepEqual(edited.input.clientImages, { generate: 3, edit: 1 })
+  const reused = await h.service.plan(edited.id, edited.revision)
+  assert.equal(reused.revision, edited.revision)
+  assert.equal(calls, 5)
+  const enabled = await h.service.confirm(reused.id, reused.revision)
+  const retimed = await h.service.updateConversationSchedule(enabled.id, enabled.revision,
+    { timing: { scheduledAt: 4000, recurrence: { frequency: 'once', interval: 1 } } }, () => {})
+  assert.equal(retimed.enabled, true)
+  assert.equal(retimed.plan?.kind === 'arrangement' ? 0 : retimed.plan?.deliverables.length, 6)
+  assert.equal(calls, 5)
+  assert.equal(h.starts, 0)
+  assert.ok(retimed.input.mode !== 'empty-text')
+  const changed = await h.service.edit(retimed.id, retimed.revision, { ...retimed.input, clientImages: { generate: 2, edit: 1 } })
+  assert.equal(changed.plan, null)
+  assert.equal(changed.enabled, false)
+})
+
 test('retires stored local schedules without discarding records or blocking ordinary schedules', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-retired-schedule-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const scope = { memberId: 'm', enterpriseId: 'e' }
   const store = new ScheduledTaskStore(root)
-  const { subscriptionId: _subscription, modelId: _model, actions: _actions, ...base } = input
+  const { subscriptionId: _subscription, modelId: _model, actions: _actions, clientImages: _clientImages, ...base } = input
   const legacy: ScheduleInput = { ...base, workDir: root, mode: 'empty-text', emptyText: { naming: 'fixed', filename: 'empty.txt' },
     permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
   const admitted: string[] = []

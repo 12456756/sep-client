@@ -4,7 +4,7 @@ import { scheduledInstant } from '../../src/shared/zoned-time'
 import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../../src/shared/scheduled-task-state'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
-import { retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
+import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { redactModelTraceText, redactText } from '../common/redact'
 import { AppError } from '../errors/app-error'
 import { toEnvelope } from '../errors/error-mapper'
@@ -88,6 +88,9 @@ export function bindConversationScheduleManagement(options: Options): Conversati
       }
       if (goal !== undefined && redactModelTraceText(goal) !== goal) {
         return { status: 'needs_input', message: '新任务内容包含疑似凭据，请移除后再修改。' }
+      }
+      if (goal !== undefined && (item.input.clientImages || mentionsCountedScheduledClientImages(goal))) {
+        return { status: 'needs_input', message: '请在定时任务配置中修改工作目标，并核对客户端生图和参考图编辑的张数。' }
       }
       if (goal === undefined && !title && !time) return { status: 'needs_input', message: '新任务内容与原内容相同，无需保存。' }
       const now = options.now?.() ?? Date.now()
@@ -320,6 +323,9 @@ async function executeAction(options: Options, request: ScheduleManagementReques
       if (!('configuration' in request.input)) break
       if ('actions' in item.input && item.input.actions) throw new AppError('INVALID_STATE', { message: '此任务含旧版业务操作，请在定时任务页面检查后再修改。' })
       const input = configurationInput(request.input.configuration, item.input.workDir, item.input)
+      if (input.goal !== item.input.goal && (item.input.clientImages || mentionsCountedScheduledClientImages(input.goal))) {
+        return { status: 'needs_input', message: '请在定时任务配置中修改工作目标，并核对客户端生图和参考图编辑的张数。' }
+      }
       if (!await approve('保存配置', configMessage(input, `修改「${item.input.name}」并暂停调度，需另行启用`))) return denied
       return applied(taskView(await service.edit(item.id, item.revision, input, undefined, options.selectOutputDirectory, guard)))
     }

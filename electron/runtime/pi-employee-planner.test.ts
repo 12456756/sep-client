@@ -70,6 +70,45 @@ test('general image planning corrects a plain PNG or an incomplete media contrac
   null, new AbortController().signal, 'sub'), valid)
 })
 
+test('mixed scheduled planning shows a valid six-output example and corrects only the relevant image fields', async () => {
+  const goal = '调用客户端生图，编辑获准参考图制作封面，生成三张内文图；另交付两份带实际启动日期的 Markdown。'
+  const { subscriptionId: _subscriptionId, ...base } = input
+  let accepted: unknown
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    createWorker: options => ({
+      async run() {
+        const example = options.context.fixedSystemPrompt?.split('\n').find(line => line.startsWith('{"status":"ready"'))
+        assert.ok(example)
+        const valid: EmployeeWorkPlan = JSON.parse(example)
+        assert.deepEqual(valid.deliverables.map(file => [file.id, file.scheduledFilenameTime, file.artifact?.operation]), [
+          ['article', 'started', undefined], ['moments', 'started', undefined], ['cover', undefined, 'edit'],
+          ['body-1', undefined, 'generate'], ['body-2', undefined, 'generate'], ['body-3', undefined, 'generate'],
+        ])
+        assert.deepEqual(valid.mediaRequirements?.map(item => [item.id, item.operation, item.requiredSpec?.count]), [
+          ['cover', 'edit', 1], ['body-1', 'generate', 1], ['body-2', 'generate', 1], ['body-3', 'generate', 1],
+        ])
+        const baseRequirement = valid.mediaRequirements!
+        for (const referencePolicy of ['use-bound-reference', 'require-authorized-reference']) {
+          const malformed = { ...valid, scheduledFilenameTime: 'started', mediaRequirements: baseRequirement.map((requirement, index) => ({
+            ...requirement, requiredSpec: { ...requirement.requiredSpec, quality: 'high', style: 'deep blue', ...(index === 0 ? { referencePolicy } : {}) },
+          })) }
+          const correction = await options.onResponseSettled?.({ text: JSON.stringify(malformed), stopReason: 'stop' })
+          const prompt = correction?.continueWith ?? ''
+          assert.match(prompt, /scheduledFilenameTime：不允许/)
+          assert.match(prompt, /mediaRequirements\[0\]\.requiredSpec\.referencePolicy：不允许/)
+          for (let index = 0; index < 4; index++) assert.ok(prompt.includes(`mediaRequirements[${index}].requiredSpec.style：不允许`))
+          assert.doesNotMatch(prompt, /requiredSpec\.(?:outputFormat|quality|count)：|根对象：/)
+        }
+        accepted = { ...valid, mediaRequirements: baseRequirement.map(requirement => ({
+          ...requirement, requiredSpec: { ...requirement.requiredSpec, quality: 'high' },
+        })) }
+        assert.equal(await options.onResponseSettled?.({ text: JSON.stringify(accepted), stopReason: 'stop' }), undefined)
+      }, async abort() {}, async dispose() {},
+    }),
+  })
+  assert.deepEqual(await planner.plan({ ...base, mode: 'general', goal }, null, new AbortController().signal, 'sub'), accepted)
+})
+
 test('aborting a hanging employee planner stops its worker and releases it', async () => {
   let aborted = 0
   let disposed = 0

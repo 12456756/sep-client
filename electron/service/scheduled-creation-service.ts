@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, scheduledCreationRequestSchema, scheduleInterpretationSchema, type ScheduledCreation, type ScheduledCreationRequest, type ScheduledCreationInterpreterInput, type ConversationScheduleDraft, type ConversationScheduleReceipt, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
-import { retiredScheduledExecutionMessage, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { occurrenceId, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceErrorMessage } from '../domain/scheduled-task'
 import { applyConversationScheduleTime, conversationScheduleClock, conversationScheduleRestart, conversationScheduleRetry, reviseConversationScheduleClock, scheduleCandidateInput, ScheduleCandidateError } from '../domain/scheduled-creation'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { AppError } from '../errors/app-error'
+import { ScheduledPlanningTimeout } from '../errors/scheduled-planning'
 import { withTimeout } from '../common/with-timeout'
 import { logger } from '../common/logger'
 import type { ScheduledTaskService } from './scheduled-task-service'
@@ -30,6 +31,11 @@ const timeOnly = (candidate: ScheduleInterpretation): ScheduleInterpretation => 
   questions: [{ field: 'schedule', question: '任务尚未启用。请提供明确的未来执行时间。' }] })
 
 const log = logger.child('scheduled-creation')
+const planningFailureMessages = {
+  PLANNING_CORRECTION_TIMEOUT: '执行计划未通过校验，修正超时。定时任务未启用，草稿已保留，可继续创建。',
+  PLANNING_TIMEOUT: '生成执行计划超时。定时任务未启用，草稿已保留，可继续创建。',
+  PLANNING_INVALID_FIELDS: '执行计划未通过字段校验。定时任务未启用，草稿已保留，可继续创建。',
+} as const
 const employeeSchema = z.object({ subscriptionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), name: z.string().max(300),
   position: z.string().max(2000), functionalCategory: z.string().max(2000), description: z.string().max(16000),
   allowedModels: z.array(z.string().min(1).max(160)).max(200) }).strict()
@@ -338,6 +344,7 @@ export class ScheduledCreationService {
             parsed.task.title = previous.task.title ?? parsed.task.title
             parsed.task.goal = previous.task.goal ?? parsed.task.goal
             if (previous.task.deliverables.length) parsed.task.deliverables = previous.task.deliverables
+            parsed.task.clientImages = previous.task.clientImages
             if (!previous.questions.some(item => item.field === 'execution')) parsed.task.execution = previous.task.execution
             parsed.task.schedule.timezone = previous.task.schedule.timezone
             if (previous.task.schedule.kind && parsed.task.schedule.kind !== previous.task.schedule.kind) {
@@ -350,7 +357,11 @@ export class ScheduledCreationService {
         if (clock && !previousDraft && proposal && review?.continuation === 'contextual' && parsed.status !== 'blocked') {
           parsed = reviseConversationScheduleClock(parsed, clock) ?? parsed
         }
-        const candidate = parsed
+        // The conversation tool can supply a ready proposal without invoking the intent interpreter.
+        const candidate: ScheduleInterpretation = parsed.status === 'ready' && !parsed.task.clientImages &&
+          (mentionsCountedScheduledClientImages(input.message) || mentionsCountedScheduledClientImages([parsed.task.goal, ...parsed.task.deliverables].join('，')))
+          ? { ...parsed, status: 'needs_input', questions: [{ field: 'deliverables', question: scheduledClientImagesMissing }], reasons: [] }
+          : parsed
         await change(item => { item.interpretation = candidate; item.parsedSubmissionKey = submissionKey; item.stage = candidate.status === 'ready' ? 'planning' : candidate.status })
         if (candidate.status !== 'ready') return record
       }
@@ -510,12 +521,17 @@ export class ScheduledCreationService {
       if (current?.stage === 'cancelled' || current?.stage === 'completed') return current
       // Do not let a timed-out model or a stale continuation overwrite a newer answer.
       if (!current || current.revision !== record.revision) throw error
-      const code = error instanceof AppError ? error.code : 'CREATION_FAILED'
-      const message = code === 'MODEL_NOT_ALLOWED' ? '当前模型未获授权，或指定员工不能使用此模型，请调整模型后重试。'
-        : code === 'EMPLOYEE_UNAVAILABLE' ? '指定员工不在当前可用员工中，请检查授权或补充员工信息。'
-          : error instanceof AppError && error.code === 'WORKSPACE_INVALID' ? error.userMessage
-            : code === 'AUTH_REQUIRED' ? '请重新登录后继续创建。'
-              : '定时任务创建未完成，输入和已保存进度已保留，可继续重试。'
+      const planningFailure = current.stage !== 'planning' ? undefined
+        : error instanceof ScheduledPlanningTimeout ? (error.correctionPending ? 'PLANNING_CORRECTION_TIMEOUT' : 'PLANNING_TIMEOUT')
+          : error instanceof AppError && error.code === 'PLANNING_FAILED' && error.details?.stage === 'fields' ? 'PLANNING_INVALID_FIELDS' : undefined
+      const code = planningFailure ?? (error instanceof AppError ? error.code : 'CREATION_FAILED')
+      const message = error instanceof AppError && error.details?.stage === 'client-images'
+        ? `${error.userMessage} 任务未启用，草稿已保留。` : planningFailure ? planningFailureMessages[planningFailure]
+        : code === 'MODEL_NOT_ALLOWED' ? '当前模型未获授权，或指定员工不能使用此模型，请调整模型后重试。'
+          : code === 'EMPLOYEE_UNAVAILABLE' ? '指定员工不在当前可用员工中，请检查授权或补充员工信息。'
+            : error instanceof AppError && error.code === 'WORKSPACE_INVALID' ? error.userMessage
+              : code === 'AUTH_REQUIRED' ? '请重新登录后继续创建。'
+                : '定时任务创建未完成，输入和已保存进度已保留，可继续重试。'
       record = await this.options.repository.update(scope, data => {
         this.assertScope(scope, generation)
         const item = data.creations?.find(value => value.id === requestId)
