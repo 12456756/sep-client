@@ -1,4 +1,5 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
+import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
 export { localDateTime, scheduledInstant } from '../../shared/zoned-time'
@@ -9,6 +10,11 @@ export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
   waiting_approval: '等待审批', waiting_retry: '等待重试', waiting_auth: '等待登录', blocked: '需要处理',
   review: '需要核查', cancelling: '正在停止', completed: '已完成', failed: '执行失败',
   cancelled: '已取消', timed_out: '已超时', missed: '已错过',
+}
+
+export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'manualRetry'>): { label: string; tone: string } {
+  if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
+  return { label: RUN_LABELS[run.status], tone: run.status }
 }
 
 export function definitionLabel(status: ScheduledTaskState): string {
@@ -39,7 +45,7 @@ export function scheduledTaskActions(definition: ScheduledDefinition, runs: read
     : [{ id: 'edit', disabledReason: editReason }]
   if (definition.enabled) actions.push({ id: 'pause', disabledReason: busyReason })
   else if (definition.pausedAt != null && definition.input.mode !== 'empty-text') {
-    const seenTime = runs.some(run => run.scheduledAt === definition.input.scheduledAt)
+    const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)
     actions.push({ id: 'resume', disabledReason: editReason ?? (canResumeSchedule(definition, seenTime, now) ? undefined
       : definition.plan ? '请先将任务改为未来的执行时间。' : '请先生成并确认工作计划。') })
   }

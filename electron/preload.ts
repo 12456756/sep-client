@@ -176,6 +176,7 @@ const electronAPI = {
   pauseScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_PAUSE, input),
   deleteScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_DELETE, input),
   checkScheduledRun: id => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CHECK, id),
+  retryFailedScheduledRun: id => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, id),
   acknowledgeScheduledRun: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_ACKNOWLEDGE, input),
   cancelScheduledRun: id => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CANCEL, id),
   resumeScheduledTasks: () => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_RESUME_SCHEDULER),

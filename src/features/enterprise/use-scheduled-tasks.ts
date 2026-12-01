@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { ElectronAPI } from '../../shared/ipc'
 import { initialScheduledTaskState, ScheduledTaskClient, scheduledDefinitionSchema, type PendingScheduledCreation } from './scheduled-task-client'
 import type { ScheduledCreation, ScheduledCreationRequest } from '../../shared/scheduled-creation'
-import { scheduleTimeResultSchema, type ScheduleTimeRequest, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence } from '../../shared/scheduled-tasks'
+import { scheduledRetryResultSchema, scheduleTimeResultSchema, type ScheduleTimeRequest, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence } from '../../shared/scheduled-tasks'
 
 const pendingByApi = new WeakMap<ElectronAPI, Map<string, Map<string, PendingScheduledCreation>>>()
 const emptySubscribe = () => () => {}
@@ -86,6 +86,10 @@ export function useScheduledTasks(api: ElectronAPI = window.electronAPI, scopeKe
     pause: (definition: ScheduledDefinition) => client?.command(() => parsed(() => api.pauseScheduledTask({ id: definition.id, expectedRevision: definition.revision })), { id: definition.id, action: 'pause' }),
     archive: (definition: ScheduledDefinition) => client?.command(() => parsed(() => api.deleteScheduledTask({ id: definition.id, expectedRevision: definition.revision })), { id: definition.id, action: 'delete', reportError: false }),
     check: (run: ScheduledOccurrence) => client?.command(() => api.checkScheduledRun(run.id), { id: run.definitionId, action: 'run' }),
+    retry: (run: ScheduledOccurrence) => client?.command(async () => {
+      const result = await api.retryFailedScheduledRun(run.id)
+      return result.success ? { ...result, data: scheduledRetryResultSchema.parse(result.data) } : result
+    }, { id: run.definitionId, action: 'run', reportError: false }),
     acknowledge: (run: ScheduledOccurrence) => client?.command(() => api.acknowledgeScheduledRun({ id: run.id, confirmed: true }), { id: run.definitionId, action: 'run' }),
     cancel: (run: ScheduledOccurrence) => client?.command(() => api.cancelScheduledRun(run.id), { id: run.definitionId, action: 'run' }),
     resume: () => client?.command(() => api.resumeScheduledTasks()),

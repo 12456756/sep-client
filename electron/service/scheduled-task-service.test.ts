@@ -545,6 +545,122 @@ test('pausing a definition preserves the already created occurrence and its outc
   h.service.stop()
 })
 
+test('manual retry queues once after five existing runs and leaves the recurring plan and original failure intact', async t => {
+  const launched: string[] = []
+  let fail = true
+  const h = harness({ async launch(run) { launched.push(run.id) }, async inspect() { return { state: fail ? 'failed' : 'completed' } } })
+  t.after(() => h.service.stop())
+  const created = await enable(h, 'manual-retry', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  const source = structuredClone(h.data.occurrences[0]!)
+  assert.equal(source.status, 'failed')
+  const definition = structuredClone(h.data.definitions.find(item => item.id === created.id)!)
+  fail = false
+  h.advance(3000)
+  const queued = Array.from({ length: 5 }, (_, i) => ({ ...structuredClone(source), id: `ahead-${i}`, taskId: `ahead-task-${i}`,
+    status: 'waiting_retry' as const, firstEligibleAt: 2500, nextRetryAt: 5000, startedAt: null, finishedAt: null, attempts: [] }))
+  h.data.occurrences.push(...queued)
+  await h.service.resume()
+  const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(source.id), h.service.retryFailedRun(source.id)])
+  assert.equal(retryId, duplicate)
+  await h.service.scan()
+  assert.deepEqual(launched, [source.id])
+  h.advance(5000)
+  for (let i = 0; i < 7; i++) await h.service.scan()
+  assert.deepEqual(launched, [source.id, ...queued.map(run => run.id), retryId])
+  assert.deepEqual(h.data.definitions, [definition])
+  assert.deepEqual(h.data.occurrences[0], source)
+  const retry = h.data.occurrences.at(-1)!
+  assert.equal(retry.id, retryId)
+  assert.equal(retry.status, 'completed')
+  assert.notEqual(retry.taskId, source.taskId)
+  assert.equal(retry.firstEligibleAt, 3000)
+  assert.equal(retry.scheduledAt, source.scheduledAt)
+  assert.deepEqual(retry.input, source.input)
+  assert.deepEqual(retry.plan, source.plan)
+  assert.equal(retry.manualRetry?.sourceRunId, source.id)
+  assert.equal(retry.attempts.length, 1)
+})
+
+test('manual retry rejects deleted or unsafe records, and a paused retry does not wait for future scheduled points', async t => {
+  let fail = true
+  const h = harness({ async inspect() { return { state: fail ? 'failed' : 'completed' } } })
+  t.after(() => h.service.stop())
+  await enable(h, 'paused-retry', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  const source = h.data.occurrences[0]!
+  const original = h.data.definitions[0]!
+  const paused = await h.service.pause(original.id, original.revision)
+  h.advance(3000)
+  await h.service.create('future', { ...input, scheduledAt: 9000 })
+  const future = h.data.definitions[1]!
+  const planned = await h.service.plan(future.id, future.revision)
+  const enabled = await h.service.confirm(planned.id, planned.revision)
+  await h.service.resume()
+  h.data.definitions[0]!.deleted = true
+  await assert.rejects(h.service.retryFailedRun(source.id), { code: 'NOT_FOUND' })
+  h.data.definitions[0]!.deleted = false
+  for (const status of ['unknown', 'succeeded', 'submitting'] as const) {
+    h.data.occurrences[0]!.operations = [{ key: 'a'.repeat(64), tool: 'dingtalk', status }]
+    await assert.rejects(h.service.retryFailedRun(source.id), { code: 'INVALID_STATE' })
+  }
+  delete h.data.occurrences[0]!.operations
+  h.data.occurrences[0]!.status = 'review'
+  await assert.rejects(h.service.retryFailedRun(source.id), { code: 'INVALID_STATE' })
+  h.data.occurrences[0]!.status = 'failed'
+  fail = false
+  const retry = await h.service.retryFailedRun(source.id)
+  await h.service.scan()
+  await h.service.scan()
+  assert.deepEqual(h.data.definitions, [paused, enabled])
+  assert.deepEqual(h.data.occurrences.map(run => [run.id, run.status]), [[source.id, 'failed'], [retry, 'completed']])
+})
+
+test('manual retry accepts stopped and review-closed occurrences without changing their records or schedule', async t => {
+  for (const sourceKind of ['stopped', 'review-closed'] as const) {
+    await t.test(sourceKind, async t => {
+      let state: 'missing' | 'failed' | 'completed' = sourceKind === 'stopped' ? 'failed' : 'missing'
+      const h = harness({ async inspect() { return { state } } })
+      t.after(() => h.service.stop())
+      await enable(h, sourceKind, { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+      await h.service.scan()
+      const id = h.data.occurrences[0]!.id
+      if (sourceKind === 'stopped') await h.service.cancel(id)
+      await h.service.scan()
+      if (sourceKind === 'review-closed') {
+        assert.equal(h.data.occurrences[0]!.status, 'review')
+        await h.service.check(id, true)
+        assert.equal(h.data.occurrences[0]!.error?.code, 'REVIEW_ACKNOWLEDGED')
+      }
+      assert.equal(h.data.occurrences[0]!.status, 'cancelled')
+      await h.service.resume()
+      for (const status of ['unknown', 'succeeded', 'submitting'] as const) {
+        h.data.occurrences[0]!.operations = [{ key: 'a'.repeat(64), tool: 'dingtalk', status }]
+        await assert.rejects(h.service.retryFailedRun(id), /不能整次重试/)
+      }
+      delete h.data.occurrences[0]!.operations
+      const source = structuredClone(h.data.occurrences[0]!)
+      const definition = structuredClone(h.data.definitions[0]!)
+      h.advance(3000)
+      state = 'completed'
+      const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(id), h.service.retryFailedRun(id)])
+      assert.equal(retryId, duplicate)
+      await h.service.scan()
+      await h.service.scan()
+      const [cancelled, retry] = h.data.occurrences
+      assert.equal(h.data.occurrences.length, 2)
+      assert.deepEqual(cancelled, source)
+      assert.deepEqual(h.data.definitions, [definition])
+      assert.equal(retry?.id, retryId)
+      assert.equal(retry?.manualRetry?.sourceRunId, id)
+      assert.equal(retry?.stopReason, null)
+      assert.equal(retry?.status, 'completed')
+    })
+  }
+})
+
 test('explicit pause metadata is cleared by resume, editing or deletion without new definitions', async () => {
   const h = harness()
   try {

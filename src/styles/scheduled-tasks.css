@@ -304,6 +304,11 @@
   .ent-sch-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ent-sch-run { border-left: 0; padding: 18px 0; }
 }
+@media (max-width: 1000px), (max-height: 650px) {
+  .ent-sch-main-pane.ent-sch-detail-pane { overflow: auto; overscroll-behavior: contain; }
+  .ent-sch-detail { flex: none; }
+  .ent-sch-detail-scroll { flex: none; overflow: visible; }
+}
 @container (max-width: 280px) {
   .ent-sch-home-grid { grid-template-columns: minmax(0, 1fr); }
   .ent-sch-home-compose .ent-sch-composer-settings .ent-sch-execution-selects { max-width: 120px; }

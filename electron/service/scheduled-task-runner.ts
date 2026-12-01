@@ -14,7 +14,7 @@ import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './sched
 import { logger } from '../common/logger'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { checkScheduledOutputPaths, publishScheduledOutputs, ScheduledPublicationUncertainError } from '../data/scheduled-output-directory'
-import { scheduledFilePublicationTool, scheduledOperationIssue, trackScheduledFilePublication } from './scheduled-operations'
+import { scheduledEffectsAuthorized, scheduledFilePublicationTool, scheduledOperationIssue, trackScheduledFilePublication } from './scheduled-operations'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 
 const log = logger.child('scheduled-runner')
@@ -214,7 +214,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
               const definition = data.definitions.find(item => item.id === run.definitionId)
               this.guard(scope)
               if (!current || current.stopReason || current.revision !== run.revision || !['running', 'launching', 'waiting_approval'].includes(current.status)
-                || !definition || definition.deleted || definition.pausedAt != null || definition.revision !== current.revision) {
+                || !scheduledEffectsAuthorized(current, definition)) {
                 throw new Error('Scheduled publication is no longer authorized.')
               }
             } })

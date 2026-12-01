@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import type { ScheduledIssue, ScheduledOccurrence, ScheduledRunStatus } from '../../src/shared/scheduled-tasks'
-import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
+import type { ScheduledIssue, ScheduledOccurrence, ScheduledRunStatus, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { retiredScheduledExecutionMessage, scheduledManualRetryQueuedCode } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { classifyScheduledError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { logger } from '../common/logger'
 import { withTimeout } from '../common/with-timeout'
+import { scheduledEffectsAuthorized } from './scheduled-operations'
 
 const log = logger.child('scheduled-dispatcher')
 const active = new Set<ScheduledRunStatus>(['preparing', 'launching', 'running', 'waiting_approval', 'cancelling'])
@@ -34,12 +35,12 @@ export class ScheduledDispatcher {
     const current = this.scope()
     if (current?.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
   }
-  private async change(scope: TaskOwnerScope, id: string, mutate: (run: ScheduledOccurrence) => void): Promise<ScheduledOccurrence> {
+  private async change(scope: TaskOwnerScope, id: string, mutate: (run: ScheduledOccurrence, data: ScheduledSnapshot) => void): Promise<ScheduledOccurrence> {
     const run = await this.repository.update(scope, data => {
       this.assertScope(scope)
       const run = data.occurrences.find(item => item.id === id)
       if (!run) throw new AppError('NOT_FOUND')
-      mutate(run)
+      mutate(run, data)
       return run
     })
     log.info(`========== [SCHEDULED TASK] STATE ${run.status.toUpperCase()} ==========`, {
@@ -78,6 +79,7 @@ export class ScheduledDispatcher {
     let data = await this.repository.read(scope)
     for (const run of data.occurrences.filter(item => active.has(item.status))) { guard(); await this.reconcile(scope, run) }
     data = await this.repository.read(scope)
+    let earlierQueued = false
     for (const run of data.occurrences.filter(item => ['pending', 'waiting_retry', 'waiting_auth', 'blocked'].includes(item.status))) {
       guard()
       if (run.input.mode === 'empty-text') {
@@ -85,25 +87,36 @@ export class ScheduledDispatcher {
         continue
       }
       if (this.now() >= run.startDeadline) { await this.finish(scope, run.id, 'failed', { code: 'START_DEADLINE_EXCEEDED', message: '等待启动已超时，本次没有重新执行。', action: 'blocked' }); continue }
-      if (['waiting_auth', 'blocked'].includes(run.status) || (run.nextRetryAt !== null && run.nextRetryAt > this.now())) continue
+      if (['waiting_auth', 'blocked'].includes(run.status)) continue
+      const manualWaitingForQueue = run.manualRetry && run.error?.code === scheduledManualRetryQueuedCode && run.status === 'waiting_retry'
+      if (!manualWaitingForQueue && run.nextRetryAt !== null && run.nextRetryAt > this.now()) { earlierQueued = true; continue }
       // One scheduled execution at a time; uncertain work keeps only its resource reservation.
-      let occupied = data.occurrences.some(item => item.id !== run.id && active.has(item.status))
+      let occupied = (Boolean(run.manualRetry) && earlierQueued) || data.occurrences.some(item => item.id !== run.id && active.has(item.status))
       if (!occupied) for (const uncertain of data.occurrences.filter(item => item.id !== run.id && item.status === 'review')) {
         if (!this.runner.conflicts || await this.runner.conflicts(uncertain, run)) { occupied = true; break }
       }
       guard()
       if (occupied) {
         await this.change(scope, run.id, item => {
+          if (!['pending', 'waiting_retry'].includes(item.status)) return
           item.status = 'waiting_retry'; item.nextRetryAt = Math.min(this.now() + 30000, item.startDeadline)
-          item.error = { code: 'CONFLICT', message: '等待其他任务结束或不确定操作完成核查。', action: 'retry' }
+          item.error = { code: run.manualRetry ? scheduledManualRetryQueuedCode : 'CONFLICT', message: '等待其他任务结束或不确定操作完成核查。', action: 'retry' }
         })
+        earlierQueued = true
         continue
       }
-      const claimed = await this.change(scope, run.id, item => {
-        if (!['pending', 'waiting_retry'].includes(item.status)) throw new AppError('INVALID_STATE')
+      const claimed = await this.change(scope, run.id, (item, current) => {
+        guard()
+        if (!['pending', 'waiting_retry'].includes(item.status)) return
+        if (item.manualRetry && !scheduledEffectsAuthorized(item, current.definitions.find(definition => definition.id === item.definitionId))) {
+          item.status = 'cancelled'; item.finishedAt = this.now(); item.nextRetryAt = null
+          item.error = { code: 'SCHEDULE_CHANGED', message: '定时任务配置已变化，本次手动重试已取消。', action: 'blocked' }
+          return
+        }
         item.status = 'preparing'; item.error = null; item.nextRetryAt = null
         item.attempts.push({ id: randomUUID(), number: item.attempts.length + 1, startedAt: this.now(), finishedAt: null, status: 'preparing', error: null })
       })
+      if (claimed.status !== 'preparing') continue
       log.info('========== [SCHEDULED TASK] PREFLIGHT START ==========', {
         scheduledTaskId: claimed.definitionId, occurrenceId: claimed.id, taskId: claimed.taskId,
         attemptId: claimed.attempts.at(-1)?.id, attemptNumber: claimed.attempts.at(-1)?.number,

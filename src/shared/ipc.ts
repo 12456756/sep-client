@@ -352,6 +352,7 @@ export interface ElectronAPI {
   pauseScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   deleteScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   checkScheduledRun: (id: string) => Promise<IpcCommandResult>
+  retryFailedScheduledRun: (id: string) => Promise<IpcCommandResult & { data?: { runId: string } }>
   acknowledgeScheduledRun: (value: { id: string; confirmed: true }) => Promise<IpcCommandResult>
   cancelScheduledRun: (id: string) => Promise<IpcCommandResult>
   resumeScheduledTasks: () => Promise<IpcCommandResult>

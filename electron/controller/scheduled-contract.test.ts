@@ -25,7 +25,7 @@ compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => { as
 const routes = loaded.exports.scheduledRoutes!
 const entry = (channel: string) => { const result = routes.find(item => item.channel === channel); assert.ok(result); return result }
 
-test('every schedule route has a corresponding registered conversation operation', () => {
+test('schedule routes map to registered conversation operations except renderer-only retry', () => {
   const tools = {
     SCHEDULE_WORK_SOURCE: 'get_schedule_work_source', SCHEDULE_CREATE_FROM_WORK: 'create_scheduled_task_from_work',
     SCHEDULE_EDIT_FROM_WORK: 'edit_scheduled_task_from_work', SCHEDULE_SUBMIT_CREATION: CREATE_SCHEDULED_TASK_TOOL,
@@ -35,13 +35,22 @@ test('every schedule route has a corresponding registered conversation operation
     SCHEDULE_CONFIRM: 'enable_scheduled_task', SCHEDULE_PAUSE: 'pause_scheduled_task', SCHEDULE_DELETE: 'delete_scheduled_task',
     SCHEDULE_CHECK: 'resume_scheduled_run', SCHEDULE_ACKNOWLEDGE: 'acknowledge_scheduled_run_review',
     SCHEDULE_CANCEL: 'cancel_scheduled_run', SCHEDULE_RESUME_SCHEDULER: 'resume_scheduled_scheduler',
-  } satisfies Record<Extract<keyof typeof INVOKE_CHANNELS, `SCHEDULE_${string}`>, ScheduleManagementToolName | typeof CREATE_SCHEDULED_TASK_TOOL>
-  assert.deepEqual(new Set(routes.map(route => route.channel)), new Set(Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])))
+  } satisfies Record<Exclude<Extract<keyof typeof INVOKE_CHANNELS, `SCHEDULE_${string}`>, 'SCHEDULE_RETRY_FAILED'>, ScheduleManagementToolName | typeof CREATE_SCHEDULED_TASK_TOOL>
+  assert.deepEqual(new Set(routes.map(route => route.channel)), new Set([INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, ...Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])]))
   const manage = async () => ({ status: 'ok' as const, data: null })
   const registered = conversationScheduleManagementTools(manage).map(tool => tool.name)
   assert.equal(registered.length, SCHEDULE_MANAGEMENT_TOOLS.length)
   assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set(Object.values(tools)))
   assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
+})
+
+test('manual retry only accepts the source run ID and returns the independent run ID', async () => {
+  const route = entry(INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED)
+  for (const input of ['../run', '', { id: 'failed-run', plan: {} }]) assert.equal(route.schema.safeParse(input).success, false)
+  const calls: string[] = []
+  const ctx = { scheduledTasks: { async retryFailedRun(id: string) { calls.push(id); return 'new-run' } } } as unknown as RequestContext
+  assert.deepEqual(await route.handle(ctx, route.schema.parse('failed-run') as never), { success: true, data: { runId: 'new-run' } })
+  assert.deepEqual(calls, ['failed-run'])
 })
 
 test('work import only accepts title, timing and source identity, never a renderer plan or permission override', async () => {

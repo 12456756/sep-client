@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { access, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledOperationSchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledManualRetrySchema, scheduledOperationSchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { scheduledCreationSchema } from '../../src/shared/scheduled-creation'
 import { scheduledPlanSchema } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
@@ -33,6 +33,7 @@ const occurrence = z.object({
   status: z.enum(['pending', 'preparing', 'launching', 'running', 'waiting_approval', 'waiting_retry', 'waiting_auth', 'blocked', 'review', 'cancelling', 'completed', 'failed', 'cancelled', 'timed_out', 'missed']),
   firstEligibleAt: time, startDeadline: time, startedAt: time.nullable(), finishedAt: time.nullable(), nextRetryAt: time.nullable(), error: issue.nullable(),
   stopReason: z.enum(['cancelled', 'timed_out']).nullable(),
+  manualRetry: scheduledManualRetrySchema.optional(),
   actionGrant: scheduledActionGrantSchema.optional(),
   actionResults: z.array(scheduledActionResultSchema).max(50).optional(),
   operations: z.array(scheduledOperationSchema).max(256).optional(),

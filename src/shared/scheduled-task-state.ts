@@ -22,21 +22,38 @@ export function indexScheduledRuns<T extends { definitionId: string }>(occurrenc
   return index
 }
 
-type StateRun = Pick<ScheduledOccurrence, 'status' | 'scheduledAt'>
+type StateRun = Pick<ScheduledOccurrence, 'status' | 'scheduledAt' | 'manualRetry'>
+
+export function isManualRetryStatus(status: ScheduledRunStatus): boolean {
+  return status === 'failed' || status === 'cancelled'
+}
+
+export function manualRetryRestriction(run: ScheduledOccurrence): string | undefined {
+  if (!isManualRetryStatus(run.status)) return '仅执行失败或已取消的记录可以立即重试。'
+  if (run.input.mode === 'empty-text' || run.input.actions?.length || run.input.permissions.preset === 'full-local') return '此记录使用已停用的配置，无法立即重试。'
+  const alreadySubmitted = (item: { status: string }) => ['succeeded', 'submitting', 'unknown'].includes(item.status)
+  if (run.error?.action === 'review' || run.operations?.some(alreadySubmitted) || run.actionResults?.some(alreadySubmitted)) {
+    return '上次已有成功或待核实的操作，不能整次重试，以免重复提交。'
+  }
+}
+
+export function scheduledRunRecordedAt(run: Pick<ScheduledOccurrence, 'scheduledAt' | 'firstEligibleAt' | 'manualRetry'>): number {
+  return run.manualRetry ? run.firstEligibleAt : run.scheduledAt
+}
 
 export function scheduledTaskState(item: ScheduledDefinition, runs: readonly StateRun[]): ScheduledTaskState {
   if (item.deleted) return { group: 'history', state: 'deleted' }
   if (item.enabled) return { group: 'enabled', state: 'enabled' }
   if (item.pausedAt != null) return { group: 'disabled', state: 'paused' }
 
-  const unfinished = runs.filter(run => !terminalScheduledRuns.has(run.status))
+  const unfinished = runs.filter(run => !run.manualRetry && !terminalScheduledRuns.has(run.status))
     .reduce<StateRun | undefined>((latest, run) => !latest || run.scheduledAt > latest.scheduledAt ? run : latest, undefined)
   if (unfinished) return { group: 'enabled', state: 'executing', runStatus: unfinished.status }
 
   // The one-off scheduler disables the definition on dispatch. Only a run for
   // its current time can end that arrangement; old runs survive a reschedule.
   const once = (item.input.recurrence?.frequency ?? 'once') === 'once'
-  if (once && runs.some(run => run.scheduledAt === item.input.scheduledAt)) return { group: 'history', state: 'ended' }
+  if (once && runs.some(run => !run.manualRetry && run.scheduledAt === item.input.scheduledAt)) return { group: 'history', state: 'ended' }
   return { group: 'disabled', state: item.plan ? 'pending' : 'draft' }
 }
 

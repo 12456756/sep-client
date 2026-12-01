@@ -17,6 +17,7 @@ import { sourceFingerprint } from '../domain/scheduled-work-source'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { parseScheduledAssessment } from '../domain/scheduled-assessment'
 import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
+import { manualRetryRestriction } from '../../src/shared/scheduled-task-state'
 
 const log = logger.child('scheduled-tasks')
 type SelectOutputDirectory = (path: string) => Promise<string | null>
@@ -478,6 +479,31 @@ export class ScheduledTaskService {
     this.timer.request()
     log.info(remove ? 'scheduled definition archived' : 'scheduled definition paused', { scheduledTaskId: id })
     return result
+  }
+  async retryFailedRun(runId: string): Promise<string> {
+    const scope = this.scope(), generation = this.generation
+    // One extra occurrence per source record, including if the IPC response is lost.
+    const id = occurrenceId(`manual-retry:${runId}`, 0)
+    await this.options.repository.update(scope, data => {
+      this.assertScope(scope, generation)
+      const source = data.occurrences.find(run => run.id === runId)
+      const definition = source && data.definitions.find(item => item.id === source.definitionId)
+      if (!source || !definition || definition.deleted) throw new AppError('NOT_FOUND', { message: '未找到该执行记录，或定时任务已删除。' })
+      const reason = manualRetryRestriction(source)
+      if (reason) throw new AppError('INVALID_STATE', { message: reason })
+      if (data.occurrences.some(run => run.id === id)) return
+      if (this.timer.state !== 'running') throw new AppError('INVALID_STATE', { message: '调度器未运行，请先恢复调度器再重试。' })
+      const now = this.now()
+      data.occurrences.push({ id, taskId: randomUUID(), definitionId: source.definitionId, revision: source.revision,
+        scheduledAt: source.scheduledAt, input: structuredClone(source.input), plan: structuredClone(source.plan),
+        connectorRevision: source.connectorRevision ?? null,
+        manualRetry: { sourceRunId: source.id, definitionRevision: definition.revision },
+        status: 'pending', firstEligibleAt: now, startDeadline: now + 3600000, startedAt: null,
+        finishedAt: null, nextRetryAt: null, error: null, attempts: [], stopReason: null })
+    })
+    this.assertScope(scope, generation)
+    this.timer.request()
+    return id
   }
   async check(runId: string, acknowledgeReview = false, intent?: ScheduledRunIntent): Promise<void> {
     const scope = this.scope(), generation = this.generation

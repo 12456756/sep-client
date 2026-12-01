@@ -88,6 +88,13 @@ window.electronAPI = {
  },
  async interpretScheduleTime(value) { counters.interpret++; if (value.description.includes('网络失败')) throw Error('offline'); if (value.description.includes('不明确')) return {success: true, data: {status: 'blocked', reasons: ['请明确运行时间']}}; return {success: true, data: {status: 'ready', expression: '30 9 1,15,30 * *'}}; },
  async listScheduledTasks() { return { success: true, data: copy({...data, creations: window.lostResponse ? [] : data.creations}) }; },
+ async retryFailedScheduledRun(id) {
+  const source = data.occurrences.find(run => run.id === id);
+  const run = {...copy(source), id: 'retry-' + id, taskId: 'retry-work', manualRetry: {sourceRunId: id, definitionRevision: find(source.definitionId).revision},
+   status: 'pending', firstEligibleAt: Date.now(), attempts: [], error: null, startedAt: null, finishedAt: null};
+  data.occurrences.push(run);
+  return { success: true, data: { runId: run.id } };
+ },
  async createScheduledTask({requestId, input}) {
   counters.create++;
   const old = find(requestId);
@@ -107,6 +114,7 @@ window.electronAPI = {
  async acknowledgeScheduledRun(value) { counters.acknowledge++; if (value.confirmed !== true) throw Error('missing acknowledgement'); const run = data.occurrences.find(run => run.id === value.id); run.status = 'cancelled'; run.finishedAt = Date.now(); return {success: true}; },
  async cancelScheduledRun(id) { data.occurrences.find(run => run.id === id).status = 'cancelled'; return {success: true}; },
  async resumeScheduledTasks() { data.schedulerState = 'running'; return {success: true}; },
+ async prepareDefaultWorkspaceDirectory() { return window.electronAPI.getDefaultWorkspaceDirectory(); },
  async getDefaultWorkspaceDirectory() {
   const params = new URLSearchParams(window.location.search);
   if (params.has('defer-workspace')) return new Promise(resolve => { (window.pendingDefaultDirectories ??= []).push(resolve); });
@@ -337,7 +345,13 @@ try {
         const input = { name: '很长的定时任务名称'.repeat(10), goal: '汇总销售数据', subscriptionId: 'employee', modelId: 'test-model', workDir: 'D:/reports', scheduledAt: Date.now() + 3600000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
         await api.createScheduledTask({ requestId: 'ended-task', input })
         await api.planScheduledTask({ id: 'ended-task', expectedRevision: 1 })
+        window.testData.definitions[0].input.scheduledAt = Date.now() - 3600000
         window.seedRun('failed')
+        const failed = window.testData.occurrences[0]
+        failed.error = { code: 'EXECUTION_FAILED', message: '文件交付失败', action: 'fail' }
+        window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-cancelled', taskId: 'cancelled-work',
+          status: 'cancelled', scheduledAt: failed.scheduledAt - 3600000, finishedAt: Date.now(),
+          error: { code: 'REVIEW_ACKNOWLEDGED', message: '用户已核查并关闭本次执行，未重新执行任务。', action: 'blocked' } })
         await api.createScheduledTask({ requestId: 'deleted-draft', input: { ...input, name: '已删除的草稿' } })
         await api.deleteScheduledTask({ id: 'deleted-draft', expectedRevision: 1 })
       })
@@ -368,6 +382,22 @@ try {
       assert.equal(await page.getByRole('dialog', { name: '编辑定时任务', exact: true }).count(), 0)
       await ended.click()
       await page.getByRole('tabpanel', { name: '执行记录', exact: true }).getByText('执行失败', { exact: true }).first().waitFor()
+      const runList = page.getByRole('group', { name: '执行时间点', exact: true })
+      const details = page.getByRole('region', { name: '本次执行详情', exact: true })
+      for (const [status, sourceRunId] of [['执行失败', 'run-failed'], ['已取消', 'run-cancelled']]) {
+        const source = runList.getByRole('button', { name: new RegExp(status) })
+        await source.click()
+        await details.getByRole('button', { name: '立即重试', exact: true }).click()
+        await details.getByRole('heading', { name: /手动重试/ }).waitFor()
+        await details.getByText('等待执行', { exact: true }).waitFor()
+        assert.match(await runList.getByRole('button').first().textContent(), /手动重试/)
+        assert.equal(await runList.getByRole('button').first().getAttribute('aria-pressed'), 'true')
+        assert.equal(await page.evaluate(() => window.testData.occurrences.at(-1).manualRetry.sourceRunId), sourceRunId)
+        await source.click()
+        assert.equal(await details.getByRole('button', { name: '立即重试', exact: true }).count(), 0)
+        await details.getByRole('button', { name: '查看重试记录', exact: true }).click()
+        await details.getByRole('heading', { name: /手动重试/ }).waitFor()
+      }
       assert.deepEqual(errors, [])
       await page.close()
       continue
@@ -827,5 +857,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history labels passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

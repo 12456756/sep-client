@@ -181,12 +181,16 @@ export interface ScheduledAttempt {
   id: string; number: number; startedAt: number; finishedAt: number | null
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
+export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive() }).strict()
+export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
+export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
   id: string; definitionId: string; revision: number; scheduledAt: number; taskId: string
   input: ScheduleInput; plan: ScheduledWorkPlan; status: ScheduledRunStatus
   firstEligibleAt: number; startDeadline: number; startedAt: number | null; finishedAt: number | null
   nextRetryAt: number | null; error: ScheduledIssue | null; attempts: ScheduledAttempt[]
   stopReason: 'cancelled' | 'timed_out' | null
+  manualRetry?: z.infer<typeof scheduledManualRetrySchema>
   actionGrant?: ScheduledActionGrant
   actionResults?: ScheduledActionResult[]
   operations?: ScheduledOperation[]

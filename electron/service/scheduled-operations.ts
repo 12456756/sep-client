@@ -1,10 +1,18 @@
 import { createHash } from 'node:crypto'
-import type { ScheduledIssue, ScheduledOccurrence, ScheduledOperation, ScheduledOrigin } from '../../src/shared/scheduled-tasks'
+import type { ScheduledDefinition, ScheduledIssue, ScheduledOccurrence, ScheduledOperation, ScheduledOrigin } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorCommandResult, ScheduledToolExecution } from '../domain/connectors'
 import { ConnectorInputError } from '../domain/connectors'
 export const scheduledFilePublicationTool = 'scheduled_file_publish'
+
+export function scheduledEffectsAuthorized(run: ScheduledOccurrence, definition: ScheduledDefinition | undefined): boolean {
+  if (!definition || definition.deleted) return false
+  // A manual retry is authorized against the definition revision observed
+  // when queued, without resuming a paused schedule or changing its settings.
+  return run.manualRetry ? definition.revision === run.manualRetry.definitionRevision
+    : definition.pausedAt == null && definition.revision === run.revision
+}
 
 function operationIdentity(_key: string, value: unknown): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
@@ -79,7 +87,7 @@ export class ScheduledOperations {
       const run = occurrence(data)
       const definition = data.definitions.find(item => item.id === origin.definitionId)
       return currentOwner() && !signal?.aborted && run && !run.stopReason && ['launching', 'running'].includes(run.status)
-        && definition && !definition.deleted && definition.revision === run.revision && definition.pausedAt == null ? run : undefined
+        && scheduledEffectsAuthorized(run, definition) ? run : undefined
     }
     const recordBlocked: NonNullable<ScheduledToolExecution['recordBlocked']> = async (tool, reason) => {
       const safeTool = /^[a-z0-9_]{1,120}$/i.test(tool) ? tool : 'scheduled_unsupported_tool'
