@@ -195,6 +195,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const progressToggleLabel = progressExpanded ? '收起创建进度明细' : '展开创建进度明细'
   const missingTask = workspace.route.name === 'scheduled' && workspace.route.taskId && !selectedDefinition
   const home = !creationsView && !selectedDefinition && !missingTask
+  const detail = !creationsView && selectedDefinition
 
   return <div className="ent-sch-workspace">
     <aside className="ent-sch-sidebar" aria-label="定时任务导航">
@@ -221,8 +222,8 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
         {searchTerm && !progressRows.length && !scheduledTaskGroups.some(group => groups[group].some(matches)) ? <p className="ent-sch-search-empty">没有匹配的任务</p> : null}
       </div>
     </aside>
-    <section ref={mainPane} className={`ent-sch-main-pane${home ? ' ent-sch-compose-pane' : ''}`} aria-label="定时任务内容">
-      {!home ? <><button type="button" className="ent-btn ghost sm" onClick={() => workspace.replaceRoute({ name: 'scheduled' })}><ArrowLeft size={14} />返回首页</button>{creationsView ? hasCreations ? <ScheduledCreationList model={model} onResume={resume} onOpen={open} /> : <p role="status">暂无创建进度。</p> : selectedDefinition ? <ScheduledTaskDetail key={selectedDefinition.id} definition={selectedDefinition} workspace={workspace} model={model} onDelete={deleteTask} /> : <p role="status">未找到这项任务，请返回首页。</p>}</> : <>
+    <section ref={mainPane} className={`ent-sch-main-pane${home ? ' ent-sch-compose-pane' : detail ? ' ent-sch-detail-pane' : ''}`} aria-label="定时任务内容">
+      {!home ? <><button type="button" className="ent-btn ghost sm" onClick={() => workspace.replaceRoute({ name: 'scheduled' })}><ArrowLeft size={14} />返回首页</button>{detail ? <ScheduledTaskDetail key={detail.id} definition={detail} workspace={workspace} model={model} onDelete={deleteTask} /> : creationsView ? hasCreations ? <ScheduledCreationList model={model} onResume={resume} onOpen={open} /> : <p role="status">暂无创建进度。</p> : <p role="status">未找到这项任务，请返回首页。</p>}</> : <>
       <div className="ent-sch-home-content" tabIndex={0} aria-label="定时任务创建区">
         <div className="ent-sch-welcome"><img className="ent-sch-clock" src={scheduledClock} width={80} height={80} alt="" /><h2>安排任务</h2>
         <section className="ent-sch-examples" aria-label="定时任务示例"><h3>常用任务</h3>

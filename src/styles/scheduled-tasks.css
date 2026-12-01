@@ -233,17 +233,28 @@
 .ent-sch-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 .ent-sch-setting { display: flex; align-items: center; gap: 18px; font-size: 13px; }
 .ent-sch-path { font-size: 12px; color: var(--ent-ink-2); overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
-.ent-sch-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; }
+.ent-sch-main-pane.ent-sch-detail-pane { display: flex; flex-direction: column; overflow: clip; padding-block: 16px 0; }
+.ent-sch-detail-pane > .ent-btn { flex: none; align-self: flex-start; margin-block-end: 12px; }
+.ent-sch-detail { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+.ent-sch-detail > :not(.ent-sch-detail-scroll) { flex: none; margin-block-end: 12px; }
+.ent-sch-detail > .ent-sch-detail-toolbar { margin-block-end: 0; }
+.ent-sch-detail-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-block: 16px 24px; }
+.ent-sch-detail-scroll:focus-visible { outline-offset: -2px; }
 .ent-sch-detail-head .ent-sch-person { flex: 1 1 240px; }
 .ent-sch-detail-head h2 { overflow-wrap: anywhere; }
-.ent-sch-overview { display: grid; grid-template-columns: 1.4fr 1fr 1fr .6fr; gap: 24px; padding: 22px 0; border-block: 1px solid var(--ent-line); }
+.ent-sch-detail-head p { margin-block-start: 4px; }
+.ent-sch-overview { display: grid; grid-template-columns: 1.4fr 1fr 1fr .6fr; gap: 12px 24px; padding-block: 12px; border-block: 1px solid var(--ent-line); }
 .ent-sch-overview small, .ent-sch-overview strong { display: block; }
-.ent-sch-overview small { font-size: 11px; color: var(--ent-ink-3); margin-bottom: 9px; }
+.ent-sch-overview small { font-size: 11px; color: var(--ent-ink-3); margin-bottom: 4px; }
 .ent-sch-overview strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
-.ent-sch-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--ent-line); }
-.ent-sch-tabs button { color: var(--ent-ink-3); font: inherit; font-size: 13px; background: transparent; padding: 0 2px 13px; border: 0; border-bottom: 2px solid transparent; cursor: pointer; }
+.ent-sch-detail-toolbar { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; column-gap: 16px; border-bottom: 1px solid var(--ent-line); }
+.ent-sch-tabs { display: flex; gap: 22px; }
+.ent-sch-tabs button { color: var(--ent-ink-3); font: inherit; font-size: 13px; background: transparent; padding: 6px 2px 9px; border: 0; border-bottom: 2px solid transparent; cursor: pointer; }
 .ent-sch-tabs button[aria-selected=true] { color: var(--ent-brand); border-color: var(--ent-brand); }
+.ent-sch-detail-actions { justify-content: flex-end; gap: 8px; margin-inline-start: auto; padding-block-end: 6px; }
+.ent-sch-detail-scroll > .ent-sch-confirm { margin-block-start: 24px; }
 .ent-sch-config { display: grid; gap: 18px; }
+.ent-sch-config > .ent-sch-card:first-of-type { border-block-start: 0; padding-block-start: 0; }
 .ent-sch-facts { display: grid; gap: 16px; margin: 0; font-size: var(--ent-fs-body); }
 .ent-sch-facts > div { display: grid; grid-template-columns: 95px minmax(0, 1fr); gap: 16px; }
 .ent-sch-facts dt { color: var(--ent-ink-3); }
