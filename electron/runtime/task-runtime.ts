@@ -85,6 +85,8 @@ function filePathFromInput(input: unknown): string | null {
 }
 
 export interface TaskRuntimeOptions {
+  wechatFiles?: ConversationExecutorOptions['wechatFiles']
+  wechatScheduledResults?: ConversationExecutorOptions['wechatScheduledResults']
   scheduledOperations?: { bind: import('../domain/connectors').BindScheduledTools }
   beforeArtifact?: ConversationExecutorOptions['beforeArtifact']
   onArtifact?: ConversationExecutorOptions['onArtifact']
@@ -290,6 +292,8 @@ export class TaskRuntime {
       createModelTrace: this.createModelTrace,
       knowledgeSearch: this.knowledgeSearch,
       attachmentInputs: this.attachmentInputs,
+      wechatFiles: options.wechatFiles,
+      wechatScheduledResults: options.wechatScheduledResults,
     })
     this.startLifecycleAudit()
   }

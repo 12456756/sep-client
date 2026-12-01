@@ -75,21 +75,25 @@ export class WechatInboxService {
 
   stop(): void { this.controller.abort() }
 
-  async sendMedia(load: (signal: AbortSignal) => Promise<WechatMediaFile>): Promise<boolean> {
+  async sendMedia(load: (signal: AbortSignal) => Promise<WechatMediaFile>, runSignal?: AbortSignal, runId?: string): Promise<boolean> {
     if (this.sendingMedia) throw new AppError('INVALID_STATE', { message: '正在发送微信附件，请稍后再试。' })
     this.sendingMedia = true
-    const signal = AbortSignal.any([this.controller.signal, this.mediaExpiry.signal])
+    const signal = AbortSignal.any([this.controller.signal, this.mediaExpiry.signal, ...(runSignal ? [runSignal] : [])])
     try {
+      signal.throwIfAborted()
       this.assertCurrent()
       const journal = await this.options.journal.read(this.owner)
       this.assertCurrent()
+      signal.throwIfAborted()
       if (this.expired || (journal && (!this.matches(journal) || journal.status !== 'active'))) throw new AppError('INVALID_STATE')
-      if (!journal?.lastContext) throw new AppError('INVALID_STATE', { message: '请先在微信 ClawBot 会话发一条消息，再发送附件。' })
+      const entry = runId ? journal?.entries.find(item => this.idFor(item.id) === runId) : undefined
+      const context = runId ? (entry && (entry.state === 'received' || entry.state === 'queued') ? entry.context : undefined) : journal?.lastContext
+      if (!context) throw new AppError('INVALID_STATE', { message: runId ? '本轮的微信回复上下文已失效。' : '请先在微信 ClawBot 会话发一条消息，再发送附件。' })
       const file = await load(signal)
       this.assertCurrent()
       if (this.expired) throw new AppError('INVALID_STATE')
       signal.throwIfAborted()
-      try { await this.options.transport.sendMedia(journal.lastContext, file, `wechat-${randomUUID()}`, signal) }
+      try { await this.options.transport.sendMedia(context, file, `wechat-${randomUUID()}`, signal) }
       catch (error) {
         if (error instanceof WechatIlinkError && error.code === 'rebind_required') {
           await this.expireFromOutboundRequest()

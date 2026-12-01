@@ -11,6 +11,8 @@ import { WorkPlanStore } from './work-plan-store'
 import { ArrangementCheckpointStore, type ArrangementCheckpoint } from './arrangement-checkpoint-store'
 import type { WorkPlan } from '../domain/arrangement-plan'
 import type { TaskReadView } from '../../src/shared/types'
+import type { ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { ScopePath } from './scope-path'
 
 test('preview joins owner-local planned deliveries with node completion, independent of the parent task status', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-preview-plan-'))
@@ -62,12 +64,12 @@ test('scheduled delivery preview and save intents use the verified actual filena
       dependsOn: [], skillIds: [], requiresUserConfirmation: false,
       deliverables: [{ id: 'report', name: 'Report', path: 'reports/report-dd-HH-mm.md', format: 'md', contentOutline: ['Report'], acceptanceCriteria: ['Report'] }] }],
     workspace: { mode: 'shared', path: root }, permissions: { preset: 'workspace-edit', allowedTools: [], allowedPaths: [], deniedPaths: [], requireApprovalFor: [], commandPolicy: 'disabled' },
-    confirmedInputs: [], planHash: 'scheduled-hash', createdAt: 1 }
+    confirmedInputs: [], planHash: 'occurrence:1', createdAt: 1 }
   const actual = 'reports/report-26-11-26.md'
   const sha256 = createHash('sha256').update('hello').digest('hex')
   const file = { id: 'report', path: actual, format: 'md', size: 5, sha256, nodeRunId: 'node-run', validatedAt: 1,
     saveIntent: { startedAt: 1, when: 1, title: '日报', name: 'report-26-11-26.md', version: `node-run:${sha256}:${actual}` } }
-  const checkpoint: ArrangementCheckpoint = { version: 1, taskId: 'task', owner, planHash: 'scheduled-hash', activeRunId: 'run', updatedAt: 1,
+  const checkpoint: ArrangementCheckpoint = { version: 1, taskId: 'task', owner, planHash: plan.planHash, activeRunId: 'run', updatedAt: 1,
     state: { status: 'completed', failureNodeIds: [], interruptionReason: null,
       nodes: [{ nodeId: 'node', status: 'completed', attempt: 1, error: null, output: null,
         delivery: { validationAttempts: 1, issues: [], finalFiles: [file] } }] } }
@@ -78,6 +80,47 @@ test('scheduled delivery preview and save intents use the verified actual filena
   assert.equal(await store.getDeliveryPath(owner, 'task', 'node', 'report'), await realpath(join(root, actual)))
   assert.equal((await store.read(owner, 'task', file, root)).bytes.toString(), 'hello')
   assert.deepEqual(await store.deliverySaveIntents(owner, 'task'), [{ nodeId: 'node', deliverableId: 'report', intent: file.saveIntent }])
+  const run: ScheduledOccurrence = { id: 'occurrence', definitionId: 'definition', revision: 1, taskId: 'task',
+    input: { mode: 'general', modelId: 'model', name: '日报', goal: 'Report', scheduledAt: 1, timezone: 'Asia/Shanghai', workDir: root,
+      permissions: { preset: 'workspace-edit', approvalMode: 'auto-approve' } },
+    plan: { status: 'ready', objective: 'Report', instruction: 'Write', expectedOutput: 'Report', deliverables: [] },
+    status: 'completed', scheduledAt: 1, firstEligibleAt: 1, startDeadline: 2, startedAt: 1, finishedAt: 2,
+    nextRetryAt: null, error: null, attempts: [], stopReason: null }
+  const [registered] = await store.scheduledDeliveries(owner, run)
+  assert.ok(registered)
+  const { signal } = new AbortController()
+  assert.equal((await store.readScheduledDelivery(owner, run.taskId, registered, signal, 32)).bytes.toString(), 'hello')
+  await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 4), /FILE_TOO_LARGE/)
+  for (const foreign of [{ ...owner, memberId: 'other' }, { ...owner, enterpriseId: 'other' }]) {
+    assert.deepEqual(await store.scheduledDeliveries(foreign, run), [])
+  }
+  for (const mismatch of [{ id: 'other' }, { revision: 2 }, { definitionId: 'other' }, { status: 'running' as const }]) {
+    assert.deepEqual(await store.scheduledDeliveries(owner, { ...run, ...mismatch }), [])
+  }
+  await checkpoints.save(owner, { ...checkpoint, state: { ...checkpoint.state, status: 'running' } })
+  assert.deepEqual(await store.scheduledDeliveries(owner, run), [])
+  await checkpoints.save(owner, checkpoint)
+  await writeFile(join(root, actual), 'other')
+  await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 32), /PREVIEW_FILE_CHANGED/)
+  await rename(join(root, 'reports'), join(root, 'original-reports'))
+  await symlink(join(root, 'original-reports'), join(root, 'reports'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(store.readScheduledDelivery(owner, run.taskId, registered, signal, 32), { reason: 'link' })
+  const image = { id: 'image', path: 'chart.png', format: 'png', size: 5, sha256, nodeRunId: 'node-run', validatedAt: 1,
+    sourceArtifact: { kind: 'image' as const, artifactId: 'asset-1', sha256 }, snapshot: { sha256, size: 5, source: 'confirmed' as const } }
+  const snapshots = join(new ScopePath(root).taskDir(owner, run.taskId), 'delivery-snapshots')
+  await mkdir(snapshots)
+  await writeFile(join(snapshots, `${sha256}.png`), 'hello')
+  const node = checkpoint.state.nodes[0]!
+  await plans.save(owner, { ...plan, nodes: [{ ...plan.nodes[0]!, deliverables: [
+    { id: 'image', name: 'Chart', path: 'chart.png', format: 'png', contentOutline: ['Chart'], acceptanceCriteria: ['Chart'] },
+  ] }] })
+  await checkpoints.save(owner, { ...checkpoint, state: { ...checkpoint.state, nodes: [
+    { ...node, delivery: { ...node.delivery!, finalFiles: [file, image] } },
+  ] } })
+  const media = await store.scheduledDeliveries(owner, run)
+  assert.deepEqual(media.map(item => item.file.id), ['image'])
+  assert.equal((await store.readScheduledDelivery(owner, run.taskId, media[0]!, signal, 32)).source, 'snapshot')
+  await assert.rejects(store.read(owner, 'task', image, root), /INVALID_DELIVERY_RECORD/)
   await plans.save(owner, { ...plan, scheduledOrigin: undefined })
   assert.equal(await store.getDelivery(owner, 'task', 'node', 'report'), null)
   assert.deepEqual(await store.deliverySaveIntents(owner, 'task'), [])

@@ -59,6 +59,7 @@ export interface PiTaskWorkerContext {
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
   isolatedWorkspace?: PiAgentSessionConfig['isolatedWorkspace']
   assertToolCurrent?: PiAgentSessionConfig['assertToolCurrent']
+  sendWechatFile?: PiAgentSessionConfig['sendWechatFile']
   mcpServers?: PiAgentSessionConfig['mcpServers']
   scheduledTools?: PiAgentSessionConfig['scheduledTools']
   /** Images injected into the first user prompt only; host-owned and already validated. */
@@ -210,6 +211,7 @@ export class PiTaskWorker {
         isolatedImageInput: this.context.isolatedImageInput,
         isolatedWorkspace: this.context.isolatedWorkspace,
         assertToolCurrent: this.context.assertToolCurrent,
+        sendWechatFile: this.context.sendWechatFile,
         mcpServers: this.context.mcpServers,
         getAccessToken: () => this.tokenManager.getValidToken(),
         authorizeTool: async (request, detection) => {

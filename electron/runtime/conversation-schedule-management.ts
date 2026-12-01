@@ -24,6 +24,7 @@ interface Options extends ScheduleManagementServices {
   isCurrent(): boolean
   conversationIds(): Promise<ReadonlySet<string>>
   hasUncreatedConversationSchedule?: boolean
+  listWechatResults?: (run: ScheduledOccurrence) => Promise<ReadonlyArray<{ scheduledResultId: string; name: string; size: number }>>
   approve(tool: ScheduleManagementRequest['tool'], input: ScheduleManagementApproval): Promise<boolean>
   approveAction?(tool: ScheduleManagementRequest['tool'], input: ScheduleActionApproval): Promise<boolean>
   now?: () => number
@@ -226,7 +227,9 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     if (input.view === 'run') {
       const run = snapshot.occurrences.find(value => value.id === input.runId)
       if (!run) throw new AppError('NOT_FOUND')
-      return ok(runView(run, true))
+      const results = options.listWechatResults && run.status === 'completed' ? await options.listWechatResults(run) : undefined
+      guard()
+      return ok({ ...runView(run, true), ...(results ? { results } : {}) })
     }
     const item = await lookup(input.target, snapshot, true)
     if ('status' in item) return item

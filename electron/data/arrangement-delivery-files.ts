@@ -70,7 +70,7 @@ async function saveSnapshot(taskDirectory: string, file: FinalDeliveryFile, byte
   } finally { await checkDirectory().then(() => rm(temporary, { force: true }), () => undefined) }
 }
 
-export async function readWorkspaceFile(workspace: string, path: string, signal?: AbortSignal, allowEmpty = false): Promise<Buffer> {
+export async function readWorkspaceFile(workspace: string, path: string, signal?: AbortSignal, allowEmpty = false, maxBytes = MAX_BYTES): Promise<Buffer> {
   signal?.throwIfAborted()
   if (!isSafeDeliveryPath(path)) throw new ResultFilePathError('invalidPath')
   const name = path.split(/[\\/]/).join(sep)
@@ -81,7 +81,7 @@ export async function readWorkspaceFile(workspace: string, path: string, signal?
     if (!before.isFile()) throw new Error('NOT_A_FILE')
     if (before.dev !== source.stat.dev || before.ino !== source.stat.ino) throw new Error('FILE_CHANGED')
     if (!before.size && !allowEmpty) throw new Error('EMPTY_FILE')
-    if (before.size > MAX_BYTES) throw new Error('FILE_TOO_LARGE')
+    if (before.size > Math.min(MAX_BYTES, maxBytes)) throw new Error('FILE_TOO_LARGE')
     signal?.throwIfAborted()
     // Bound allocation and reads even if a writer grows the file during validation.
     const buffer = Buffer.allocUnsafe(before.size + 1)
@@ -294,11 +294,19 @@ export async function revalidateDeliveryFiles(workspace: string, files: readonly
 
 /** Preview is strictly read-only: unlike predecessor recovery it must never archive new bytes. */
 export async function readDeliveryPreviewFile(workspace: string, file: FinalDeliveryFile, taskDirectory: string): Promise<{ bytes: Buffer; source: 'snapshot' | 'recovered-snapshot' | 'verified-original' }> {
-  if (!finalDeliveryFileSchema.safeParse(file).success || file.sourceArtifact) throw new Error('INVALID_DELIVERY_RECORD')
+  if (file.sourceArtifact) throw new Error('INVALID_DELIVERY_RECORD')
+  return readRegisteredDeliveryFile(workspace, file, taskDirectory)
+}
+
+/** Read exact registered bytes without recovering a missing snapshot or writing anything. */
+export async function readRegisteredDeliveryFile(workspace: string, file: FinalDeliveryFile, taskDirectory: string, signal?: AbortSignal,
+  maxBytes = MAX_BYTES): Promise<{ bytes: Buffer; source: 'snapshot' | 'recovered-snapshot' | 'verified-original' }> {
+  if (!finalDeliveryFileSchema.safeParse(file).success) throw new Error('INVALID_DELIVERY_RECORD')
   const snapshot = file.snapshot
   const bytes = snapshot
-    ? await readWorkspaceFile(taskDirectory, snapshotRelativePath(file), undefined, file.contentPolicy === 'empty')
-    : await readWorkspaceFile(workspace, file.path, undefined, file.contentPolicy === 'empty')
+    ? await readWorkspaceFile(taskDirectory, snapshotRelativePath(file), signal, file.contentPolicy === 'empty', maxBytes)
+    : await readWorkspaceFile(workspace, file.path, signal, file.contentPolicy === 'empty', maxBytes)
+  signal?.throwIfAborted()
   if (bytes.length !== (snapshot?.size ?? file.size) || createHash('sha256').update(bytes).digest('hex') !== (snapshot?.sha256 ?? file.sha256)) {
     throw new Error('PREVIEW_FILE_CHANGED')
   }

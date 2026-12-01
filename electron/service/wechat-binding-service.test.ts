@@ -61,6 +61,9 @@ function fixture(resolveWorkspace: (taskId: string) => Promise<WechatWorkspaceLo
       return { channel: { start() { assert.ok(current()); onStatus('online') }, async stop() { assert.equal(current(), false); events.push('stop'); await stop() } },
         async settled(runId) { events.push(runId) },
         async approve() { return current() },
+        async sendConversationMedia(load, signal, runId) {
+          signal.throwIfAborted(); await load(signal); signal.throwIfAborted(); events.push(`conversation-send:${runId ?? 'desktop'}`); return true
+        },
         media: { async list() { events.push(`list:${_binding.taskId}`); return [] },
           async save() { events.push(`save:${_binding.taskId}`) }, async send() { events.push(`send:${_binding.taskId}`); return true } } }
     },
@@ -94,8 +97,17 @@ test('confirmed binding provisions a new conversation once and preserves its wor
   await assert.rejects(h.service.conversationTurn(taskId, randomUUID(), runId, source, signal))
   const active = await h.service.conversationTurn(taskId, runId, runId, source, signal)
   assert.equal(active.fullFileAccess, undefined)
+  const file = async () => ({ kind: 'file' as const, name: 'fixture.txt', bytes: Buffer.from('fixture'), mimeType: 'text/plain' })
+  assert.equal(h.service.conversationFiles(attached.taskId, location.path, signal), undefined)
+  assert.equal(h.service.conversationFiles(taskId, data, signal), undefined)
+  const desktopSend = h.service.conversationFiles(taskId, location.path, signal)
+  assert.equal(await desktopSend?.send(file), true)
+  const wechatSend = h.service.conversationFiles(taskId, location.path, signal, runId)
+  assert.equal(await wechatSend?.send(file), true)
+  assert.deepEqual(h.events.filter(event => event.startsWith('conversation-send:')), ['conversation-send:desktop', `conversation-send:${runId}`])
   await h.service.stop()
   assert.equal(active.workspace.signal.aborted, true)
+  await assert.rejects(desktopSend!.send(file), { name: 'AbortError' })
   await h.service.resume()
   assert.equal(h.service.state().taskId, taskId)
   assert.deepEqual(h.provisioned, [taskId])

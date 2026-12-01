@@ -6,7 +6,7 @@ import { knowledgeSelectionSchema } from '../../src/shared/knowledge-selection'
 
 export interface WorkPlanStorePort {
   save(scope: TaskOwnerScope, plan: WorkPlan): Promise<void>
-  get(scope: TaskOwnerScope, taskId: string): Promise<WorkPlan | null>
+  get(scope: TaskOwnerScope, taskId: string, options?: { readOnly?: boolean }): Promise<WorkPlan | null>
   diagnose?(scope: TaskOwnerScope, taskId: string): Promise<JsonReadDiagnostic<WorkPlan>>
 }
 
@@ -42,7 +42,11 @@ export class WorkPlanStore implements WorkPlanStorePort {
     }
   }
 
-  async get(scope: TaskOwnerScope, taskId: string): Promise<WorkPlan | null> {
+  async get(scope: TaskOwnerScope, taskId: string, options?: { readOnly?: boolean }): Promise<WorkPlan | null> {
+    if (options?.readOnly) {
+      const result = await this.diagnose(scope, taskId)
+      return result.state === 'found' ? result.value : null
+    }
     return readJsonWithBackup(this.paths.workPlanFile(scope, taskId), value => parsePlan(value, scope, taskId))
   }
 

@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -196,8 +196,16 @@ test('desktop send uploads directly with the bound context and is fenced by bind
   assert.equal(await service.sendMedia(async () => file), true)
   const expected = [{ ctx: { id: incoming.message_id, botId: binding.botId, senderId: binding.senderId, token: incoming.context_token }, file }]
   assert.deepEqual(calls, expected)
+  const journal = (await f.journal.read(owner))!
+  await f.journal.write(owner, { ...journal, lastContext: { ...journal.lastContext!, id: '43', token: 'different-context' } })
+  const runId = `wechat-${createHash('sha256').update(JSON.stringify([owner.enterpriseId, owner.memberId, journal.bindingId, incoming.message_id])).digest('hex')}`
+  const run = new AbortController()
+  assert.equal(await service.sendMedia(async () => file, run.signal, runId), true)
+  assert.deepEqual(calls, [...expected, ...expected])
+  await assert.rejects(service.sendMedia(async () => { assert.fail('wrong run must not read file') }, run.signal, 'other-run'), /回复上下文已失效/)
+  await assert.rejects(service.sendMedia(async () => { run.abort(); return file }, run.signal, runId), { name: 'AbortError' })
   await assert.rejects(service.sendMedia(async () => { f.setGeneration('binding-2'); return file }), /Inactive/)
-  assert.deepEqual(calls, expected)
+  assert.deepEqual(calls, [...expected, ...expected])
   assert.deepEqual(f.sends, [])
 })
 

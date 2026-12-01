@@ -9,6 +9,7 @@ import type { ActiveWechatWorkspace, WechatBinding, WechatConversationInput, Wec
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { AppError } from '../errors/app-error'
 import type { WechatIlinkScan } from '../runtime/wechat-ilink'
+import type { WechatMediaFile } from '../runtime/wechat-ilink-media'
 import { requireScope, type ScopeSource } from './scope-guard'
 import type { WechatChannel, WechatChannelStatus } from './wechat-channel'
 
@@ -20,6 +21,7 @@ interface WechatMediaPort {
   send(kind: WechatMediaKind, path: string): Promise<boolean>
 }
 type ChannelHandle = { channel: Pick<WechatChannel, 'start' | 'stop'>; settled(runId: string): Promise<void>; media?: WechatMediaPort;
+  sendConversationMedia?(load: (signal: AbortSignal) => Promise<WechatMediaFile>, signal: AbortSignal, runId?: string): Promise<boolean>
   approve?(runId: string, summary: string, signal: AbortSignal): Promise<boolean>
   image?(runId: string, signal: AbortSignal): Promise<WechatConversationTurn['image']> }
 interface Session {
@@ -118,6 +120,31 @@ export class WechatBindingService {
       const approved = await handle.approve!(runId, summary, AbortSignal.any([approvalSignal, workspace.signal]))
       assertCurrent()
       return approved
+    } }
+  }
+
+  conversationFiles(taskId: string, workspacePath: string, signal: AbortSignal, wechatRunId?: string) {
+    const session = this.session, live = session?.live, binding = live?.binding, target = binding?.conversation
+    const handle = live?.handle
+    if (!session || !live || !target || !handle?.sendConversationMedia || target.taskId !== taskId || target.workspace.path !== workspacePath ||
+        !this.isCurrent(session)) return undefined
+    const combined = AbortSignal.any([signal, live.workspace.signal])
+    const assertCurrent = () => {
+      combined.throwIfAborted()
+      if (!this.isCurrent(session) || session.live !== live || live.binding !== binding || !['online', 'retrying'].includes(session.state.status)) {
+        throw new AppError('INVALID_STATE', { message: '微信连接器当前不可用；若授权失效，请重新扫码。' })
+      }
+      assertWechatWorkspace(target.workspace)
+    }
+    return { fullFileAccess: target.fullFileAccess, send: async (load: (signal: AbortSignal) => Promise<WechatMediaFile>, toolSignal?: AbortSignal) => {
+      assertCurrent()
+      return handle.sendConversationMedia!(async transferSignal => {
+        assertCurrent()
+        const file = await load(transferSignal)
+        transferSignal.throwIfAborted()
+        assertCurrent()
+        return file
+      }, toolSignal ? AbortSignal.any([combined, toolSignal]) : combined, wechatRunId)
     } }
   }
 

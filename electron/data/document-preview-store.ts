@@ -3,16 +3,20 @@ import { basename, extname, isAbsolute, relative } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import { supportsDocumentPreview } from '../../src/shared/document-preview'
 import type { TaskReadView } from '../../src/shared/types'
+import type { ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import type { WorkPlanStorePort } from './work-plan-store'
 import type { ArrangementCheckpointStorePort } from './arrangement-checkpoint-store'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
-import { readDeliveryPreviewFile, readWorkspaceFile } from './arrangement-delivery-files'
+import { readDeliveryPreviewFile, readRegisteredDeliveryFile, readWorkspaceFile } from './arrangement-delivery-files'
 import { matchesDeliveryPath, type FinalDeliveryFile } from '../domain/arrangement-delivery'
+import { isSafeDeliveryPath } from '../domain/arrangement-plan'
 import { AppError } from '../errors/app-error'
 import { resultFileSystemError } from '../errors/result-file-path-error'
 import { resolveWorkspaceResult } from './workspace-result-path'
 import { resolveConversationResult } from './conversation-result-file'
 import { resolveArrangementOutput } from './arrangement-output-files'
+
+export interface RegisteredScheduledDelivery { nodeId: string; file: FinalDeliveryFile; workspace: string }
 
 export async function writeWordCopy(path: string, bytes: Uint8Array, format: string): Promise<void> {
   if (!isAbsolute(path)) throw new AppError('INVALID_ARGUMENT')
@@ -49,6 +53,24 @@ export class DocumentPreviewStore {
       return file.saveIntent && planned && file.format === planned.format && matchesDeliveryPath(planned, file.path, !!plan.scheduledOrigin)
         ? [{ nodeId: node.nodeId, deliverableId: file.id, intent: file.saveIntent }] : []
     }))
+  }
+
+  async scheduledDeliveries(scope: TaskOwnerScope, run: ScheduledOccurrence): Promise<RegisteredScheduledDelivery[]> {
+    if (run.status !== 'completed') return []
+    const readOnly = { readOnly: true }
+    const [plan, checkpoint] = await Promise.all([this.plans.get(scope, run.taskId, readOnly), this.checkpoints.get(scope, run.taskId, readOnly)])
+    if (!plan || plan.mode === 'conversation' || plan.scheduledOrigin?.occurrenceId !== run.id || plan.scheduledOrigin.definitionId !== run.definitionId ||
+        plan.planHash !== `${run.id}:${run.revision}` || checkpoint?.planHash !== plan.planHash || checkpoint.state.status !== 'completed' || !plan.workspace.path) return []
+    const workspace = plan.workspace.path
+    return checkpoint.state.nodes.flatMap(node => node.status !== 'completed' ? [] : (node.delivery?.finalFiles ?? []).flatMap(file => {
+      const planned = plan.nodes.find(item => item.id === node.nodeId)?.deliverables?.find(item => item.id === file.id)
+      return planned && file.format === planned.format && isSafeDeliveryPath(file.path) && matchesDeliveryPath(planned, file.path, true)
+        ? [{ nodeId: node.nodeId, file, workspace }] : []
+    }))
+  }
+
+  readScheduledDelivery(scope: TaskOwnerScope, taskId: string, delivery: RegisteredScheduledDelivery, signal: AbortSignal, limit: number) {
+    return readRegisteredDeliveryFile(delivery.workspace, delivery.file, this.paths.taskDir(scope, taskId), signal, limit)
   }
 
   async getDeliveryPath(scope: TaskOwnerScope, taskId: string, nodeId: string, deliverableId: string) {

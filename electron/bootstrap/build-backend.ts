@@ -181,6 +181,7 @@ class BackendRuntime {
 
   private readonly workPlans: WorkPlanStore
   private readonly arrangementCheckpoints: ArrangementCheckpointStore
+  private readonly previewFiles: DocumentPreviewStore
   private readonly userDataDir: string
   private readonly modelTraces: ModelTraceStore
   private readonly createModelTrace: ModelTraceFactory = context => {
@@ -516,7 +517,7 @@ class BackendRuntime {
       releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
-    const previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
+    const previewFiles = this.previewFiles = new DocumentPreviewStore(userDataDir, this.workPlans, this.arrangementCheckpoints)
     this.resultArchive = new ResultArchiveService(archiveStore, this, () => app.getPath('documents'), () => this.authSession.getSessionRevision())
     this.localMediaSettings = new LocalMediaSettingsService(new LocalMediaSettingsStore(userDataDir), join(userDataDir, 'local-media', 'scratch'), undefined, async () => {
       const owner = this.currentScope()
@@ -924,6 +925,8 @@ class BackendRuntime {
       new LocalMediaRuntime(app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget),
         () => this.localMediaSettings.prepare(), async () => (await import('./create-speech-runtime')).createSpeechRuntime())) : undefined
     const runtime = new TaskRuntime({
+      wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
+      wechatScheduledResults: this.previewFiles,
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
       scheduledOperations: this.scheduledOperations,

@@ -460,6 +460,30 @@ it('keeps normal tool registration but blocks dispatch when a bound turn is revo
   assert.match(String(result.bodies.at(-1)?.messages.find(message => message.role === 'tool')?.content), /当前会话授权已失效/)
 })
 
+it('only advertises WeChat file sending with a turn-bound host and executes it in read-only without duplicate approval', async () => {
+  const calls: unknown[] = []
+  const sendWechatFile: NonNullable<PiAgentSessionConfig['sendWechatFile']> = async input => {
+    calls.push(input)
+    return { sent: true, name: 'report.pdf' }
+  }
+  const name = 'wechat_send_file', input = { path: 'report.pdf' }
+  const noGrant = await mediaSession({ toolPolicy: readOnlyPolicy })
+  assert.ok(!noGrant.bodies[0]?.tools?.some(tool => tool.function.name === name))
+  const result = await mediaSession({ toolPolicy: readOnlyPolicy, sendWechatFile }, { name, input })
+  assert.ok(result.bodies[0]?.tools?.some(tool => tool.function.name === name))
+  assert.deepEqual(calls, [input])
+  assert.equal(result.approvals, 0)
+  assert.match(String(result.bodies.at(-1)?.messages.find(message => message.role === 'tool')?.content), /"sent":true/)
+  await mediaSession({ toolPolicy: readOnlyPolicy, sendWechatFile }, { name, input: { ...input, attachmentId: 'other' } })
+  assert.deepEqual(calls, [input])
+  const scheduled = { scheduledResultId: 'a'.repeat(64) }
+  const delivery = await mediaSession({ toolPolicy: readOnlyPolicy, sendWechatFile }, { name, input: scheduled })
+  assert.equal(delivery.approvals, 0)
+  assert.deepEqual(calls, [input, scheduled])
+  await mediaSession({ toolPolicy: readOnlyPolicy, sendWechatFile }, { name, input: { ...scheduled, ...input } })
+  assert.deepEqual(calls, [input, scheduled])
+})
+
 describe('isolated text sessions through the real Pi SDK', () => {
   it('allows one explicitly authorized image without enabling tools or disk sessions', async () => {
     const result = await mediaSession({ isolatedTextOnly: true, isolatedImageInput: true, vision: true, systemPrompt: 'Fixed vision policy' },

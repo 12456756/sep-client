@@ -11,6 +11,7 @@ import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
 import { ConnectorInputError } from '../domain/connectors'
 import { WorkPlanStore } from '../data/work-plan-store'
+import { DocumentPreviewStore } from '../data/document-preview-store'
 import { TaskMetadataStore } from '../data/task-metadata-store'
 import { TaskRunStore } from '../data/task-run-store'
 import { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store'
@@ -682,6 +683,13 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       assert.deepEqual((await workPlans.get(scope, occurrence.taskId))?.nodes[0]?.deliverables?.map(file => file.path),
         ['成果/2026-11-30/今日公众号文章.md', '成果/2026-11-30/朋友圈文案.md'])
       assert.deepEqual((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.finalFiles.map(({ id, path }) => ({ id, path })), dateManifest)
+      const preview = new DocumentPreviewStore(root, workPlans, checkpoints)
+      const deliveries = await preview.scheduledDeliveries(scope, occurrence)
+      assert.deepEqual(deliveries.map(({ file: { id, path } }) => ({ id, path })), dateManifest)
+      for (const delivery of deliveries) {
+        const { bytes } = await preview.readScheduledDelivery(scope, occurrence.taskId, delivery, new AbortController().signal, 1024 * 1024)
+        assert.equal(bytes.toString('utf8'), reportContent)
+      }
       return
     }
     if (mode === 'publication-denied' || mode === 'publication-interrupted') {

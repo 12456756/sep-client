@@ -76,6 +76,7 @@ import { CURRENT_TIME_TOOL_NAME, currentTimeToolDefinition } from './pi-current-
 import { CONVERSATION_ATTACHMENT_TOOL, conversationAttachmentTool, omitDuplicateAttachmentImages } from './pi-conversation-attachment'
 import { LOCAL_MEDIA_TOOL } from '../../domain/local-media-tools'
 import { localMediaTool } from './pi-local-media'
+import { WECHAT_SEND_FILE_TOOL, wechatSendFileTool } from './pi-wechat-file'
 import { localMediaProgressSchema } from '../../../src/shared/local-media-progress'
 import { conversationScheduleManagementTools, conversationScheduleToolDefinition } from './pi-conversation-schedule'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
@@ -493,13 +494,14 @@ export function sessionToolOptions(
   conversationScheduleEnabled = false,
   pythonEnabled = false,
   scheduleManagementEnabled = false,
+  wechatSendEnabled = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -509,6 +511,7 @@ export function sessionToolOptions(
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
+    ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
     ...(scheduleManagementEnabled ? SCHEDULE_MANAGEMENT_TOOLS.filter(name => toolPolicy?.preset !== 'read-only' || SCHEDULE_READ_TOOLS.has(name)) : []),
     ...(pythonEnabled && pythonToolAllowed({ disableTools }) ? [RUN_PYTHON_TOOL] : []),
   ])] }
@@ -809,6 +812,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     if (selected.includes(CURRENT_TIME_TOOL_NAME)) pi.registerTool(currentTimeToolDefinition())
     if (conversationAttachmentsEnabled(config) && config.conversationAttachments) pi.registerTool(conversationAttachmentTool(config.conversationAttachments))
     if (!config.disableTools && config.localMedia) pi.registerTool(localMediaTool(config.localMedia))
+    if (!config.disableTools && config.sendWechatFile) pi.registerTool(wechatSendFileTool(config.sendWechatFile))
     if (!config.disableTools && config.conversationSchedule) pi.registerTool(conversationScheduleToolDefinition(config.conversationSchedule))
     if (!config.disableTools && config.conversationScheduleManagement) {
       for (const tool of conversationScheduleManagementTools(config.conversationScheduleManagement, config.toolPolicy?.preset === 'read-only')) pi.registerTool(tool)
@@ -885,6 +889,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return { block: true, reason: '当前会话授权已失效，工具未执行。' }
       }
       const toolName = event.toolName ?? 'unknown'
+      if (toolName === WECHAT_SEND_FILE_TOOL) {
+        return !config.disableTools && config.sendWechatFile && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: '本轮没有微信文件发送授权。' }
+      }
       if (toolName === RUN_PYTHON_TOOL) {
         // The sandbox tool validates file declarations and uses the normal host file policies.
         return pythonExecutable && pythonToolAllowed(config) && pi.getActiveTools().includes(toolName)
@@ -1601,7 +1609,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })
