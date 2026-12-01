@@ -51,6 +51,13 @@ async function fixture(redirects: Record<string, string> = {}) {
       response.end(handoffState)
       return
     }
+    if (request.url === '/worker.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript' })
+      response.end(`self.addEventListener('fetch', event => {
+        if (new URL(event.request.url).pathname === '/worker-test') event.respondWith(fetch('/worker-probe'));
+      });`)
+      return
+    }
     if (request.url === '/handoff' || request.url === '/handoff-configured') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       response.end(`<title>Handoff fixture</title><input type="password"><section></section><script>
@@ -520,31 +527,63 @@ describe('background browser and manual window', () => {
     } finally { await runtime?.dispose(); await source.close(); await target.close() }
   })
 
-  it('reopens persistent Edge state only within the same conversation, without exporting credentials', { timeout: 60_000 }, async () => {
+  it('persists website state by default across conversations and restarts without sharing tabs or other accounts', { timeout: 90_000 }, async () => {
     const http = await fixture()
     const root = await mkdtemp(join(tmpdir(), 'sep-persistent-edge-'))
-    const state = join(root, 'task')
-    const otherState = join(root, 'other-task')
-    await mkdir(state)
-    await mkdir(otherState)
-    const first = new BrowserModeSession(undefined, state)
+    const state = join(root, 'profiles', 'member')
+    let yielded = false
+    const first = new BrowserModeSession(undefined, state, false, undefined, () => { yielded = true })
     const second = new BrowserModeSession(undefined, state)
-    const other = new BrowserModeSession(undefined, otherState)
+    const reopened = new BrowserModeSession(undefined, state)
+    const other = new BrowserModeSession(undefined, join(root, 'profiles', 'other-member'))
+    const unattended = new BrowserModeSession(undefined, state, true)
     try {
-      first.enablePersistent()
       const context = await first.getContext()
       const page = context.pages()[0] ?? await context.newPage()
       await page.goto(http.url)
       await page.evaluate('document.cookie = "fixture=persisted; Path=/; Max-Age=3600"')
-      assert.equal(await first.setMode('visible'), true)
-      await first.dispose()
-
-      second.enablePersistent()
-      const reopened = await second.getContext()
-      assert.equal((await reopened.cookies(http.url)).find(cookie => cookie.name === 'fixture')?.value, 'persisted')
-      other.enablePersistent()
+      await page.evaluate('navigator.serviceWorker.register("/worker.js").then(() => navigator.serviceWorker.ready).then(() => undefined)')
+      await page.evaluate('localStorage.setItem("fixture", "saved"); sessionStorage.setItem("fixture", "only-in-first-tab")')
+      const finish = first.beginOperation()
+      try {
+        await assert.rejects(unattended.getContext(), /正在使用浏览器/)
+        assert.equal(page.isClosed(), false)
+        assert.equal(yielded, false)
+      } finally { finish() }
+      const next = await second.getContext()
+      assert.ok(next.pages().every(tab => tab.url() === 'about:blank'))
+      assert.equal(first.unavailable, true)
+      assert.equal(yielded, true)
+      assert.equal(page.isClosed(), true)
+      assert.equal((await next.cookies(http.url)).find(cookie => cookie.name === 'fixture')?.value, 'persisted')
+      const nextPage = next.pages()[0] ?? await next.newPage()
+      await nextPage.goto(http.url)
+      assert.deepEqual(await nextPage.evaluate('[localStorage.getItem("fixture"), sessionStorage.getItem("fixture")]'), ['saved', null])
+      await second.dispose()
+      assert.equal((await (await reopened.getContext()).cookies(http.url)).find(cookie => cookie.name === 'fixture')?.value, 'persisted')
       assert.deepEqual(await (await other.getContext()).cookies(http.url), [])
-    } finally { await first.dispose(); await second.dispose(); await other.dispose(); await http.close(); await rm(root, { recursive: true, force: true }) }
+      const scheduled = await unattended.getContext()
+      assert.equal((await scheduled.cookies(http.url)).find(cookie => cookie.name === 'fixture')?.value, 'persisted')
+      await assert.rejects(second.getContext(), /session is closed/)
+      const desktop = new BrowserModeSession(undefined, state)
+      try { await assert.rejects(desktop.getContext(), /正在使用浏览器/) }
+      finally { await desktop.dispose() }
+      const scheduledPage = scheduled.pages()[0] ?? await scheduled.newPage()
+      // Admit only the fixture page to inspect the temporary context at the saved origin.
+      await scheduledPage.route(`${http.url}/worker-test`, async route => {
+        const cookie = await route.request().headerValue('cookie')
+        await route.fulfill({ contentType: 'text/html', body: cookie === 'fixture=persisted' ? '<p>Signed in</p>' : '<p>Sign in required</p>' })
+      })
+      await scheduledPage.goto(`${http.url}/worker-test`)
+      assert.equal(await scheduledPage.locator('p').textContent(), 'Signed in')
+      assert.equal(await scheduledPage.evaluate('navigator.serviceWorker.getRegistrations().then(items => items.length)'), 0)
+      assert.equal(await scheduledPage.evaluate('localStorage.getItem("fixture")'), null)
+      assert.equal(http.visits('/worker-probe'), 0)
+      await assert.rejects(scheduledPage.goto(http.url), /ERR_BLOCKED_BY_CLIENT/)
+    } finally {
+      await first.dispose(); await second.dispose(); await reopened.dispose(); await other.dispose(); await unattended.dispose()
+      await http.close(); await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('extracts visible fields, scrolls the active tab, and saves only live page media handles', { timeout: 60_000 }, async () => {
@@ -553,9 +592,8 @@ describe('background browser and manual window', () => {
     let runtime: McpRuntime | undefined
     try {
       await mkdir(join(root, '成果', 'task'), { recursive: true })
-      runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], root, true, undefined, undefined, undefined, 'task', root)
+      runtime = await createHostMcpRuntime([createPlaywrightMcpServer()], root, true, undefined, undefined, undefined, 'task', join(root, 'profiles', 'member'))
       const call = async (name: string, input: Record<string, unknown>) => await runtime!.tools.find(tool => tool.name === `mcp__playwright__${name}`)!.execute('test', input, undefined)
-      assert.equal((await call('browser_set_mode', { mode: 'background', profile: 'persistent' })).details.isError, false)
       assert.equal((await call('browser_navigate', { url: http.url + '/collection' })).details.isError, false)
       const extract = { container: '#panel', item: 'article', fields: [
         { key: 'text', kind: 'text', selector: 'span' }, { key: 'url', kind: 'link', selector: 'a' },
@@ -811,7 +849,7 @@ describe('background browser and manual window', () => {
       const context = await session.getContext()
       const page = await context.newPage()
       await page.close()
-      await assert.rejects(session.getContext(), /state were lost/)
+      await assert.rejects(session.getContext(), /open tabs are no longer available/)
       assert.equal(session.unavailable, true)
       await session.close()
       assert.notEqual(await session.getContext(), context)

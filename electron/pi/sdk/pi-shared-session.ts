@@ -20,7 +20,7 @@ export class SharedPiSession {
   private scheduleManagementBinding?: { manage: NonNullable<PiAgentSessionConfig['conversationScheduleManagement']> }
   private approvalBinding?: { authorize: PiAgentSessionConfig['authorizeTool'] }
   private browserArtifactTaskId?: string
-  private browserTaskStateDir?: string
+  private browserProfileScopeDir?: string
   private unsubscribeSession: (() => void) | null = null
   private listener: ((event: PiAgentEvent) => void) | null = null
   private disposed = false
@@ -46,7 +46,7 @@ export class SharedPiSession {
       const sameLocalMedia = !!this.localMediaBinding === !!config.localMedia &&
         this.localMediaBinding?.pathImport === config.localMedia?.pathImport
       // Tools close over the current run's file grants and created-file identities.
-      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && !config.assertToolCurrent && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserTaskStateDir === config.browserTaskStateDir) {
+      if (this.session && !this.managedFileTools && !config.toolPolicy?.fileAccess && !config.assertToolCurrent && this.modelId === config.modelId && this.vision === (config.vision ?? null) && this.connectorRevision === config.connectorBinding?.revision && sameLocalMedia && !!this.scheduleBinding === !!config.conversationSchedule && !!this.scheduleManagementBinding === !!config.conversationScheduleManagement && this.browserArtifactTaskId === config.browserArtifactTaskId && this.browserProfileScopeDir === config.browserProfileScopeDir) {
         if (this.localMediaBinding && config.localMedia) this.localMediaBinding.host = config.localMedia
         if (this.scheduleBinding && config.conversationSchedule) this.scheduleBinding.submit = config.conversationSchedule
         if (this.scheduleManagementBinding && config.conversationScheduleManagement) this.scheduleManagementBinding.manage = config.conversationScheduleManagement
@@ -125,7 +125,7 @@ export class SharedPiSession {
     this.browserPolicyKey = this.browserPolicy(config)
     this.managedFileTools = Boolean(config.toolPolicy?.fileAccess || config.assertToolCurrent)
     this.browserArtifactTaskId = config.browserArtifactTaskId
-    this.browserTaskStateDir = config.browserTaskStateDir
+    this.browserProfileScopeDir = config.browserProfileScopeDir
     const binding = { authorize: config.authorizeTool }
     this.approvalBinding = binding
     return this.bindLocalMedia(this.bindConversationSchedule(this.bindScheduleManagement({ ...config, authorizeTool: (request, detection) =>
@@ -177,7 +177,7 @@ export class SharedPiSession {
     this.scheduleManagementBinding = undefined
     this.approvalBinding = undefined
     this.browserArtifactTaskId = undefined
-    this.browserTaskStateDir = undefined
+    this.browserProfileScopeDir = undefined
     this.browserPolicyKey = undefined
     this.unsubscribeSession?.()
     this.unsubscribeSession = null

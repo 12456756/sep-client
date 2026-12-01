@@ -911,21 +911,10 @@ describe('built-in browser handoff with the real Pi SDK', () => {
     }
   })
 
-  const browserBinding = { browserArtifactTaskId: 'task', browserTaskStateDir: 'task' }
+  const browserBinding = { browserArtifactTaskId: 'task', browserProfileScopeDir: 'account' }
   const managedPolicy = { ...readOnlyPolicy, preset: 'workspace-edit' as const, approvalMode: 'confirm-each' as const,
     allowedTools: [...readOnlyPolicy.allowedTools, 'write', 'edit'], fileAccess: 'workspace' as const }
   const saveCall = { name: BROWSER_SAVE_ASSETS, input: { folder: 'media', refs: ['fb582074-ddc4-4e4b-8a39-8072dcb1dc8b'] } }
-
-  it('asks before enabling a persistent profile in full-local auto mode', async t => {
-    if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
-      t.skip('Requires default browser configuration.'); return
-    }
-    const { approvals, bodies } = await mediaSession({ mcpServers: undefined, ...browserBinding,
-      toolPolicy: { ...readOnlyPolicy, preset: 'full-local', approvalMode: 'auto-approve' },
-    }, { name: BROWSER_MODE_TOOL, input: { mode: 'background', profile: 'persistent' } })
-    assert.equal(approvals, 1)
-    assert.match(messageText(bodies[1].messages.find(message => message.role === 'tool')!.content), /persistence was not approved/)
-  })
 
   it('advertises scoped page tools but not the retired workflow, and asks before saving in full-local auto mode', async t => {
     if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
@@ -938,7 +927,8 @@ describe('built-in browser handoff with the real Pi SDK', () => {
     for (const name of [BROWSER_EXTRACT, BROWSER_SCROLL, BROWSER_SAVE_ASSETS]) assert.ok(names.includes(name), name)
     assert.ok(!names.includes('mcp__playwright__browser_run_workflow'))
     const modeTool = bodies[0].tools?.find(tool => tool.function.name === BROWSER_MODE_TOOL)
-    assert.match(JSON.stringify(modeTool), /"persistent"/)
+    assert.ok(modeTool)
+    assert.doesNotMatch(JSON.stringify(modeTool), /"profile"/)
     const system = bodies[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n')
     assert.doesNotMatch(system, /browser_run_workflow|竞品采集/)
     assert.equal(approvals, 1)

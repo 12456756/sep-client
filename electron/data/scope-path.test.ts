@@ -49,6 +49,15 @@ describe('ScopePath 的目录布局（第 11 章硬约束）', () => {
     assert.equal(normalize(conversation.agentDir), `${owner}/tasks/task-1/conversation/pi-agent`)
   })
 
+  it('keys browser profiles by authenticated enterprise and member outside task and workspace data', () => {
+    const profile = paths.browserProfileScopeDir(SCOPE)
+    assert.match(normalize(profile), /^\/data\/browser-profiles-v1\/[a-f0-9]{64}$/)
+    assert.equal(profile, paths.browserProfileScopeDir({ ...SCOPE }))
+    assert.notEqual(profile, paths.browserProfileScopeDir({ ...SCOPE, memberId: 'Member-a' }))
+    assert.notEqual(profile, paths.browserProfileScopeDir({ ...SCOPE, enterpriseId: 'enterprise-b' }))
+    assert.throws(() => paths.browserProfileScopeDir({ ...SCOPE, enterpriseId: '../escape' }), TaskScopeError)
+  })
+
   it('keeps the default workspace out of the task-data tree', () => {
     // 工作区是 pi 真正干活的地方，可能很大，与数据分开放。
     assert.equal(

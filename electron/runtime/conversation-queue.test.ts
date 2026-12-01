@@ -211,7 +211,8 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'video-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
         assert.equal(await video.approveGeneration!({ stage: 'submit', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5, amountCny: '1.000000' }, signal), true)
         assert.equal(await media.requestApproval({ ...request, toolName: 'media_cancel_job', input: { jobId: 'image-job', cancelUpstream: true } }), true)
-        assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { profile: 'persistent' } }), true)
+        assert.equal(options.context.browserProfileScopeDir, options.context.runId === 'desktop-approvals'
+          ? runs.getBrowserProfileScopeDir(owner) : undefined, 'only the desktop turn uses the shared browser profile')
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
           summary: { kind: 'browser-snapshot', savesFile: true } }), true)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { operation: 'manual-handoff' } }), true)
@@ -288,7 +289,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     await queue.enqueue(task.id, { id: 'desktop-approvals', prompt: 'exercise tool approvals' }, async () => ({}))
     await waitFor(async () => (await runs.get(owner, task.id, 'desktop-approvals'))?.outcome === 'completed')
     assert.deepEqual(desktopToolApprovals, [CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_SUBMIT,
-      'media_cancel_job', browserMode, browserSnapshot, browserMode])
+      'media_cancel_job', browserSnapshot, browserMode])
     assert.equal(approvals.length, 4)
   } finally { controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })

@@ -818,6 +818,8 @@ export class ArrangementExecutor {
         context: {
           taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,
           scheduledTools: this.options.scheduledTools,
+          browserProfileScopeDir: this.options.scheduledTools && this.options.scope && !localOnly
+            ? this.options.taskRunStore?.getBrowserProfileScopeDir(this.options.scope) : undefined,
           resolveConnectorBinding: this.options.resolveConnectorBinding,
           vision: employee.vision,
           modelTrace,

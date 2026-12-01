@@ -17,11 +17,13 @@
  * │       ├── work-plan.json              已确认的安排方案
  * │       ├── arrangement-checkpoint.json 安排执行检查点
  * │       └── metadata.json               任务元数据
+ * ├── browser-profiles-v1/<scope-hash>/    桌面对话共用的浏览器资料
  * └── task-workspaces/v1/<enterpriseName>/<memberName>/<taskId>/   默认工作区
  * ```
  *
  * 任务目录只接收真实 taskId；run、对话会话和安排方案各自使用明确的路径方法。
  */
+import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
 
 /**
@@ -119,10 +121,12 @@ export interface ConversationSessionPaths {
 
 export class ScopePath {
   private readonly taskDataRoot: string
+  private readonly browserProfileRoot: string
   private readonly workspaceRoot: string
 
   constructor(userDataDir: string) {
     this.taskDataRoot = join(userDataDir, 'task-data', 'v3')
+    this.browserProfileRoot = join(userDataDir, 'browser-profiles-v1')
     this.workspaceRoot = join(userDataDir, 'task-workspaces', 'v1')
   }
 
@@ -143,6 +147,12 @@ export class ScopePath {
   /** scope 级的写串行化键。与目录同源，避免"路径按 scope 编码而锁不按"。 */
   scopeKey(scope: TaskOwnerScope): string {
     return `${encodeTaskScopeSegment(scope.enterpriseId, 'enterpriseId')}:${encodeTaskScopeSegment(scope.memberId, 'memberId')}`
+  }
+
+  browserProfileScopeDir(scope: TaskOwnerScope): string {
+    // A case-folding filesystem must not merge distinct account IDs.
+    const key = createHash('sha256').update(this.scopeKey(scope)).digest('hex')
+    return join(this.browserProfileRoot, key)
   }
 
   /** 任务快照文件。 */

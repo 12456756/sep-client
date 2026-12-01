@@ -8,7 +8,7 @@ import type { Browser, BrowserContext, BrowserServer, CDPSession, Page, Request,
 import { Type } from 'typebox'
 import { z } from 'zod'
 import { BrowserAssetStore } from '../../data/browser-asset-store'
-import { prepareBrowserProfile } from '../../data/browser-profile'
+import { prepareBrowserProfile, prepareBrowserProfileScope } from '../../data/browser-profile'
 import { logger } from '../../common/logger'
 import { settleWithTimeout, TimeoutError, withTimeout } from '../../common/with-timeout'
 import type { McpServerConfig } from './pi-agent-runtime'
@@ -62,7 +62,7 @@ function pageOrigin(page: Page): string | undefined {
   } catch { /* Unusable page. */ }
 }
 const modeSchema = z.object({ mode: z.enum(['background', 'visible']), purpose: z.enum(['handoff', 'observe']).optional(),
-  profile: z.literal('persistent').optional(), completion: handoffCompletionSchema.optional() }).strict()
+  completion: handoffCompletionSchema.optional() }).strict()
 type BrowserMode = z.infer<typeof modeSchema>['mode']
 const require = createRequire(import.meta.url)
 // Use the MCP package's pinned browser engine, including after asar unpacking.
@@ -87,6 +87,10 @@ async function releaseBrowser(server?: BrowserServer, context?: BrowserContext, 
 }
 
 export class BrowserModeSession {
+  private static readonly profileOwners = new Map<string, BrowserModeSession>()
+  private profileKey?: string
+  private activeOperations = 0
+  private cleanupFailed = false
   readonly pageAssets = new BrowserPageAssets()
   private browser?: Browser
   private server?: BrowserServer
@@ -95,7 +99,6 @@ export class BrowserModeSession {
   private mode: BrowserMode = 'background'
   private visibilityApplied = false
   private lost = false
-  private persistent = false
   private disposed = false
   private opening?: Promise<BrowserContext>
   private changing?: Promise<boolean>
@@ -103,14 +106,43 @@ export class BrowserModeSession {
   private readonly lifetime = new AbortController()
   private closingResources: Promise<void> = Promise.resolve()
 
-  constructor(private readonly createWindow = createBrowserWindowController, private readonly taskStateDir?: string,
-    private readonly unattended = false, private readonly accessGuard = new BrowserAccessGuard()) {}
+  constructor(private readonly createWindow = createBrowserWindowController, private readonly profileScopeDir?: string,
+    private readonly unattended = false, private readonly accessGuard = new BrowserAccessGuard(),
+    private readonly onProfileYield?: () => void) {}
 
-  enablePersistent(): void {
-    if (!this.taskStateDir || this.disposed || this.lost || (!this.persistent && (this.context || this.opening))) {
-      throw new Error('Persistent profile must be selected before opening a page, in a supported conversation.')
+  beginOperation(): () => void {
+    this.activeOperations++
+    return () => { this.activeOperations-- }
+  }
+
+  private async claimProfile(key: string): Promise<void> {
+    const owners = BrowserModeSession.profileOwners
+    const previous = owners.get(key)
+    if (previous === this) return
+    if (previous?.cleanupFailed) throw new BrowserLaunchError('无法确认之前的浏览器已关闭，请关闭 CSEP 的浏览器窗口后重启客户端。')
+    if (previous && (previous.unattended || previous.activeOperations || previous.opening || previous.changing)) {
+      throw new BrowserLaunchError('其他对话或定时任务正在使用浏览器，请等它完成后再试。')
     }
-    this.persistent = true
+    // Reserve the profile synchronously, before waiting for the previous browser to flush it.
+    owners.set(key, this)
+    this.profileKey = key
+    if (previous) {
+      previous.lost = true
+      const closing = previous.closeResources()
+      previous.onProfileYield?.()
+      await closing
+      if (previous.cleanupFailed) {
+        owners.set(key, previous)
+        throw new BrowserLaunchError('无法确认之前的浏览器已关闭，请关闭 CSEP 的浏览器窗口后重启客户端。')
+      }
+    }
+  }
+
+  private releaseProfile(): void {
+    const key = this.profileKey
+    if (!key || this.cleanupFailed) return
+    this.profileKey = undefined
+    if (BrowserModeSession.profileOwners.get(key) === this) BrowserModeSession.profileOwners.delete(key)
   }
 
   get backgroundHidden(): boolean { return this.mode === 'background' && this.visibilityApplied }
@@ -219,7 +251,7 @@ export class BrowserModeSession {
   async getContext(signal?: AbortSignal): Promise<BrowserContext> {
     signal?.throwIfAborted()
     if (this.disposed) throw new Error('Browser session is closed.')
-    if (this.lost) throw new Error('Browser window was closed. Login and page state were lost; start a new browser session explicitly.')
+    if (this.lost) throw new Error('Browser window was closed. The open tabs are no longer available; start a new browser session explicitly.')
     if (this.context && this.browser?.isConnected()) return this.context
     if (this.opening) return this.opening
     this.opening = this.openContext(signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal)
@@ -234,27 +266,50 @@ export class BrowserModeSession {
     let playwright: ReturnType<typeof browserEngine>
     try { playwright = browserEngine() }
     catch (error) { throw new BrowserLaunchError(browserLaunchMessage, { cause: error }) }
-    for (const channel of channels) {
-      signal.throwIfAborted()
-      const context = await this.openCandidate(playwright, channel, channel === channels[0], signal)
-      if (context) return context
+    let profileRoot: string | undefined
+    if (this.profileScopeDir) {
+      try { profileRoot = await withTimeout(prepareBrowserProfileScope(this.profileScopeDir), 5_000, 'Prepare browser profile storage') }
+      catch (error) { throw new BrowserLaunchError('无法打开 CSEP 的浏览器资料目录。', { cause: error }) }
     }
-    throw new BrowserLaunchError(browserLaunchMessage)
+    signal.throwIfAborted()
+    try {
+      if (profileRoot) await this.claimProfile(profileRoot)
+      for (const channel of channels) {
+        signal.throwIfAborted()
+        const context = await this.openCandidate(playwright, channel, profileRoot, signal)
+        if (context) return context
+      }
+      throw new BrowserLaunchError(browserLaunchMessage)
+    } catch (error) {
+      this.releaseProfile()
+      throw error
+    }
   }
 
-  private async openCandidate(playwright: ReturnType<typeof browserEngine>, channel: 'msedge' | 'chrome', primary: boolean,
+  private async openCandidate(playwright: ReturnType<typeof browserEngine>, channel: 'msedge' | 'chrome', profileRoot: string | undefined,
     signal: AbortSignal): Promise<BrowserContext | undefined> {
     let server: BrowserServer | undefined
     let context: BrowserContext | undefined
     let window: BrowserWindowController | undefined
     try {
-      // Never let the fallback browser open the primary browser's profile.
-      const profile = this.persistent ? await withTimeout(prepareBrowserProfile(this.taskStateDir!, primary ? undefined : channel), 5_000, 'Prepare browser profile') : undefined
-      signal.throwIfAborted()
+      const profile = profileRoot ? await withTimeout(prepareBrowserProfile(profileRoot, channel), 5_000, 'Prepare browser profile') : undefined
       // Stage the first Windows window off screen before the controller has its PID.
       const options = { channel, headless: false, timeout: launchTimeoutMs,
         ...(process.platform === 'win32' ? { args: ['--window-position=-32000,-32000'] } : {}) }
-      if (profile) context = await playwright.chromium.launchPersistentContext(profile, options)
+      let savedCookies: Awaited<ReturnType<BrowserContext['cookies']>> | undefined
+      if (profile && this.unattended) {
+        // Read the profile offline; the scheduled browser never loads its pages or workers.
+        context = await playwright.chromium.launchPersistentContext(profile, {
+          ...options, headless: true, offline: true, serviceWorkers: 'block',
+          proxy: { server: 'http://127.0.0.1:1', bypass: '<-loopback>' },
+        })
+        signal.throwIfAborted()
+        savedCookies = await withTimeout(context.cookies(), 5_000, 'Read saved website cookies')
+        if (!await releaseBrowser(undefined, context)) throw new Error('Could not close the offline browser profile.')
+        context = undefined
+      }
+      signal.throwIfAborted()
+      if (profile && !this.unattended) context = await playwright.chromium.launchPersistentContext(profile, options)
       else server = await playwright.chromium.launchServer({ ...options, host: '127.0.0.1' })
       signal.throwIfAborted()
       let browser: Browser | null
@@ -271,6 +326,7 @@ export class BrowserModeSession {
         pid = server.process().pid
         browser = await playwright.chromium.connect(server.wsEndpoint(), { timeout: 5_000 })
         context = await withTimeout(browser.newContext(this.unattended ? { serviceWorkers: 'block' } : {}), 5_000, 'Create isolated browser context')
+        if (savedCookies?.length) await withTimeout(context.addCookies(savedCookies), 5_000, 'Restore saved website cookies')
       } else throw new Error('Dedicated browser server is unavailable.')
       if (this.unattended) await withTimeout(context.route('**/*', async route => {
         if (ordinaryPage(route.request().url())) await route.continue()
@@ -369,11 +425,13 @@ export class BrowserModeSession {
     this.context = undefined
     this.closingResources = this.closingResources.catch(() => undefined).then(async () => {
       if (!await releaseBrowser(server, context, window)) this.retireAfterFailedCleanup()
+      else if (context) this.releaseProfile()
     })
     return this.closingResources
   }
 
   private retireAfterFailedCleanup(): void {
+    this.cleanupFailed = true
     this.disposed = true
     this.lifetime.abort()
     log.warn('Dedicated browser could not be confirmed closed')
@@ -394,7 +452,7 @@ export async function createHostMcpRuntime(
   waitForHuman?: BrowserHandoff,
   owner?: SharedBrowserOwner,
   browserArtifactTaskId?: string,
-  browserTaskStateDir?: string,
+  browserProfileScopeDir?: string,
   scheduledExecution?: ScheduledToolExecution,
 ): Promise<McpRuntime> {
   if (!builtinBrowser) return createMcpRuntime(servers, workspaceDir, fetches)
@@ -402,8 +460,9 @@ export async function createHostMcpRuntime(
   const other = await createMcpRuntime(servers.filter(server => server.name !== 'playwright'), workspaceDir, fetches)
   try {
     const createBrowser = (handoff?: BrowserHandoff, accessGuard?: BrowserAccessGuard) => createBuiltinBrowserRuntime(browserServers.length ? browserServers : [createPlaywrightMcpServer()],
-      workspaceDir, handoff, browserArtifactTaskId, browserTaskStateDir, scheduledExecution, accessGuard)
-    const browser = owner ? await owner.acquire(JSON.stringify([workspaceDir, browserArtifactTaskId, browserTaskStateDir]), createBrowser, waitForHuman)
+      workspaceDir, handoff, browserArtifactTaskId, browserProfileScopeDir, scheduledExecution, accessGuard,
+      owner && (() => { void owner.close().catch(() => undefined) }))
+    const browser = owner ? await owner.acquire(JSON.stringify([workspaceDir, browserArtifactTaskId, browserProfileScopeDir]), createBrowser, waitForHuman)
       : await createBrowser(waitForHuman)
     return { ...browser, tools: [...browser.tools, ...other.tools], permissions: new Map([...browser.permissions, ...other.permissions]),
       dispose: async () => { try { await other.dispose() } finally { await browser.dispose() } } }
@@ -416,10 +475,10 @@ export async function createHostMcpRuntime(
 
 async function createBuiltinBrowserRuntime(
   servers: readonly McpServerConfig[], workspaceDir: string, waitForHuman?: BrowserHandoff,
-  browserArtifactTaskId?: string, browserTaskStateDir?: string, scheduledExecution?: ScheduledToolExecution,
-  accessGuard?: BrowserAccessGuard,
+  browserArtifactTaskId?: string, browserProfileScopeDir?: string, scheduledExecution?: ScheduledToolExecution,
+  accessGuard?: BrowserAccessGuard, onProfileYield?: () => void,
 ): Promise<McpRuntime> {
-  const browser = new BrowserModeSession(undefined, browserTaskStateDir, !!scheduledExecution, accessGuard)
+  const browser = new BrowserModeSession(undefined, browserProfileScopeDir, !!scheduledExecution, accessGuard, onProfileYield)
   const { createConnection } = await import('@playwright/mcp')
   const server = await createConnection({ browser: { isolated: false }, imageResponses: 'omit',
     snapshot: { mode: 'full' }, codegen: 'none', webmcp: false,
@@ -491,6 +550,7 @@ async function createBuiltinBrowserRuntime(
       const deadline = new AbortController()
       const operationSignal = AbortSignal.any([deadline.signal, lifetime.signal, ...(signal ? [signal] : [])])
       const timer = setTimeout(() => deadline.abort(new TimeoutError('Browser operation', timeoutMs)), timeoutMs)
+      const endOperation = browser.beginOperation()
       let onAbort: (() => void) | undefined
       try {
         return await Promise.race([run(operationSignal), new Promise<never>((_resolve, reject) => {
@@ -509,6 +569,7 @@ async function createBuiltinBrowserRuntime(
         return browserFailure(toolName, '浏览器操作超时或已取消，会话已关闭，操作结果可能未能确认，请勿自动重试。', true, true,
           timedOut ? 'browser-session-timeout' : undefined)
       } finally {
+        endOperation()
         clearTimeout(timer)
         if (onAbort) operationSignal.removeEventListener('abort', onAbort)
       }
@@ -554,7 +615,6 @@ async function createBuiltinBrowserRuntime(
       promptSnippet: 'Switch between background browsing, human handoff and watching automated actions.',
       parameters: Type.Unsafe<Record<string, unknown>>({ type: 'object', properties: { mode: { type: 'string', enum: ['background', 'visible'] }, purpose: { type: 'string', enum: ['handoff', 'observe'] },
         completion: { type: 'object', properties: { url: { type: 'string', maxLength: 2048 }, text: { type: 'string', minLength: 3, maxLength: 100 } }, required: ['url', 'text'], additionalProperties: false },
-        ...(browserTaskStateDir ? { profile: { type: 'string', enum: ['persistent'], description: 'Opt in before opening any page. Use with mode background, then verify site login.' } } : {}),
       }, required: ['mode'], additionalProperties: false }),
       executionMode: 'sequential',
       execute: async (_id, input, signal): Promise<McpToolResult> => runBrowserTool('browser_set_mode', signal, handoffTimeoutMs, async operationSignal => {
@@ -562,6 +622,7 @@ async function createBuiltinBrowserRuntime(
         const result = (text: string, isError = false, closed = false): McpToolResult => ({ content: [{ type: 'text', text }],
           details: { serverName: 'playwright', toolName: 'browser_set_mode', isError, ...(closed ? { browserSessionClosed: true as const } : {}) } })
         if (!parsed.success) return result('Invalid browser mode: choose background or visible.', true)
+        if (scheduledExecution) return result('定时任务不支持切换浏览器窗口或请求人工接管。', true)
         const handoff = parsed.data.mode === 'visible' && parsed.data.purpose !== 'observe'
         if (parsed.data.completion && !handoff) return result('Completion can only be used for a visible handoff.', true)
         if (handoff && !waitForHuman) return result('Manual browser handoff is unavailable in this host.', true)
@@ -574,11 +635,6 @@ async function createBuiltinBrowserRuntime(
           lastNavigation = undefined
           if (parsed.data.mode === 'visible') browserSnapshotApproval.reset()
           const epoch = approvalEpoch
-          if (parsed.data.profile) {
-            if (parsed.data.mode !== 'background' || parsed.data.purpose) return result('Select the profile with mode background and no purpose.', true)
-            try { browser.enablePersistent() }
-            catch { return result('Persistent profile is unavailable or a temporary page is open. Close that session before opting in.', true) }
-          }
           if (handoff && !browser.hasNavigatedPage()) return result('No target website is open. Navigate to the intended login page before requesting handoff; do not show a blank window.', true)
           page = handoff ? await currentPage(_id, operationSignal).catch(() => undefined) : undefined
           if (handoff && !page) return result('Select the target website tab before requesting login; the current tab is blank or unavailable.', true)
@@ -634,7 +690,7 @@ async function createBuiltinBrowserRuntime(
           if (parsed.data.mode === 'visible' && !handoff) return result('Browser window remains visible for the user to watch automated actions. Read a fresh snapshot. Use a manual handoff before the user edits the page; use background when observation ends. Window visibility does not authorize business submissions.')
           const nextStep = detection?.evidence === 'site-login' ? 'Login was confirmed. Read a fresh snapshot before continuing.'
             : 'Read a fresh snapshot and verify login if needed.'
-          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; browser window visibility could not be confirmed.'}${parsed.data.profile ? ' Conversation persistent profile enabled.' : ''} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
+          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; browser window visibility could not be confirmed.'} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
         } catch (error) {
           if (error instanceof BrowserLaunchError || error instanceof TimeoutError) throw error
           detection?.dispose()

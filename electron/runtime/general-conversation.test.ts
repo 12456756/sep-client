@@ -110,10 +110,10 @@ for (const kind of ['general', 'employee'] as const) {
         createWorker: options => ({
           async run(prompt) {
             promptSeen = prompt
-            const { taskId, toolPolicy, browserArtifactTaskId, browserTaskStateDir } = options.context
+            const { taskId, toolPolicy, browserArtifactTaskId, browserProfileScopeDir } = options.context
             assert.equal(toolPolicy?.fileAccess, 'workspace')
             assert.equal(browserArtifactTaskId, directoryStatus === 'ready' ? taskId : undefined)
-            assert.equal(browserTaskStateDir, directoryStatus === 'ready' ? runs.getTaskDir(scope, taskId) : undefined)
+            assert.equal(browserProfileScopeDir, runs.getBrowserProfileScopeDir(scope))
             assert.deepEqual(toolPolicy?.conversationOutput, { status: directoryStatus, relativePath: `成果/${taskId}` })
             assert.doesNotMatch(prompt, /只能使用这个固定路径|不要改用其他目录/)
             assert.match(prompt, /图片和视频工具的成果由客户端独立保存/)

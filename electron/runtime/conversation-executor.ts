@@ -73,12 +73,8 @@ function wechatApprovalText(value: string): string {
 type ConversationApproval = Pick<ToolAuthorizationRequest, 'toolName' | 'input' | 'summary'>
 
 function isWechatBrowserDirectOperation(request: ConversationApproval): boolean {
-  if (request.toolName === 'mcp__playwright__browser_snapshot') {
-    return request.summary?.kind === 'browser-snapshot' && request.summary.savesFile
-  }
-  const input = request.input
-  return request.toolName === 'mcp__playwright__browser_set_mode' && !!input && typeof input === 'object' &&
-    'profile' in input && input.profile === 'persistent' && Object.keys(input).length === 1
+  return request.toolName === 'mcp__playwright__browser_snapshot' &&
+    request.summary?.kind === 'browser-snapshot' && request.summary.savesFile
 }
 
 function wechatToolApproval(request: ConversationApproval): string {
@@ -546,7 +542,8 @@ export class ConversationExecutor {
           conversationScheduleManagement,
           localMedia,
           browserArtifactTaskId,
-          browserTaskStateDir: browserArtifactTaskId ? runPaths?.taskDir : undefined,
+          browserProfileScopeDir: scope && interactiveConversation && !wechat
+            ? this.options.taskRunStore?.getBrowserProfileScopeDir(scope) : undefined,
           toolPolicy,
           registerWrittenFile: scope && queued.conversation && toolPolicy?.fileAccess ? async (path, external) => {
             assertAttachmentScope()

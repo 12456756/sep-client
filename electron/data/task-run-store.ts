@@ -89,6 +89,7 @@ export interface TaskRunStorePort {
   finish(scope: TaskOwnerScope, taskId: string, runId: string, outcome: TaskRunOutcome, error?: string): Promise<boolean>
   getPaths(scope: TaskOwnerScope, taskId: string, runId: string): TaskRunPaths
   getTaskDir(scope: TaskOwnerScope, taskId: string): string
+  getBrowserProfileScopeDir(scope: TaskOwnerScope): string
   getConversationSessionPaths(scope: TaskOwnerScope, taskId: string): ConversationSessionPaths
   readonly events: TaskEventStorePort
 }
@@ -250,6 +251,10 @@ export class TaskRunStore implements TaskRunStorePort {
   /** 任务目录。原来要借位一个假 runId 才拿得到（`getPaths(scope, taskId, 'store')`）。 */
   getTaskDir(scope: TaskOwnerScope, taskId: string): string {
     return this.paths.taskDir(scope, taskId)
+  }
+
+  getBrowserProfileScopeDir(scope: TaskOwnerScope): string {
+    return this.paths.browserProfileScopeDir(scope)
   }
 
   getConversationSessionPaths(scope: TaskOwnerScope, taskId: string): ConversationSessionPaths {

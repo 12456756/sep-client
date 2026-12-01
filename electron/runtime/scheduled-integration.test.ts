@@ -260,6 +260,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
         },
       }] },
       createWorker: options => ({ async run() {
+        assert.equal(options.context.browserProfileScopeDir, runs.getBrowserProfileScopeDir(scope))
         const binding = await options.context.resolveConnectorBinding?.()
         const occurrence = (await storage.read(scope)).occurrences[0]
         assert.equal(binding?.revision, mode === 'changed-account' ? undefined : 'connected-1',

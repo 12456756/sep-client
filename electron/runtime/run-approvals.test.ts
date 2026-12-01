@@ -28,7 +28,6 @@ test('existing consent and unattended execution do not inherit the interactive t
     { toolName: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: {}, registeredTool: true },
     { toolName: 'bash', input: {} },
     { toolName: 'media_generate_image', input: {} },
-    { toolName: handoff.toolName, input: { profile: 'persistent' } },
     { toolName: 'dingtalk_execute', input: { args: ['--format=json', 'pat', 'grant'] }, registeredTool: true },
     { toolName: 'mcp__playwright__browser_snapshot', input: {}, registeredTool: true, summary: { kind: 'browser-snapshot', savesFile: true } },
   ] as const

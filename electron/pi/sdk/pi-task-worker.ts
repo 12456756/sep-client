@@ -47,7 +47,7 @@ export interface PiTaskWorkerContext {
   conversationScheduleManagement?: PiAgentSessionConfig['conversationScheduleManagement']
   localMedia?: PiAgentSessionConfig['localMedia']
   browserArtifactTaskId?: PiAgentSessionConfig['browserArtifactTaskId']
-  browserTaskStateDir?: PiAgentSessionConfig['browserTaskStateDir']
+  browserProfileScopeDir?: PiAgentSessionConfig['browserProfileScopeDir']
   employeeProfile?: PiAgentSessionConfig['employeeProfile']
   fixedSystemPrompt?: string
   arrangementNodeId?: string
@@ -191,7 +191,7 @@ export class PiTaskWorker {
         conversationScheduleManagement: this.context.conversationScheduleManagement,
         localMedia: this.context.localMedia,
         browserArtifactTaskId: this.context.browserArtifactTaskId,
-        browserTaskStateDir: this.context.browserTaskStateDir,
+        browserProfileScopeDir: this.context.browserProfileScopeDir,
         employeeProfile: this.context.employeeProfile,
         fixedSystemPrompt: this.context.fixedSystemPrompt,
         arrangementNodeId: this.context.arrangementNodeId,

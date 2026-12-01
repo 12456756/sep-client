@@ -194,9 +194,6 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       const destination = approvalBrowserOrigin(input.data.url)
       if (destination) message = `允许打开网页？目标站点：${destination}`
     }
-    if (request.toolName === 'mcp__playwright__browser_set_mode' && input.success && input.data.profile === 'persistent') {
-      message = '允许在本对话中保留浏览器资料和网站登录状态？'
-    }
     if (request.toolName === 'mcp__playwright__browser_snapshot' && input.success && typeof input.data.filename === 'string') {
       message = '允许读取当前网页内容并将快照保存为文件？'
     }
