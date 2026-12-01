@@ -6,7 +6,7 @@ import { scheduledTaskState } from '../../../shared/scheduled-task-state'
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
-import { canResumeSchedule, definitionLabel, recurrenceLabel, RUN_LABELS, runActions, scheduleTime, TERMINAL_RUNS } from '../../../features/enterprise/scheduled-task-model'
+import { canResumeSchedule, definitionLabel, recurrenceLabel, RUN_LABELS, runActions, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
 import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { EmployeeFace } from '../EmployeeFace'
 import { ScheduledOperationResults } from './ScheduledOperationResults'
@@ -38,32 +38,38 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const runs = model.data?.occurrences.filter(run => run.definitionId === definition.id).sort((a, b) => b.scheduledAt - a.scheduledAt) ?? []
   const status = scheduledTaskState(definition, runs)
   const creation = model.data?.creations?.find(item => ownsScheduledDefinition(item, definition.id))
-  const active = runs.some(run => !TERMINAL_RUNS.has(run.status))
+  const command = model.taskCommands.get(definition.id)
+  const operation = command?.pending ? command.action : undefined
+  const { active, busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
   const seenTime = runs.some(run => run.scheduledAt === definition.input.scheduledAt)
   const recurring = definition.input.recurrence?.frequency !== undefined && definition.input.recurrence.frequency !== 'once'
   const showActions = tab === 'configuration' && !creation && !definition.deleted
   const canConfirm = showActions && status.group === 'disabled' && canResumeSchedule(definition, seenTime)
+  const commandError = command?.action !== 'save' && route.view !== 'edit' ? command?.error : undefined
   const goTab = (view: 'configuration' | 'history') => { setConfirming(null); workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view, runId: route.runId }) }
   const openWork = (run: ScheduledOccurrence) => workspace.navigate({ name: 'work', workId: run.taskId })
   const perform = async () => {
-    const result = confirming === 'review' && confirmedRun ? await model.acknowledge(confirmedRun) : confirming === 'cancel' && confirmedRun ? await model.cancel(confirmedRun) : null
+    const run = runs.find(item => item.id === confirmedRun)
+    if (!run || !confirming) return
+    const result = confirming === 'review' ? await model.acknowledge(run) : await model.cancel(run)
     if (result?.success) { setConfirming(null); setConfirmedRun(null) }
   }
 
   return <div className="ent-sch-detail">
-    <header className="ent-sch-detail-head"><div className="ent-sch-person">{!local && !general && <EmployeeFace employee={employee} size="md" round />}<div><h2>{definition.input.name}</h2><p>{executor} · {recurrenceLabel(definition)}</p></div></div><span className={`ent-sch-state ${status.group === 'enabled' ? 'enabled' : ''}`} role="status">{creation ? scheduledCreationLabels[creation.stage] : definitionLabel(status)}</span></header>
+    <header className="ent-sch-detail-head"><div className="ent-sch-person">{!local && !general && <EmployeeFace employee={employee} size="md" round />}<div><h2>{definition.input.name}</h2><p>{executor} · {recurrenceLabel(definition)}</p></div></div><span className={`ent-sch-state ${status.group === 'enabled' ? 'enabled' : ''}`} role="status">{creation ? scheduledCreationLabels[creation.stage] : operation === 'plan' ? '正在生成计划' : definitionLabel(status)}</span></header>
     {creation ? <div className="ent-sch-actions"><button type="button" className="ent-btn sm" onClick={() => workspace.replaceRoute({ name: 'scheduled', view: 'creations' })}>查看创建进度</button></div> : null}
     <div className="ent-sch-overview"><div><small>{status.group === 'disabled' ? '配置时间' : '下次执行'}</small><strong>{scheduleTime(status.group === 'disabled' ? definition.input.scheduledAt : definition.nextRunAt, definition.input.timezone)}</strong></div><div><small>时区</small><strong>{definition.input.timezone}</strong></div><div><small>最近执行结果</small><strong>{runs[0] ? RUN_LABELS[runs[0].status] : '尚未执行'}</strong></div><div><small>执行记录</small><strong>{runs.length} 次</strong></div></div>
     <div className="ent-sch-detail-toolbar">
       <div className="ent-sch-tabs" role="tablist" aria-label="定时任务详情"><button type="button" role="tab" aria-selected={tab === 'history'} onClick={() => goTab('history')}>执行记录</button><button type="button" role="tab" aria-selected={tab === 'configuration'} onClick={() => goTab('configuration')}>任务配置</button></div>
       {showActions ? <div className="ent-sch-actions ent-sch-detail-actions" role="group" aria-label="任务操作">
-        {canConfirm && <button type="button" className="ent-btn primary sm" disabled={model.busy || active} onClick={() => void model.confirm(definition)}>{status.state === 'paused' ? '恢复调度' : '确认计划并启用'}</button>}
-        {definition.enabled && <button type="button" className="ent-btn sm" disabled={model.busy} onClick={() => void model.pause(definition)}>暂停后续调度</button>}
-        <button type="button" className="ent-btn sm" disabled={model.busy || active} onClick={() => workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'edit' })}><Pencil size={14} aria-hidden />编辑任务配置</button>
-        <button type="button" className="ent-btn danger ghost sm" disabled={model.busy || active} onClick={() => onDelete(definition)}><Trash2 size={14} aria-hidden />删除任务</button>
+        {canConfirm && <button type="button" className="ent-btn primary sm" disabled={Boolean(editReason)} title={editReason} onClick={() => void model.confirm(definition)}>{status.state === 'paused' ? '恢复调度' : '确认计划并启用'}</button>}
+        {definition.enabled && <button type="button" className="ent-btn sm" disabled={Boolean(busyReason)} title={busyReason} onClick={() => void model.pause(definition)}>暂停后续调度</button>}
+        <button type="button" className="ent-btn sm" disabled={Boolean(editReason)} title={editReason} onClick={() => workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'edit' })}><Pencil size={14} aria-hidden />编辑任务配置</button>
+        <button type="button" className="ent-btn danger ghost sm" disabled={Boolean(editReason)} title={editReason} onClick={() => onDelete(definition)}><Trash2 size={14} aria-hidden />删除任务</button>
       </div> : null}
     </div>
+    {commandError ? <div className="ent-sch-notice error" role="alert">{commandError}</div> : null}
     <div key={tab} className="ent-sch-detail-scroll" role="region" aria-label="定时任务详情内容" tabIndex={0}>
       {tab === 'configuration' ? <div className="ent-sch-config" role="tabpanel" aria-label="任务配置">
         {canConfirm && status.state === 'pending' && <p className="ent-sch-help">配置已保存，确认启用前不会执行。</p>}
@@ -73,7 +79,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
         {definition.input.actions?.length ? <section className="ent-sch-card"><h3>已停用的旧版发送配置</h3><ol className="ent-sch-attempts">{definition.input.actions.map((action, index) => <li key={index}>
           <strong>{action.targetType === 'person' ? '成员' : '群会话'} · <code className="ent-sch-path">{action.targetId}</code></strong><p className="ent-sch-instruction">{action.body}</p>
         </li>)}</ol></section> : null}
-        {definition.plan ? <Plan plan={definition.plan} /> : !creation && !local && <section className="ent-sch-card"><h3>工作计划尚未生成</h3><p>{general ? '根据工作目标生成执行指令和文件交付要求。此步骤只做规划。' : '将根据员工职责和工作目标生成执行指令及文件交付要求。此步骤只做规划。'}</p>{!definition.deleted ? <button type="button" className="ent-btn primary" disabled={model.busy || active} onClick={() => void model.plan(definition)}>{model.busy ? '正在生成…' : '生成工作计划'}</button> : null}</section>}
+        {definition.plan ? <Plan plan={definition.plan} /> : !creation && !local && <section className="ent-sch-card"><h3>工作计划尚未生成</h3><p>{general ? '根据工作目标生成执行指令和文件交付要求。此步骤只做规划。' : '将根据员工职责和工作目标生成执行指令及文件交付要求。此步骤只做规划。'}</p>{!definition.deleted ? <button type="button" className="ent-btn primary" disabled={Boolean(editReason)} title={editReason} onClick={() => void model.plan(definition)}>{operation === 'plan' ? '正在生成…' : '生成工作计划'}</button> : null}</section>}
         {!creation && definition.deleted && <p className="ent-sch-help">该任务已删除，配置和执行记录仅供查阅。</p>}
         {!creation && (active ? <p className="ent-sch-help">请先处理或停止当前执行，再修改或删除配置。暂停后续调度不会停止已经生成的执行。</p> : !recurring && seenTime ? <p className="ent-sch-help">这个时间点已经执行过。再次安排请编辑原任务，选择未来时间并重新启用。</p> : !recurring && definition.input.scheduledAt <= Date.now() && !definition.enabled ? <p className="ent-sch-help">原执行时间已过，请编辑为未来时间后启用。</p> : null)}
       </div> : <div role="tabpanel" aria-label="执行记录">
@@ -84,9 +90,9 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
             {selected.status === 'review' ? <p className="ent-sch-help">请核查已有文件和外部操作结果。确认关闭只结束记录，不会重新执行。</p> : selected.status === 'waiting_auth' ? <p className="ent-sch-help">请恢复登录与授权后重新检查。尚未启动的任务仍受启动期限限制。</p> : selected.status === 'waiting_approval' ? <p className="ent-sch-help">旧版执行进入了等待审批状态，调度器会停止本次等待，不会自动放行。</p> : null}
             <div className="ent-sch-actions">
               {workspace.works.some(work => work.id === selected.taskId) ? <button type="button" className="ent-btn primary" onClick={() => openWork(selected)}>查看工作详情与成果</button> : <span className="ent-sch-help">尚无可查看的工作详情</span>}
-              {runActions(selected.status).includes('check') ? <button type="button" className="ent-btn" disabled={model.busy} onClick={() => void model.check(selected.id)}>重新检查执行条件</button> : null}
-              {runActions(selected.status).includes('acknowledge') ? <button type="button" className="ent-btn" disabled={model.busy} onClick={() => { setConfirmedRun(selected.id); setConfirming('review') }}>核查后关闭本次执行</button> : null}
-              {runActions(selected.status).includes('cancel') ? <button type="button" className="ent-btn danger ghost" disabled={model.busy} onClick={() => { setConfirmedRun(selected.id); setConfirming('cancel') }}>停止本次执行</button> : null}
+              {runActions(selected.status).includes('check') ? <button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => void model.check(selected)}>重新检查执行条件</button> : null}
+              {runActions(selected.status).includes('acknowledge') ? <button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => { setConfirmedRun(selected.id); setConfirming('review') }}>核查后关闭本次执行</button> : null}
+              {runActions(selected.status).includes('cancel') ? <button type="button" className="ent-btn danger ghost" disabled={Boolean(busyReason)} onClick={() => { setConfirmedRun(selected.id); setConfirming('cancel') }}>停止本次执行</button> : null}
             </div>
             <ScheduledAssessment run={selected} execution={workspace.works.find(work => work.id === selected.taskId)?.arrangementExecution} scopeKey={workspace.attachmentScopeKey} />
             <ScheduledOperationResults key={selected.id} run={selected} />
@@ -95,7 +101,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
           </section> : null}
         </div>}
       </div>}
-      {confirming ? <div ref={confirmationRef} tabIndex={-1} className="ent-sch-confirm" role="alertdialog" aria-label={confirming === 'review' ? '核查确认' : '停止执行'}><p>{confirming === 'review' ? '我已核查现有文件和外部操作，并确认关闭本次执行。此操作不会重跑任务。' : '停止本次执行？已产生的文件和外部操作不会自动撤回。'}</p><div className="ent-sch-actions"><button type="button" className="ent-btn" disabled={model.busy} onClick={() => setConfirming(null)}>返回</button><button type="button" className="ent-btn danger" disabled={model.busy} onClick={() => void perform()}>{confirming === 'review' ? '已核查，关闭记录' : '确认停止'}</button></div></div> : null}
+      {confirming ? <div ref={confirmationRef} tabIndex={-1} className="ent-sch-confirm" role="alertdialog" aria-label={confirming === 'review' ? '核查确认' : '停止执行'}><p>{confirming === 'review' ? '我已核查现有文件和外部操作，并确认关闭本次执行。此操作不会重跑任务。' : '停止本次执行？已产生的文件和外部操作不会自动撤回。'}</p><div className="ent-sch-actions"><button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => setConfirming(null)}>返回</button><button type="button" className="ent-btn danger" disabled={Boolean(busyReason)} onClick={() => void perform()}>{confirming === 'review' ? '已核查，关闭记录' : '确认停止'}</button></div></div> : null}
     </div>
   </div>
 }

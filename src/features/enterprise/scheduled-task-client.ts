@@ -36,7 +36,11 @@ const snapshotSchema = z.object({
 })
 
 export interface PendingScheduledCreation { request: ScheduledCreationRequest; sending: boolean; error: string | null }
-interface ClientState { data: ScheduledSnapshot | null; busy: boolean; loading: boolean; error: string | null; pendingCreations: PendingScheduledCreation[]; cancellingCreations: string[] }
+export type ScheduledTaskOperation = 'plan' | 'save' | 'enable' | 'pause' | 'delete' | 'run'
+export interface TaskCommandState { action: ScheduledTaskOperation; pending: boolean; error?: string }
+interface TaskCommandTarget { id: string; action: ScheduledTaskOperation; reportError?: boolean }
+interface ClientState { data: ScheduledSnapshot | null; busy: boolean; loading: boolean; error: string | null; taskCommands: ReadonlyMap<string, TaskCommandState>; pendingCreations: PendingScheduledCreation[]; cancellingCreations: string[] }
+export const initialScheduledTaskState: ClientState = { data: null, busy: false, loading: true, error: null, taskCommands: new Map(), pendingCreations: [], cancellingCreations: [] }
 type CreationResult = IpcCommandResult & { data?: ScheduledCreation }
 
 function mergeRevisions<T extends { id: string; revision: number }>(current: T[], incoming: T[]): T[] {
@@ -62,12 +66,12 @@ export class ScheduledTaskClient {
   private disposed = false
   private operationError: string | null = null
   constructor(private readonly read: () => Promise<IpcCommandResult & { data?: ScheduledSnapshot }>, private readonly pending = new Map<string, PendingScheduledCreation>()) {
-    this.state = { data: null, busy: false, loading: true, error: null, pendingCreations: [...pending.values()], cancellingCreations: [] }
+    this.state = { ...initialScheduledTaskState, pendingCreations: [...pending.values()] }
   }
   getSnapshot = (): ClientState => this.state
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   acceptDefinition(value: ScheduledDefinition): void {
-    if (!this.state.data) return
+    if (this.disposed || !this.state.data) return
     ++this.sequence
     this.update({ data: { ...this.state.data, definitions: mergeRevisions(this.state.data.definitions, [value]) } })
   }
@@ -166,22 +170,37 @@ export class ScheduledTaskClient {
       return null
     }
   }
-  async command<T extends IpcCommandResult>(operation: () => Promise<T>): Promise<T | null> {
-    if (this.state.busy || this.disposed) return null
-    ++this.sequence
-    this.operationError = null
-    this.update({ busy: true, error: null })
+  private setTaskCommand(id: string, state?: TaskCommandState): void {
+    if (this.disposed) return
+    const commands = new Map(this.state.taskCommands)
+    if (state) commands.set(id, state)
+    else commands.delete(id)
+    this.update({ taskCommands: commands })
+  }
+  async command<T extends IpcCommandResult>(operation: () => Promise<T>, target?: TaskCommandTarget): Promise<T | null> {
+    if (this.disposed || (target ? this.state.taskCommands.get(target.id)?.pending : this.state.busy)) return null
+    if (target) this.setTaskCommand(target.id, { action: target.action, pending: true })
+    else {
+      this.operationError = null
+      this.update({ busy: true, error: null })
+    }
+    let error: string | undefined
     try {
       const result = await operation()
       if (this.disposed) return null
-      if (!result.success) { this.operationError = result.error?.message || '操作未完成，请刷新后重试。'; this.update({ error: this.operationError }); return result }
-      await this.load()
-      return result
+      if (result.success) await this.load()
+      else error = result.error?.message || '操作未完成，请刷新后重试。'
+      return this.disposed ? null : result
     } catch {
-      this.operationError = '操作结果未确认，请刷新查看已保存的记录后再操作。'
-      this.update({ error: this.operationError })
+      error = '操作结果未确认，请刷新查看已保存的记录后再操作。'
       return null
-    } finally { this.update({ busy: false }) }
+    } finally {
+      if (target) this.setTaskCommand(target.id, error && target.reportError !== false ? { action: target.action, pending: false, error } : undefined)
+      else {
+        if (error) this.operationError = error
+        this.update({ busy: false, ...(error ? { error } : {}) })
+      }
+    }
   }
   dispose(): void { this.disposed = true; ++this.sequence; this.listeners.clear() }
 }

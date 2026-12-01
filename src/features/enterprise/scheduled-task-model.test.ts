@@ -55,7 +55,7 @@ test('uncertain execution permits review but never offers replay or a generic re
 })
 
 const task = { input: { scheduledAt: 200 }, enabled: false, deleted: false, plan: {}, pausedAt: null } as ScheduledDefinition
-const menuOptions = { inHistory: false, busy: false, now: 100 }
+const menuOptions = { inHistory: false, now: 100 }
 
 test('task list menu matches the definition state and keeps deletion last', () => {
   const actions = (definition: ScheduledDefinition, inHistory = false) => scheduledTaskActions(definition, [], { ...menuOptions, inHistory }).map(action => action.id)
@@ -75,7 +75,7 @@ test('unfinished runs block mutations other than pausing future executions', () 
   }
   const done = [{ status: 'completed' }] as ScheduledOccurrence[]
   assert.ok(scheduledTaskActions({ ...task, enabled: true }, done, menuOptions).every(action => !action.disabledReason))
-  assert.ok(scheduledTaskActions({ ...task, enabled: true }, done, { ...menuOptions, busy: true }).every(action => action.disabledReason))
+  assert.ok(scheduledTaskActions({ ...task, enabled: true }, done, { ...menuOptions, operation: 'save' }).every(action => action.disabledReason))
 })
 
 test('resume requires an existing plan and an unused future time for one-off tasks', () => {

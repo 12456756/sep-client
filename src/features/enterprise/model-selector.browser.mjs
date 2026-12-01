@@ -213,12 +213,19 @@ test('scheduled creation keeps sidebar details collapsed by default while showin
     import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
     const h = React.createElement;
     let notify, finish, sent;
-    let state = { definitions: [], occurrences: [], creations: [], schedulerState: 'running' };
+    const existing = { id: 'existing', revision: 1, input: { name: '已有任务', goal: '整理记录', mode: 'general', modelId: 'model', workDir: 'D:/reports', timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, scheduledAt: Date.now() + 86400000 }, plan: null, planInputKey: null, enabled: false, deleted: false, nextRunAt: null, createdAt: 1, updatedAt: 1 };
+    let state = { definitions: [existing], occurrences: [], creations: [], schedulerState: 'running' };
     window.electronAPI = {
       prepareDefaultWorkspaceDirectory: async () => ({ success: true, path: 'D:/default/Reports' }),
       listScheduledTasks: async () => ({ success: true, data: state }),
       onScheduledCreationsChanged: callback => { notify = callback; return () => { notify = undefined; }; },
       submitScheduledCreation: input => { sent = input; return new Promise(resolve => { finish = resolve; }); },
+      deleteScheduledTask: async ({ id, expectedRevision }) => {
+        if (id !== existing.id || expectedRevision !== existing.revision) throw new Error('Unexpected delete');
+        const data = { ...existing, revision: 2, deleted: true };
+        state = { ...state, definitions: state.definitions.map(item => item.id === id ? data : item) };
+        return { success: true, data };
+      },
     };
     const employees = [{ id: 'employee', name: 'Researcher', assignedToMe: true, availability: 'ready', allowedModels: ['model'] }];
     function Fixture() {
@@ -235,7 +242,9 @@ test('scheduled creation keeps sidebar details collapsed by default while showin
         const input = { name: '每日统计', goal: request.message, mode: 'general', modelId: request.modelId, workDir: request.workDir, timezone: request.timezone, permissions: request.permissions, scheduledAt: Date.now() + 86400000 };
         const creation = { id: requestId, revision, request, messages: [{ role: 'user', content: request.message }], stage, submissionKey: 'key', parsedSubmissionKey: null, definitionSubmissionKey: null, referenceNow: 1, interpretation: null, definitionId: revision >= 2 ? 'report' : null, definitionInput: null, error: null, createdAt: 1, updatedAt: revision };
         const plan = revision >= 3 ? { status: 'ready', kind: 'employee', objective: 'Report', instruction: 'Generate a report', expectedOutput: 'Report', deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md', contentOutline: [], acceptanceCriteria: [] }] } : null;
-        state = { ...state, creations: [creation], definitions: revision >= 2 ? [{ id: 'report', revision, input, plan, planInputKey: plan ? 'key' : null, enabled, deleted: false, nextRunAt: enabled ? input.scheduledAt : null, createdAt: 1, updatedAt: revision }] : [] };
+        const definitions = state.definitions.filter(item => item.id !== 'report');
+        if (revision >= 2) definitions.push({ id: 'report', revision, input, plan, planInputKey: plan ? 'key' : null, enabled, deleted: false, nextRunAt: enabled ? input.scheduledAt : null, createdAt: 1, updatedAt: revision });
+        state = { ...state, creations: [creation], definitions };
         notify();
         if (enabled) finish({ success: true, data: creation });
       },
@@ -271,6 +280,13 @@ test('scheduled creation keeps sidebar details collapsed by default while showin
       await expand.click()
       await nav.getByText(label, { exact: true }).waitFor({ timeout: 2000 })
       await collapse.click()
+      await nav.getByRole('button', { name: /^已有任务/ }).click()
+      assert.equal(await pane.getByRole('button', { name: '编辑任务配置' }).isEnabled(), true)
+      await pane.getByRole('button', { name: '删除任务' }).click()
+      const confirm = page.getByRole('dialog', { name: '删除定时任务' })
+      await confirm.getByRole('button', { name: '删除任务' }).click()
+      await confirm.waitFor({ state: 'hidden' })
+      await pane.getByRole('status').filter({ hasText: '已删除' }).waitFor()
     }
     if (revision === 1) continue
     await page.evaluate(() => window.showTask())
@@ -282,6 +298,113 @@ test('scheduled creation keeps sidebar details collapsed by default while showin
   await page.evaluate(() => window.scheduleFixture.advance('completed', 4))
   await nav.getByRole('region', { name: '已启用的定时任务' }).getByText('每日统计').waitFor({ timeout: 2000 })
   await pane.getByText('已创建并启用').waitFor({ timeout: 2000 })
+})
+
+for (const outcome of ['success', 'failure']) test('scheduled task actions stay independent during manual planning: ' + outcome, async t => {
+  const page = await browser.newPage({ viewport: { width: 1200, height: 850 } })
+  t.after(() => page.close())
+  await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+    import '/index.css';
+    import '/styles/enterprise.css';
+    import '/styles/arrange.css';
+    import '/styles/scheduled-tasks.css';
+    import { ScheduledTasksPage } from '/pages/enterprise/ScheduledTasksPage.tsx';
+    import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
+    const h = React.createElement;
+    const now = Date.now();
+    const input = { goal: '整理记录', mode: 'general', modelId: 'model', workDir: 'D:/reports', timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, scheduledAt: now + 86400000 };
+    const plan = { status: 'ready', objective: '报告', instruction: '生成报告', expectedOutput: '报告文件', deliverables: [{ id: 'report', name: '报告', format: 'md', path: 'report.md', contentOutline: [], acceptanceCriteria: [] }] };
+    const task = (id, name, extra = {}) => ({ id, revision: 1, input: { ...input, name }, plan: null, planInputKey: null, enabled: false, deleted: false, nextRunAt: null, createdAt: 1, updatedAt: 1, ...extra });
+    const planning = task('planning', '任务甲');
+    const active = task('active', '任务丁', { pausedAt: 1, plan, planInputKey: 'key' });
+    const occurrences = [{ id: 'run', definitionId: active.id, taskId: 'run-task', revision: 1, input: active.input, plan, status: 'review', scheduledAt: now, firstEligibleAt: now, startDeadline: now + 60000, startedAt: now, finishedAt: null, nextRetryAt: null, error: null, stopReason: null, attempts: [] }];
+    const definitions = [planning, task('detail', '任务乙', { pausedAt: 1, plan, planInputKey: 'key' }), task('menu', '任务丙'), active];
+    let finish;
+    const deletions = [];
+    window.electronAPI = {
+      prepareDefaultWorkspaceDirectory: async () => ({ success: true, path: input.workDir }),
+      listScheduledTasks: async () => ({ success: true, data: { definitions, occurrences, schedulerState: 'running' } }),
+      planScheduledTask: ({ id, expectedRevision }) => new Promise(resolve => {
+        if (id !== planning.id || expectedRevision !== planning.revision || finish) throw new Error('Unexpected plan');
+        finish = resolve;
+      }),
+      deleteScheduledTask: async ({ id, expectedRevision }) => {
+        const current = definitions.find(item => item.id === id);
+        if (!current || current.revision !== expectedRevision || !['detail', 'menu'].includes(id)) throw new Error('Unexpected delete');
+        deletions.push(id);
+        // Simulate a stale follow-up list; only the mutation result has the committed revision.
+        return { success: true, data: { ...current, revision: 2, deleted: true, pausedAt: null } };
+      },
+    };
+    window.scheduleFixture = {
+      deletions: () => [...deletions],
+      finish: success => finish(success ? { success: true, data: { ...planning, revision: 2, plan, planInputKey: 'key' } } : { success: false, error: { message: '此任务生成计划失败' } }),
+    };
+    function Fixture() {
+      const [route, setRoute] = React.useState({ name: 'scheduled', taskId: planning.id, view: 'configuration' });
+      const workspace = { myEmployees: [{ id: 'employee', name: 'Researcher', assignedToMe: true, availability: 'ready', allowedModels: ['model'] }], works: [], attachmentScopeKey: 'fixture', route, replaceRoute: setRoute, navigate: setRoute };
+      return h(FeedbackProvider, null, h('main', { className: 'ent-shell', style: { display: 'block', height: '100vh' } }, h(ScheduledTasksPage, { workspace, scopeKey: 'fixture' })));
+    }
+    ReactDOM.createRoot(document.getElementById('root')).render(h(Fixture));` }))
+  await page.goto(base)
+  const nav = page.getByRole('complementary', { name: '定时任务导航' })
+  const pane = page.getByRole('region', { name: '定时任务内容' })
+  const disabledGroup = nav.getByRole('region', { name: '未启用的定时任务' })
+  const openTask = name => disabledGroup.getByRole('button', { name: new RegExp('^' + name) }).click()
+  const openMenu = name => nav.getByRole('button', { name: '更多操作：' + name, exact: true }).click()
+  const menuItem = name => page.getByRole('menuitem', { name, exact: true })
+  const editDetail = pane.getByRole('button', { name: '编辑任务配置' })
+  const deleteDetail = pane.getByRole('button', { name: '删除任务' })
+  const confirmDelete = async () => {
+    const dialog = page.getByRole('dialog', { name: '删除定时任务' })
+    await dialog.getByRole('button', { name: '删除任务' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
+  await pane.getByRole('button', { name: '生成工作计划' }).click()
+  await pane.getByRole('status').filter({ hasText: '正在生成计划' }).waitFor()
+  assert.equal(await deleteDetail.isDisabled(), true)
+  await openMenu('任务甲')
+  assert.equal(await menuItem('删除任务').getAttribute('title'), '正在生成计划，请稍后再试。')
+  await page.keyboard.press('Escape')
+
+  await openTask('任务丁')
+  assert.equal(await deleteDetail.getAttribute('title'), '请先处理或停止当前执行。')
+  await openMenu('任务丁')
+  assert.equal(await menuItem('删除任务').isDisabled(), true)
+  await page.keyboard.press('Escape')
+
+  await openTask('任务乙')
+  assert.equal(await pane.getByRole('button', { name: '恢复调度' }).isEnabled(), true)
+  await editDetail.click()
+  const edit = page.getByRole('dialog', { name: '编辑定时任务' })
+  assert.equal(await edit.getByPlaceholder('定时任务标题').isEnabled(), true)
+  await edit.getByRole('button', { name: '取消' }).click()
+  await edit.waitFor({ state: 'hidden' })
+  await deleteDetail.click()
+  await confirmDelete()
+  await disabledGroup.getByRole('button', { name: /^任务乙/ }).waitFor({ state: 'detached' })
+
+  await openMenu('任务丙')
+  await menuItem('编辑任务').click()
+  assert.equal(await edit.getByPlaceholder('定时任务标题').isEnabled(), true)
+  await edit.getByRole('button', { name: '取消' }).click()
+  await edit.waitFor({ state: 'hidden' })
+  await openMenu('任务丙')
+  await menuItem('删除任务').click()
+  await confirmDelete()
+  await disabledGroup.getByRole('button', { name: /^任务丙/ }).waitFor({ state: 'detached' })
+  assert.deepEqual(await page.evaluate(() => window.scheduleFixture.deletions()), ['detail', 'menu'])
+  await openTask('任务甲')
+  await pane.getByRole('status').filter({ hasText: '正在生成计划' }).waitFor()
+  await page.evaluate(success => window.scheduleFixture.finish(success), outcome === 'success')
+  if (outcome === 'success') await pane.getByRole('heading', { name: '工作计划 只读' }).waitFor()
+  else {
+    await pane.getByRole('alert').filter({ hasText: '此任务生成计划失败' }).waitFor()
+    assert.equal(await pane.getByRole('button', { name: '生成工作计划' }).isEnabled(), true)
+    await openTask('任务丁')
+    assert.equal(await pane.getByText('此任务生成计划失败', { exact: true }).count(), 0)
+  }
+  assert.equal(await disabledGroup.getByRole('button', { name: /^任务[乙丙]/ }).count(), 0)
 })
 
 test('model search has an empty state and supports keyboard selection and dismissal', async t => {

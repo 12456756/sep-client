@@ -1,5 +1,6 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
+import type { ScheduledTaskOperation } from './scheduled-task-client'
 export { localDateTime, scheduledInstant } from '../../shared/zoned-time'
 export { terminalScheduledRuns as TERMINAL_RUNS } from '../../shared/scheduled-task-state'
 
@@ -22,13 +23,17 @@ export function canResumeSchedule(definition: ScheduledDefinition, seenTime: boo
   return Boolean(definition.plan && (frequency !== 'once' || (!seenTime && definition.input.scheduledAt > now)))
 }
 
-export function scheduledTaskActions(definition: ScheduledDefinition, runs: readonly ScheduledOccurrence[], { inHistory, busy, now }: {
-  inHistory: boolean; busy: boolean; now?: number
+export function scheduledTaskRestrictions(runs: readonly ScheduledOccurrence[], operation?: ScheduledTaskOperation) {
+  const busyReason = operation === 'plan' ? '正在生成计划，请稍后再试。' : operation ? '正在处理此任务，请稍后再试。' : undefined
+  const active = runs.some(run => !terminalScheduledRuns.has(run.status))
+  return { busyReason, active, editReason: busyReason ?? (active ? '请先处理或停止当前执行。' : undefined) }
+}
+
+export function scheduledTaskActions(definition: ScheduledDefinition, runs: readonly ScheduledOccurrence[], { inHistory, operation, now }: {
+  inHistory: boolean; operation?: ScheduledTaskOperation; now?: number
 }): { id: ScheduledTaskAction; disabledReason?: string }[] {
   if (definition.deleted) return [{ id: 'history' }]
-  const busyReason = busy ? '正在处理操作，请稍后再试。' : undefined
-  const active = runs.some(run => !terminalScheduledRuns.has(run.status))
-  const editReason = busyReason ?? (active ? '请先处理或停止当前执行。' : undefined)
+  const { busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const actions: ReturnType<typeof scheduledTaskActions> = inHistory
     ? [{ id: 'history' }, { id: 'reschedule', disabledReason: editReason }]
     : [{ id: 'edit', disabledReason: editReason }]

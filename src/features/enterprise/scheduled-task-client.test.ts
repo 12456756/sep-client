@@ -11,6 +11,11 @@ const creation = (revision = 1, stage: ScheduledCreation['stage'] = 'parsing'): 
 })
 
 const snapshot: ScheduledSnapshot = { definitions: [], occurrences: [], schedulerState: 'running' }
+function deferredVoid() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
 const definition: ScheduledDefinition = {
   id: 'report', revision: 1, enabled: false, deleted: false, nextRunAt: null, planInputKey: null, plan: null, createdAt: 1, updatedAt: 1,
   input: { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
@@ -93,7 +98,7 @@ test('late pre-command list responses cannot overwrite newer state', async () =>
   await old
   assert.equal(client.getSnapshot().data?.schedulerState, 'running')
 })
-test('commands are serialized and malformed list snapshots fail closed', async () => {
+test('global commands are serialized and malformed list snapshots fail closed', async () => {
   let finish!: () => void
   const client = new ScheduledTaskClient(async () => ({ success: true, data: { definitions: 'invalid' } as unknown as ScheduledSnapshot }))
   let calls = 0
@@ -104,6 +109,55 @@ test('commands are serialized and malformed list snapshots fail closed', async (
   assert.equal(client.getSnapshot().data, null)
   assert.ok(client.getSnapshot().error)
 })
+test('planning one task does not lock another, and a late stale list cannot undo its deletion', async () => {
+  const other = { ...definition, id: 'other' }
+  const deleted = { ...other, revision: 2, deleted: true }
+  const stale = { ...snapshot, definitions: [definition, other] }
+  const client = new ScheduledTaskClient(async () => ({ success: true, data: stale }))
+  await client.refresh()
+  const gate = deferredVoid()
+  const planning = client.command(async () => {
+    await gate.promise
+    client.acceptDefinition({ ...definition, revision: 2 })
+    return { success: true }
+  }, { id: definition.id, action: 'plan' })
+  const duplicate = () => { assert.fail('A conflicting command for the same task must not be sent') }
+  assert.equal(await client.command(duplicate, { id: definition.id, action: 'plan' }), null)
+  assert.equal(await client.command(duplicate, { id: definition.id, action: 'save' }), null)
+  assert.equal(client.getSnapshot().busy, false)
+  assert.equal(client.getSnapshot().taskCommands.get(definition.id)?.action, 'plan')
+
+  const deletion = await client.command(async () => {
+    client.acceptDefinition(deleted)
+    return { success: true }
+  }, { id: other.id, action: 'delete' })
+  assert.equal(deletion?.success, true)
+  assert.deepEqual(client.getSnapshot().data?.definitions.find(item => item.id === other.id), deleted)
+  assert.equal(client.getSnapshot().taskCommands.get(definition.id)?.pending, true)
+  assert.equal(client.getSnapshot().taskCommands.has(other.id), false)
+
+  gate.resolve()
+  await planning
+  assert.deepEqual(client.getSnapshot().data?.definitions, [{ ...definition, revision: 2 }, deleted])
+  assert.equal(client.getSnapshot().taskCommands.size, 0)
+})
+
+test('a failed plan keeps its error on that task and does not clear another pending command', async () => {
+  const client = new ScheduledTaskClient(async () => ({ success: true, data: snapshot }))
+  const gate = deferredVoid()
+  const editing = client.command(async () => { await gate.promise; return { success: true } }, { id: 'other', action: 'save' })
+  await client.command(async () => ({ success: false, error: { message: '无法生成这项计划。' } }), { id: definition.id, action: 'plan' })
+  await client.refresh()
+  assert.equal(client.getSnapshot().error, null)
+  assert.deepEqual(client.getSnapshot().taskCommands.get(definition.id), { action: 'plan', pending: false, error: '无法生成这项计划。' })
+  assert.equal(client.getSnapshot().taskCommands.get('other')?.pending, true)
+  gate.resolve()
+  await editing
+  assert.equal(client.getSnapshot().taskCommands.get(definition.id)?.error, '无法生成这项计划。')
+  await client.command(async () => ({ success: true }), { id: definition.id, action: 'plan' })
+  assert.equal(client.getSnapshot().taskCommands.size, 0)
+})
+
 test('disposing a client ignores outstanding reads and never notifies subscribers', async () => {
   let finish!: (value: { success: true; data: ScheduledSnapshot }) => void
   const client = new ScheduledTaskClient(() => new Promise(resolve => { finish = resolve }))
@@ -115,6 +169,17 @@ test('disposing a client ignores outstanding reads and never notifies subscriber
   finish({ success: true, data: snapshot }); await read
   assert.equal(notifications, before)
   assert.equal(client.getSnapshot().data, null)
+})
+
+test('a scoped command cannot return into a different workspace after its follow-up read', async () => {
+  const started = deferredVoid()
+  let finish!: (value: { success: true; data: ScheduledSnapshot }) => void
+  const client = new ScheduledTaskClient(() => { started.resolve(); return new Promise(resolve => { finish = resolve }) })
+  const saving = client.command(async () => ({ success: true, data: definition }), { id: definition.id, action: 'save' })
+  await started.promise
+  client.dispose()
+  finish({ success: true, data: snapshot })
+  assert.equal(await saving, null)
 })
 
 test('a persisted definition stays visible if its follow-up read fails', async () => {

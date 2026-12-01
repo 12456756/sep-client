@@ -163,10 +163,14 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     const inHistory = group === 'history'
     const time = group === 'disabled' ? item.input.scheduledAt : item.nextRunAt
     const timing = time == null ? recurrenceLabel(item) : `${recurrenceLabel(item)} · ${localDateTime(time, item.input.timezone).replace('T', ' ')}`
+    const command = model.taskCommands.get(item.id)
+    const operation = command?.pending ? command.action : undefined
+    const commandError = command?.action === 'save' ? undefined : command?.error
+    const label = operation === 'plan' ? '正在生成计划' : commandError ? '操作未完成' : status.state !== 'enabled' ? definitionLabel(status) : undefined
     return <ContentActionMenu key={item.id} className="ent-sch-nav-row"
         label="定时任务操作" triggerLabel={`更多操作：${item.input.name}`} triggerClassName="ent-sch-nav-menu"
         triggerIcon={<MoreHorizontal size={16} aria-hidden />}
-        items={scheduledTaskActions(item, runsByDefinition.get(item.id) ?? [], { inHistory, busy: model.busy }).map(action => ({ ...taskMenuItems[action.id], ...action }))}
+        items={scheduledTaskActions(item, runsByDefinition.get(item.id) ?? [], { inHistory, operation }).map(action => ({ ...taskMenuItems[action.id], ...action }))}
         onSelect={({ id }) => {
           switch (id) {
             case 'edit': case 'reschedule': workspace.navigate({ name: 'scheduled', taskId: item.id, view: 'edit' }); break
@@ -178,7 +182,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
         }}>
       <button type="button" className="ent-sch-nav-task" aria-current={selectedId === item.id ? 'page' : undefined} onClick={() => workspace.navigate({ name: 'scheduled', taskId: item.id, view: group === 'disabled' ? 'configuration' : 'history' })}>
         <span className="ent-sch-nav-task-title"><strong title={item.input.name}>{item.input.name}</strong></span>
-        <span className="ent-sch-nav-task-meta"><span className="ent-sch-nav-task-recurrence" title={timing}>{timing}</span>{status.state !== 'enabled' && <span className="ent-sch-state">{definitionLabel(status)}</span>}</span>
+        <span className="ent-sch-nav-task-meta"><span className="ent-sch-nav-task-recurrence" title={timing}>{timing}</span>{label && <span className="ent-sch-state" title={commandError}>{label}</span>}</span>
       </button>
     </ContentActionMenu>
   })
@@ -227,7 +231,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
       <div className="ent-sch-home-content" tabIndex={0} aria-label="定时任务创建区">
         <div className="ent-sch-welcome"><img className="ent-sch-clock" src={scheduledClock} width={80} height={80} alt="" /><h2>安排任务</h2>
         <section className="ent-sch-examples" aria-label="定时任务示例"><h3>常用任务</h3>
-        <div className="ent-sch-home-grid">{SCHEDULE_EXAMPLES.map(example => <button type="button" key={example.id} className="ent-sch-example" aria-label={`使用示例：${example.title}`} disabled={model.busy} onClick={() => selectExample(example)}><span><strong>{example.title}</strong><span>{example.description}</span></span><Plus size={19} aria-hidden /></button>)}</div>
+        <div className="ent-sch-home-grid">{SCHEDULE_EXAMPLES.map(example => <button type="button" key={example.id} className="ent-sch-example" aria-label={`使用示例：${example.title}`} onClick={() => selectExample(example)}><span><strong>{example.title}</strong><span>{example.description}</span></span><Plus size={19} aria-hidden /></button>)}</div>
         </section>
         </div>
       </div>

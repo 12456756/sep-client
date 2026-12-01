@@ -4,7 +4,7 @@ import { X } from 'lucide-react'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage, scheduleInputSchema, scheduledGeneralUnavailable } from '../../../shared/scheduled-tasks'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
-import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
+import { scheduledSaveTarget, type ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { initialTiming, timingConfiguration } from '../../../features/enterprise/scheduled-time-form'
 import { defaultRunSettings, type RunSettings } from '../../../features/enterprise/run-settings'
 import { authorizedScheduledModels, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
@@ -18,23 +18,23 @@ interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTask
 
 export function ScheduledTaskEditor(props: Props) {
   const [parsing, setParsing] = useState(false)
+  const [requestId] = useState(() => crypto.randomUUID())
   const panel = useRef<HTMLDivElement>(null)
   const [container] = useState(() => typeof document === 'undefined' ? undefined : document.querySelector<HTMLElement>('.ent-shell') ?? undefined)
   const close = () => props.workspace.replaceRoute(props.definition ? { name: 'scheduled', taskId: props.definition.id, view: 'configuration' } : { name: 'scheduled' })
-  const busy = props.model.busy || parsing
+  const busy = props.model.taskCommands.get(scheduledSaveTarget(requestId, props.definition?.id))?.pending || parsing
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close() }}>
     <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content ref={panel} className="ent-sch-modal" aria-describedby={undefined} onOpenAutoFocus={event => { event.preventDefault(); panel.current?.querySelector<HTMLInputElement>('.ent-sch-title-input')?.focus() }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy || panel.current?.querySelector(':is(.ent-model-trigger, .ent-chat-whobtn)[aria-expanded="true"]')) event.preventDefault() }}>
       <Dialog.Title className="sr-only">{props.definition ? '编辑定时任务' : '新建定时任务'}</Dialog.Title>
-      <ScheduledTaskEditorForm {...props} onClose={close} parsing={parsing} onParsingChange={setParsing} />
+      <ScheduledTaskEditorForm {...props} requestId={requestId} onClose={close} parsing={parsing} onParsingChange={setParsing} />
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>
 }
 
-export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', onClose, parsing = false, onParsingChange = () => {} }: Props & { onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
+export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', requestId, onClose, parsing = false, onParsingChange = () => {} }: Props & { requestId: string; onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
   const input = useRef<HTMLTextAreaElement>(null)
   // Freeze the revision so polling cannot silently replace the draft during editing.
   const [original] = useState(definition)
-  const [requestId] = useState(() => crypto.randomUUID())
   const saved = useRef(original)
   const submitting = useRef(false)
   const [name, setName] = useState(original?.input.name ?? '')
@@ -60,7 +60,9 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     modelId: general && !draftSettings.modelId ? resolveTaskModel(generalModels, defaultModelId) : draftSettings.modelId }
   const generalUnavailable = general && !generalModels.includes(settings.modelId)
 
-  const busy = model.busy || parsing
+  const command = model.taskCommands.get(scheduledSaveTarget(requestId, original?.id))
+  const busy = command?.pending || parsing
+  const saveError = command?.action === 'save' ? command.error : undefined
   const submit = async () => {
     if (submitting.current || busy) return
     setError(null)
@@ -100,7 +102,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       <ScheduledTimeSettings value={timing} onChange={setTiming} employeeId={employeeId} modelId={settings.modelId} model={model} allowTimeInterpretation={!general} onParsingChange={onParsingChange} />
     </fieldset>
     {original && <p className="ent-sch-help">保存后任务不会自动调度，请在任务配置中确认计划并启用。</p>}
-    {error || model.error ? <p className="ent-sch-modal-error" role="alert">{error || model.error}</p> : null}</div>
-    <footer><button type="button" className="ent-btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="ent-btn primary" disabled={busy || generalUnavailable || !name.trim() || !settings.workDir || (!goal.trim() || (!general && !employeeId) || !settings.modelId)}>{model.busy ? '正在保存…' : '保存'}</button></footer>
+    {error || saveError ? <p className="ent-sch-modal-error" role="alert">{error || saveError}</p> : null}</div>
+    <footer><button type="button" className="ent-btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="ent-btn primary" disabled={busy || generalUnavailable || !name.trim() || !settings.workDir || (!goal.trim() || (!general && !employeeId) || !settings.modelId)}>{command?.pending && command.action === 'save' ? '正在保存…' : '保存'}</button></footer>
   </form>
 }

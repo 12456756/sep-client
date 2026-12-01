@@ -56,7 +56,7 @@ test('new editor defaults to the general assistant, hides the picker for orchest
   try {
     const { ScheduledTaskEditorForm } = await import('../../components/enterprise/scheduled/ScheduledTaskEditor')
     type EditorProps = React.ComponentProps<typeof ScheduledTaskEditorForm>
-    const props = { workspace: { myEmployees: [] } as unknown as EditorProps['workspace'], model: { busy: false } as EditorProps['model'], onClose() {} }
+    const props = { workspace: { myEmployees: [] } as unknown as EditorProps['workspace'], model: { taskCommands: new Map() } as unknown as EditorProps['model'], requestId: 'new-task', onClose() {} }
     const scheduledAt = Date.now() + 3600000
     const fresh = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props }))
     const modes = fresh.match(/<select aria-label="任务模式">(.*?)<\/select>/)?.[1]
