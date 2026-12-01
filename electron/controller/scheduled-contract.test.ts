@@ -71,6 +71,22 @@ test('schedule mutations require a revision and cannot accept a renderer-authore
     for (const value of [{ id: 'task' }, { ...mutation, expectedRevision: 0 }, { ...mutation, plan: {} }, { ...mutation, refreshToken: 'never-accept' }, { ...mutation, id: '../other' }]) assert.equal(schema.safeParse(value).success, false)
   }
 })
+
+test('pause and delete return the committed revision for immediate renderer reconciliation', async () => {
+  const calls: unknown[][] = []
+  const context = { scheduledTasks: { async pause(id: string, revision: number, remove?: boolean) {
+    calls.push([id, revision, remove])
+    return { id, revision: revision + 1, enabled: false, deleted: remove === true }
+  } } } as unknown as RequestContext
+  const input = { id: 'task', expectedRevision: 2 }
+  for (const [channel, deleted] of [[INVOKE_CHANNELS.SCHEDULE_PAUSE, false], [INVOKE_CHANNELS.SCHEDULE_DELETE, true]] as const) {
+    const route = entry(channel)
+    assert.deepEqual(await route.handle(context, route.schema.parse(input) as never), {
+      success: true, data: { id: 'task', revision: 3, enabled: false, deleted },
+    })
+  }
+  assert.deepEqual(calls, [['task', 2, undefined], ['task', 2, true]])
+})
 test('ordinary checks and explicit review acknowledgements reach distinct service paths', async () => {
   const calls: unknown[][] = []
   const context = { scheduledTasks: { async check(...args: unknown[]) { calls.push(args) } } } as unknown as RequestContext
