@@ -427,15 +427,20 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
-    const runs = new TaskRunStore(root)
-    const tasks = new TaskManager(root, null, undefined, runs)
-    const workPlans = new WorkPlanStore(root)
-    const metadata = new TaskMetadataStore(root)
-    const checkpoints = new ArrangementCheckpointStore(root)
-    const storage = new ScheduledTaskStore(root)
+    const insideWrite = mode === 'unattended-write-inside'
+    const outsideWrite = mode === 'unattended-write-outside'
+    const unattendedWrite = insideWrite || outsideWrite
+    const workspaceRoot = await realpath(root)
+    const dataRoot = unattendedWrite ? join(workspaceRoot, 'userData') : root
+    const runs = new TaskRunStore(dataRoot)
+    const tasks = new TaskManager(dataRoot, null, undefined, runs)
+    const workPlans = new WorkPlanStore(dataRoot)
+    const metadata = new TaskMetadataStore(dataRoot)
+    const checkpoints = new ArrangementCheckpointStore(dataRoot)
+    const storage = new ScheduledTaskStore(dataRoot)
     let executions = 0
     let validations = 0
     let skillLoads = 0
@@ -465,8 +470,8 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const employee: EmployeeRuntimeConfig = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
     let requests = 0
     const eventTypes: string[] = []
-    const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied'
-    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory
+    const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied' || outsideWrite
+    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
     const reportContent = 'Verified research findings'
     let aliasAdvertised = false
@@ -477,6 +482,12 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const queryCalls: string[][] = []
     const readResponses: string[] = []
     let recordedSkillLabel: unknown
+    const original = join(workspaceRoot, 'unattended-original.txt')
+    const originalBytes = Buffer.from('original\0bytes')
+    let approvalRequests = 0
+    let scheduledAuthorizations = 0
+    let scheduledStarts = 0
+    if (unattendedWrite) await writeFile(original, originalBytes, { flag: 'wx' })
     if (usePi) {
       const outside = mode === 'skill-cache-path-denied' ? join(root, 'runtime', 'skills-v2', 'wrong-cache-id', 'report-research', 'SKILL.md') : join(root, 'not-the-run-workspace.txt')
       if (mode === 'tool-path-denied') await writeFile(outside, 'Outside the run workspace')
@@ -515,7 +526,8 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           }
           const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: dateDirectory ? dateManifest : [{ id: 'report', path: reportPath }] })
           // A write prepared before a denied read must not run in the same Pi tool batch.
-          const toolCalls = dateDirectory ? round === 1 ? dateManifest.map(({ path }) => ({ name: 'write', args: { path, content: reportContent } })) : []
+          const toolCalls = unattendedWrite ? round === 1 ? [{ name: 'write', args: { path: outsideWrite ? original : reportPath, content: reportContent } }] : []
+            : dateDirectory ? round === 1 ? dateManifest.map(({ path }) => ({ name: 'write', args: { path, content: reportContent } })) : []
             : liveSkill ? round === 1 && mode === 'skill-alias' ? [{ name: 'read', args: { path: '@skill/report-research/../private.txt' } }]
             : round <= 2 ? [{ name: 'read', args: { path: '@skill/report-research' } }]
               : round === 3 ? [{ name: 'write', args: { path: reportPath, content: reportContent } }] : []
@@ -549,7 +561,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           const data = event.data as { skillDetails?: unknown }
           if (data.skillDetails) recordedSkillLabel = data.skillDetails
         }
-      }, onApprovalRequest() {},
+      }, onApprovalRequest() { approvalRequests++ },
       ...(dailyReport ? {
         scheduledOperations: new ScheduledOperations(storage, () => tasks.getCurrentUserScope()),
         connectorBinding: async () => ({ revision: 'daily-report', fetch, servers: [], commands: [{ id: 'dingtalk' as const, name: '钉钉',
@@ -564,7 +576,15 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       authorizeScheduledModel: async (model, id) => { assert.equal(model, employee.modelId); assert.equal(id, employee.subscriptionId); return employee },
       authorizeEmployee: async (_id, model) => { assert.equal(model, 'model'); skillLoads++; return usePi ? employee : { ...employee, additionalSkillPaths: ['current-employee-skills'] } },
       createWorker: options => usePi ? new PiTaskWorker({ ...options,
-        runtime: { createSession: config => new PiCodingAgentAdapter().createSession({ ...config, mcpServers: [] }) },
+        runtime: { createSession: config => {
+          if (unattendedWrite) {
+            assert.equal(config.toolPolicy?.unattended, true)
+            assert.equal(config.toolPolicy?.preset, 'workspace-edit')
+            assert.equal(config.toolPolicy?.fileAccess, 'workspace')
+            assert.equal(config.toolPolicy?.workspaceDir, config.workspaceDir)
+          }
+          return new PiCodingAgentAdapter().createSession({ ...config, mcpServers: [] })
+        } },
         createTokenManager: () => ({ async initialize() {}, async getValidToken() { return 'test-only' }, stop() {} }),
         async onResponseSettled(response) { validations++; return options.onResponseSettled?.(response) },
       }) : ({
@@ -607,8 +627,10 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       }),
     })
     const runner = new ScheduledTaskRunner({ scope: { currentScope: () => tasks.getCurrentUserScope() }, tasks, workPlans, metadata, checkpoints, runs, storage,
-      authorize: async () => employee, authorizeModel: async () => employee, now: () => now, execution: async () => ({
+      authorize: async () => { scheduledAuthorizations++; return employee }, authorizeModel: async () => employee, now: () => now, execution: async () => ({
         executeTask: async (id, options) => {
+          scheduledStarts++
+          if (unattendedWrite) assert.equal(Object.hasOwn(options ?? {}, 'fullFileAccess'), false)
           if (mode === 'general-conflict') await writeFile(join((await tasks.getTask(id))!.workDir!, reportPath), 'previous content', { flag: 'wx' })
           let checks = 0
           return runtime.executeTask(id, { beforeAdmission: () => {
@@ -617,7 +639,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           } })
         }, cancelTask: (id, reason) => runtime.cancelTask(id, reason),
       }) })
-    const makeService = () => new ScheduledTaskService({ repository: new ScheduledTaskStore(root), scope: { currentScope: () => tasks.getCurrentUserScope() },
+    const makeService = () => new ScheduledTaskService({ repository: new ScheduledTaskStore(dataRoot), scope: { currentScope: () => tasks.getCurrentUserScope() },
       employee: async () => employee, authorizeModel: async () => employee, planner: async () => { plannerCalls++; return workPlan }, runner, now: () => now,
       ...(dailyReport ? { connectorRevision: async () => 'daily-report' } : {}),
       arrangementPlanner: async () => {
@@ -630,7 +652,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const service = makeService()
     t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
     await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
-    const output = ['success', 'publication-denied', 'publication-interrupted'].includes(mode) || dailyReport ? join(await realpath(root), 'output') : undefined
+    const output = ['success', 'publication-denied', 'publication-interrupted'].includes(mode) || dailyReport || unattendedWrite ? join(workspaceRoot, 'output') : undefined
     if (output) {
       await mkdir(output)
       await writeFile(join(output, reportPath), 'previous report')
@@ -673,7 +695,36 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     }
     await service.scan()
     occurrence = (await service.list()).occurrences[0]
-    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    if (unattendedWrite) {
+      const task = await tasks.getTask(occurrence.taskId)
+      const workDir = join(workspaceRoot, `scheduled-${occurrence.id}`)
+      assert.equal(task?.workDir, workDir)
+      assert.ok(task.scheduledAdmission)
+      assert.equal(task.scheduledOrigin?.occurrenceId, occurrence.id)
+      assert.equal((await workPlans.get(scope, occurrence.taskId))?.permissions.preset, 'workspace-edit')
+      assert.equal(scheduledAuthorizations, 1)
+      assert.equal(scheduledStarts, 1)
+      assert.equal(approvalRequests, 0)
+      assert.ok(!eventTypes.includes('approval_requested'))
+      assert.deepEqual(await readFile(original), originalBytes)
+      assert.ok(output)
+      if (outsideWrite) {
+        assert.deepEqual(occurrence.operations ?? [], [])
+        assert.deepEqual(await readdir(output), [reportPath])
+        assert.equal(await readFile(join(output, reportPath), 'utf8'), 'previous report')
+      } else {
+        assert.equal(requests, 2)
+        assert.equal(validations, 1)
+        assert.equal(await readFile(join(workDir, reportPath), 'utf8'), reportContent)
+        assert.equal(await readFile(join(output, reportPath), 'utf8'), reportContent)
+        const backups = (await readdir(output)).filter(name => name !== reportPath)
+        assert.equal(backups.length, 1)
+        assert.equal(await readFile(join(output, backups[0]!), 'utf8'), 'previous report')
+        assert.deepEqual(occurrence.operations?.map(({ tool, status, target }) => [tool, status, target]), [['scheduled_file_publish', 'succeeded', reportPath]])
+        return
+      }
+    }
     if (dateDirectory) {
       assert.equal(sawExpandedDatePath, true)
       assert.equal(validations, 1)
@@ -683,7 +734,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       assert.deepEqual((await workPlans.get(scope, occurrence.taskId))?.nodes[0]?.deliverables?.map(file => file.path),
         ['成果/2026-11-30/今日公众号文章.md', '成果/2026-11-30/朋友圈文案.md'])
       assert.deepEqual((await checkpoints.get(scope, occurrence.taskId))?.state.nodes[0]?.delivery?.finalFiles.map(({ id, path }) => ({ id, path })), dateManifest)
-      const preview = new DocumentPreviewStore(root, workPlans, checkpoints)
+      const preview = new DocumentPreviewStore(dataRoot, workPlans, checkpoints)
       const deliveries = await preview.scheduledDeliveries(scope, occurrence)
       assert.deepEqual(deliveries.map(({ file: { id, path } }) => ({ id, path })), dateManifest)
       for (const delivery of deliveries) {

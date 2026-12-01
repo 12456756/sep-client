@@ -179,7 +179,7 @@ export class ArrangementDeliveryValidation {
       const order = new Map(this.options.node.deliverables?.map((file, index) => [file.id, index]))
       finalFiles.sort((left, right) => order.get(left.id)! - order.get(right.id)!)
     }
-    await this.save({ ...this.progress, issues: [], finalFiles, summary: submission.summary, pendingSubmission: undefined,
+    await this.save({ ...this.progress, issues: [], finalFiles, summary: submission.summary, pendingSubmission: undefined, executionBlocker: undefined,
       ...(this.options.mediaSession ? { mediaPhase: 'delivered' as const,
         materializeMs: checked.validationStartedAt - checked.materializeStartedAt, deliveryMs: Date.now() - checked.validationStartedAt } : {}) })
   }

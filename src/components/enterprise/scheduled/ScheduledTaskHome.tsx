@@ -63,8 +63,6 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     ? draft.settings.modelId || continuation.request.modelId
     : resolveTaskModel(models, defaultModelId, draft.settings.modelId) }
   const pending = model.pendingCreations ?? []
-  const parsers = workspace.myEmployees.filter(item => item.assignedToMe && !['unavailable', 'needs-auth'].includes(item.availability) && item.allowedModels.includes(settings.modelId))
-  const parser = parsers.find(item => item.id === continuation?.request.parserSubscriptionId) ?? parsers[0]
   const awaiting = pending.some(item => item.request.requestId === continuationId || item.request.requestId === submitted.current?.requestId) || (!continuationId && pending.length > 0)
   const sending = pending.some(item => item.sending && item.request.requestId === submitted.current?.requestId)
   const files = useTextReferenceComposer({ input, value: draft.goal, update: goal => setDraft(value => ({ ...value, goal })), bindingKey: `${workspace.attachmentScopeKey}:${continuationId ?? 'new-schedule'}`, disabled: awaiting })
@@ -109,7 +107,6 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     if (settings.permissions.preset === 'read-only') return
     if (continuationId && !canSupplement) return
     const request: ScheduledCreationRequest = {
-      parserSubscriptionId: parser.id,
       requestId: continuation?.id ?? crypto.randomUUID(), ...(continuation ? { expectedRevision: continuation.revision, resumeFromProgress: 'supplement' as const } : {}),
       message: mention.submissionText.trim(), modelId: settings.modelId, workDir: settings.workDir.trim(), timezone: continuation?.request.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
       permissions: { preset: settings.permissions.preset, approvalMode: settings.permissions.approvalMode ?? 'confirm-each' },
