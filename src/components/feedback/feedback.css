@@ -12,10 +12,10 @@ dialog[data-feedback-host]::backdrop { background: transparent !important; }
 .feedback-field { display: grid; gap: 8px; margin-top: 16px; }
 .feedback-checkbox { display: flex; align-items: center; gap: 8px; width: fit-content; margin-top: 16px; cursor: pointer; }
 .feedback-checkbox input { margin: 2px; accent-color: var(--ent-accent, #b53636); }
-.feedback-dialog .feedback-checkbox input:focus-visible { outline: 2px solid currentColor !important; outline-offset: 1px; }
+.feedback-dialog .feedback-checkbox input:focus-visible { outline: 2px solid currentColor !important; outline-offset: 1px; box-shadow: none !important; }
 .feedback-field input { box-sizing: border-box; width: 100%; height: 36px; padding: 0 10px; border: 1px solid #aaa; border-radius: 6px; background: transparent; color: inherit; font: inherit; }
 /* Portaled fields need a focus indicator that stays inside the scrollable dialog. */
-.feedback-dialog .feedback-field input:focus-visible { outline: 2px solid currentColor !important; outline-offset: -2px; box-shadow: none !important; }
+.feedback-dialog .feedback-field :is(input, select):focus-visible { outline: 2px solid currentColor !important; outline-offset: -2px; box-shadow: none !important; }
 .feedback-validation { margin: 8px 0 0; color: #c83c3c; }
 .feedback-status { color: #b47a10; margin-top: 1px; }
 .feedback-error .feedback-status { color: #c83c3c; }
