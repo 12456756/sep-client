@@ -315,7 +315,7 @@ test('a ready conversation proposal cannot omit explicit client image counts fro
   assert.equal(h.data.definitions.length, 0)
 })
 
-test('WeChat schedule confirmation persists only a local grant, and a replaced workspace cannot enable a new task', async t => {
+for (const localOnly of [true, false]) test(`WeChat schedule confirmation preserves the workspace grant (local-only: ${localOnly})`, async t => {
   const temp = resolve(tmpdir())
   const root = await mkdtemp(join(temp, 'csep-wechat-schedule-'))
   assert.equal(dirname(resolve(root)), temp)
@@ -325,22 +325,24 @@ test('WeChat schedule confirmation persists only a local grant, and a replaced w
   const location = await captureWechatWorkspace(workspace, appDir)
   const h = harness('active-desktop-connection')
   t.after(() => h.stop())
-  h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task, execution: { mode: 'general', subscriptionId: null } } }))
-  const submission = { ...request, workDir: location.path, message: '每天九点生成本地报告' }
-  const review = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), localWorkspaceIdentity: location.identity }
+  h.setInterpret(async () => localOnly ? { ...interpretation, task: { ...interpretation.task, execution: { mode: 'general', subscriptionId: null } } } : interpretation)
+  const submission = { ...request, workDir: location.path, message: localOnly ? '每天九点生成本地报告' : request.message }
+  const grant = localOnly ? 'localWorkspaceIdentity' : 'workspaceIdentity'
+  const review = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), [grant]: location.identity }
   const receipt = await h.creation.submitConversation(submission, { ...review, approve: async input => {
-    assert.equal(input.localWorkspaceIdentity, location.identity)
+    assert.equal(input[grant], location.identity)
+    assert.equal(input.mode, localOnly ? 'general' : 'employee')
     assert.equal(input.workDir, location.path)
     assert.equal(h.data.definitions.length, 0)
     return true
   } })
   assert.equal(receipt.status, 'created')
-  assert.equal(h.data.definitions[0].connectorRevision, null)
-  assert.equal(h.data.definitions[0].input.localWorkspaceIdentity, location.identity)
+  assert.equal(h.data.definitions[0].connectorRevision, localOnly ? null : 'active-desktop-connection')
+  assert.equal(h.data.definitions[0].input[grant], location.identity)
   const original = h.data.definitions[0]
-  const { localWorkspaceIdentity: _identity, ...desktopEdit } = original.input
-  const edited = await h.schedules.edit(original.id, original.revision, { ...desktopEdit, name: 'Updated local schedule' })
-  assert.equal(edited.input.localWorkspaceIdentity, location.identity)
+  const { localWorkspaceIdentity: _localIdentity, workspaceIdentity: _identity, ...desktopEdit } = original.input
+  const edited = await h.schedules.edit(original.id, original.revision, { ...desktopEdit, name: 'Updated schedule' })
+  assert.equal(edited.input[grant], location.identity)
   await assert.rejects(h.schedules.edit(edited.id, edited.revision, { ...desktopEdit, workDir: root }), /不能切换/u)
   const denied = await h.creation.submitConversation({ ...submission, requestId: '33333333-3333-4333-8333-333333333333' }, { ...review, approve: async () => false })
   assert.equal(denied.status, 'cancelled')
@@ -352,6 +354,42 @@ test('WeChat schedule confirmation persists only a local grant, and a replaced w
   }).catch(() => null)
   assert.notEqual(changed?.status, 'created')
   assert.equal(h.data.definitions.length, 1)
+})
+
+for (const startsInWechat of [true, false]) test(`a shared schedule draft can be confirmed from the other entry (started in WeChat: ${startsInWechat})`, async t => {
+  const temp = resolve(tmpdir())
+  const root = await mkdtemp(join(temp, 'csep-shared-schedule-draft-'))
+  assert.equal(dirname(resolve(root)), temp)
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'work'), appDir = join(root, 'app')
+  await mkdir(workspace); await mkdir(appDir)
+  const location = await captureWechatWorkspace(workspace, appDir)
+  const h = harness('active-desktop-connection')
+  t.after(() => h.stop())
+  const submission = { ...request, workDir: location.path }
+  const context = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), conversationId: 'chat' }
+  const grant = { workspaceIdentity: location.identity }
+  const pending = await h.creation.submitConversation(submission, { ...context, ...(startsInWechat ? grant : {}), approve: async () => 'dismissed' })
+  assert.equal(pending.status, 'needs_confirmation')
+  assert.equal(h.data.definitions.length, 0)
+  const saved = h.data.creations![0]!
+  if (startsInWechat) {
+    await assert.rejects(h.creation.submit({ ...saved.request, requestId: saved.id, expectedRevision: saved.revision, resumeFromProgress: 'retry' }), { code: 'INVALID_STATE' })
+    assert.equal(h.data.definitions.length, 0)
+  }
+  const resumed = await h.creation.submitConversation({ ...submission, requestId: '22222222-2222-4222-8222-222222222222', message: '重新发起确认，并把时间改为14:13' }, {
+    ...context, ...(!startsInWechat ? grant : {}), continuation: 'review', approve: async input => {
+      assert.equal(input.workspaceIdentity, location.identity)
+      assert.equal(input.localWorkspaceIdentity, undefined)
+      assert.equal(input.recurrence?.frequency === 'cron' && input.recurrence.expression, '13 14 * * *')
+      return true
+    },
+  })
+  assert.equal(resumed.status, 'created')
+  assert.equal(h.data.creations?.length, 1)
+  assert.equal(h.data.creations![0]!.workspaceIdentity, location.identity)
+  assert.equal(h.data.definitions.length, 1)
+  assert.equal(h.data.definitions[0]!.connectorRevision, 'active-desktop-connection')
 })
 
 test('a conversation schedule cannot substitute a workspace delivery for an explicitly requested Windows destination', async () => {

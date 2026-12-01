@@ -184,18 +184,22 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     },
     hasConversationScheduleDrafts: async () => true,
     submitConversationSchedule: async (request, review) => {
-      assert.equal(review.localWorkspaceIdentity, workspace.identity)
+      assert.equal(review.workspaceIdentity, workspace.identity)
+      assert.equal(review.localWorkspaceIdentity, undefined)
       submitted.push(request.message)
       if (submitted.length === 1) return { status: 'needs_input', message: '每天几点执行？', draft, timeOnly: true }
       assert.equal(review.continuation, 'clock')
       const approved = await review.approve({ mode: 'general', modelId: 'model', name: '本地检查', goal: '生成检查清单',
-        scheduledAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai', workDir: workspace.path, localWorkspaceIdentity: workspace.identity,
+        scheduledAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai', workDir: workspace.path, workspaceIdentity: workspace.identity,
         permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } })
       assert.equal(approved, true)
       return { status: 'created', id: 'schedule-id', title: '本地检查', nextRunAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai' }
     },
     createWorker: options => ({ async run(prompt) {
       workers.push(prompt)
+      assert.equal(options.context.browserProfileScopeDir, runs.getBrowserProfileScopeDir(owner))
+      assert.equal(options.context.workspaceDir, workspace.path)
+      assert.equal(options.context.browserArtifactTaskId, task.id, 'browser owner key must not change across inputs')
       if (!firstAdapter) {
         firstAdapter = options.sessionAdapter
         const { sessionDir } = options.context
@@ -211,8 +215,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'video-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
         assert.equal(await video.approveGeneration!({ stage: 'submit', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5, amountCny: '1.000000' }, signal), true)
         assert.equal(await media.requestApproval({ ...request, toolName: 'media_cancel_job', input: { jobId: 'image-job', cancelUpstream: true } }), true)
-        assert.equal(options.context.browserProfileScopeDir, options.context.runId === 'desktop-approvals'
-          ? runs.getBrowserProfileScopeDir(owner) : undefined, 'only the desktop turn uses the shared browser profile')
+        assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
           summary: { kind: 'browser-snapshot', savesFile: true } }), true)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { operation: 'manual-handoff' } }), true)
@@ -264,6 +267,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     assert.deepEqual(submitted, [text, '北京时间九点'])
     assert.equal(approvals.length, 1)
     assert.match(approvals[0]!, /生成检查清单/)
+    assert.match(approvals[0]!, /可使用 CSEP 已授权的浏览器和连接器/)
     assert.equal(desktopApprovals, 0)
     assert.equal(workers.length, 2, 'a time-only reply should use the native draft continuation without a model turn')
     const messages = await new ConversationContextStore(runs.getTaskDir(owner, task.id)).listMessages()

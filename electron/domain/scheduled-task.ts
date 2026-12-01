@@ -284,6 +284,7 @@ export function planInputKey(input: ScheduleInput): string {
   // Keep the key for already confirmed plans from the previous opt-in implementation.
   if (input.outputDirectory?.replaceWithBackup) values.push('replaceWithBackup')
   if (input.localWorkspaceIdentity) values.push('localWorkspaceIdentity', input.workDir, input.localWorkspaceIdentity)
+  if (input.workspaceIdentity) values.push('workspaceIdentity', input.workDir, input.workspaceIdentity)
   if (input.clientImages) values.push('clientImages', String(input.clientImages.generate), String(input.clientImages.edit))
   return createHash('sha256').update(JSON.stringify(input.mode === 'empty-text' ? [...values, input.emptyText] : values)).digest('hex')
 }

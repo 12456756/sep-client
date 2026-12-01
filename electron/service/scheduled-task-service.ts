@@ -181,11 +181,13 @@ export class ScheduledTaskService {
       if (data.occurrences.some(run => run.definitionId === id && run.scheduledAt === input.scheduledAt)) throw new AppError('INVALID_ARGUMENT', { message: '这个时间点已经生成过执行记录，请选择新的执行时间。' })
       if (input.scheduledAt <= this.now()) throw new AppError('INVALID_ARGUMENT')
       const localIdentity = item.input.localWorkspaceIdentity
-      if (localIdentity && input.workDir !== item.input.workDir) throw new AppError('INVALID_ARGUMENT', { message: '微信定时任务不能切换到另一个工作区。请在新目录重新创建。' })
+      const workspaceIdentity = item.input.workspaceIdentity
+      if ((localIdentity || workspaceIdentity) && input.workDir !== item.input.workDir) throw new AppError('INVALID_ARGUMENT', { message: '绑定工作区的定时任务不能切换到另一个工作区。请在新目录重新创建。' })
       const goalChanged = input.goal !== item.input.goal
       const clientImages = input.clientImages ?? (!goalChanged ? item.input.clientImages : undefined)
       if (goalChanged && !clientImages && mentionsCountedScheduledClientImages(input.goal)) throw new AppError('INVALID_ARGUMENT', { message: scheduledClientImagesMissing })
       const normalized = scheduleInputSchema.parse({ ...input, ...(clientImages ? { clientImages } : {}), ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
+        ...(workspaceIdentity ? { workspaceIdentity } : {}),
         recurrence: input.recurrence ?? { frequency: 'once' as const, interval: 1 } })
       if (planInputKey(normalized) !== item.planInputKey || item.plan && (missingScheduledImageContract(normalized.goal, item.plan) || scheduledClientImageMismatch(normalized.clientImages, item.plan))) {
         item.plan = null; item.planInputKey = null

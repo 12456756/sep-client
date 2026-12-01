@@ -801,22 +801,23 @@ describe('background browser and manual window', () => {
     finally { await runtime.dispose() }
   })
 
-  it('retains actual pages and selected tabs across employee runtime disposal, with fresh handoff callbacks', { timeout: 60_000 }, async () => {
+  it('retains actual pages and selected tabs across rebuilt turns with the same account profile and fresh handoff callbacks', { timeout: 60_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'sep-shared-browser-'))
     const http = await fixture()
     const owner = new SharedBrowserOwner()
+    const profile = join(root, 'profiles', 'member')
     let firstApproval = 0
     let secondApproval = 0
     let first: McpRuntime | undefined
     let second: McpRuntime | undefined
     try {
-      first = await createHostMcpRuntime([createPlaywrightMcpServer()], root, true, undefined, async () => { firstApproval++; return false }, owner)
+      first = await createHostMcpRuntime([createPlaywrightMcpServer()], root, true, undefined, async () => { firstApproval++; return false }, owner, 'task', profile)
       const firstCall = (name: string, input: Record<string, unknown>) => first!.tools.find(tool => tool.name.endsWith('__' + name))!.execute('first', input, undefined)
       await firstCall('browser_navigate', { url: http.url })
       await firstCall('browser_tabs', { action: 'new', url: http.url + '/employee-shared' })
       await firstCall('browser_tabs', { action: 'select', index: 1 })
       await first.dispose()
-      second = await createHostMcpRuntime([createPlaywrightMcpServer()], root, true, undefined, async () => { secondApproval++; return true }, owner)
+      second = await createHostMcpRuntime([createPlaywrightMcpServer()], root, true, undefined, async () => { secondApproval++; return true }, owner, 'task', profile)
       const secondCall = (name: string, input: Record<string, unknown>) => second!.tools.find(tool => tool.name.endsWith('__' + name))!.execute('second', input, undefined)
       await assert.rejects(firstCall('browser_snapshot', {}), /lease/i)
       assert.match((await secondCall('browser_tabs', { action: 'list' })).content[0].text, /- 1: \(current\).*employee-shared/)

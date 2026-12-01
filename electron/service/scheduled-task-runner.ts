@@ -46,9 +46,10 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
   async prepare(run: ScheduledOccurrence, valid: () => void = () => undefined): Promise<void> {
     const scope = this.scope()
     const localIdentity = run.input.localWorkspaceIdentity
+    const workspaceIdentity = run.input.workspaceIdentity ?? localIdentity
     const guard = () => {
       valid(); this.guard(scope)
-      if (localIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: localIdentity })
+      if (workspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: workspaceIdentity })
     }
     guard()
     if (run.input.permissions.preset === 'full-local') throw new ScheduledPathDeniedError()
@@ -142,15 +143,18 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
   async launch(run: ScheduledOccurrence, valid: () => void = () => undefined): Promise<void> {
     if (run.input.mode === 'empty-text') throw new BeforeScheduledAdmissionError(new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage }))
     const scope = this.scope()
+    const identity = run.input.workspaceIdentity ?? run.input.localWorkspaceIdentity
+    const guard = () => {
+      valid(); this.guard(scope)
+      if (identity) assertWechatWorkspace({ path: run.input.workDir, identity })
+    }
     try {
       const runtime = await this.options.execution()
-      valid()
-      this.guard(scope)
-      if (run.input.localWorkspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: run.input.localWorkspaceIdentity })
+      guard()
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME START ==========', {
         ...runLogFields(run),
       })
-      await runtime.executeTask(run.taskId, { beforeAdmission: () => { valid(); this.guard(scope) } })
+      await runtime.executeTask(run.taskId, { beforeAdmission: guard })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME ACCEPTED ==========', {
         ...runLogFields(run),
       })

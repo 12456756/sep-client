@@ -480,7 +480,7 @@ export class ConversationExecutor {
         ? bindConversationSchedule({
           submit: submitSchedule, taskId, messageId: queued.messageId ? `message:${queued.messageId}` : 'initial', userMessage: queued.prompt,
           parserSubscriptionId: employee.subscriptionId,
-          receivedAt, modelId: employee.modelId, workDir, signal: mediaSignal, draft, localWorkspaceIdentity: wechat?.workspace.identity,
+          receivedAt, modelId: employee.modelId, workDir, signal: mediaSignal, draft, workspaceIdentity: wechat?.workspace.identity,
           continuation: scheduleContinuation, draftAction: queued.scheduleDraftAction,
           legacySources, hasAttachments: !!queued.attachmentRefs?.length, sources: scheduleSources,
           precedingDiscard: scheduleTimeline && previousUser ? async () => {
@@ -493,10 +493,13 @@ export class ConversationExecutor {
           approve: async input => {
             if (!claimScheduleApproval('creation')) return false
             if (wechat) {
-              if (input.mode !== 'general' || input.workDir !== wechat.workspace.path || input.localWorkspaceIdentity !== wechat.workspace.identity ||
+              if (input.mode === 'empty-text' || input.workDir !== wechat.workspace.path ||
+                  (input.workspaceIdentity ?? input.localWorkspaceIdentity) !== wechat.workspace.identity ||
                   input.outputDirectory || input.actions || input.permissions.preset !== 'workspace-edit' || input.permissions.approvalMode !== 'confirm-each') return false
               const recurrence = input.recurrence?.frequency === 'cron' ? input.recurrence.expression : '仅一次'
-              return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${formatScheduleReceiptTime(input.scheduledAt, input.timezone)}\n时区：${input.timezone}\n重复：${recurrence}\n工作区：${wechatApprovalText(input.workDir)}\n仅在本地执行，结果保存在 CSEP。\n任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'
+              const execution = input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : `指定员工：${wechatApprovalText(input.subscriptionId)}`
+              const tools = input.localWorkspaceIdentity ? '仅在本地执行，结果保存在 CSEP。' : '到期按任务内容自动执行，可使用 CSEP 已授权的浏览器和连接器；执行记录保存在 CSEP。'
+              return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${formatScheduleReceiptTime(input.scheduledAt, input.timezone)}\n时区：${input.timezone}\n重复：${recurrence}\n执行方式：${execution}\n工作区：${wechatApprovalText(input.workDir)}\n${tools}\n任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'
             }
             const decision = await this.options.approvals.requestDecision({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: CREATE_SCHEDULED_TASK_TOOL,
               input: redactValue({ title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
@@ -542,7 +545,7 @@ export class ConversationExecutor {
           conversationScheduleManagement,
           localMedia,
           browserArtifactTaskId,
-          browserProfileScopeDir: scope && interactiveConversation && !wechat
+          browserProfileScopeDir: scope && interactiveConversation
             ? this.options.taskRunStore?.getBrowserProfileScopeDir(scope) : undefined,
           toolPolicy,
           registerWrittenFile: scope && queued.conversation && toolPolicy?.fileAccess ? async (path, external) => {

@@ -144,6 +144,7 @@ export const scheduledCreationSchema = z.object({
   id: z.string().uuid(), revision: z.number().int().positive(),
   fromConversation: z.literal(true).optional(),
   localWorkspaceIdentity: employeeScheduleInputSchema.shape.localWorkspaceIdentity,
+  workspaceIdentity: employeeScheduleInputSchema.shape.workspaceIdentity,
   conversationId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   conversationTurnId: z.string().uuid().optional(),
   contextSourceTurns: sourceTurnsSchema.optional(),
@@ -174,7 +175,7 @@ export function isScheduledCreationFinished(stage: ScheduledCreation['stage']): 
 }
 
 export function scheduledCreationProgressAction(creation: ScheduledCreation): ScheduledCreationRequest['resumeFromProgress'] {
-  if (creation.deleted || creation.localWorkspaceIdentity || creation.confirmationOutcome === 'pending') return undefined
+  if (creation.deleted || creation.localWorkspaceIdentity || creation.workspaceIdentity || creation.confirmationOutcome === 'pending') return undefined
   if (creation.stage === 'failed' || creation.stage === 'needs_confirmation') return 'retry'
   if (creation.stage === 'needs_input' || creation.stage === 'blocked') return 'supplement'
   return undefined

@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { Type } from 'typebox'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
+import { captureWechatWorkspace } from '../data/wechat-workspace'
 import { ConnectorInputError } from '../domain/connectors'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { TaskMetadataStore } from '../data/task-metadata-store'
@@ -343,11 +344,19 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       planner: async () => plan, runner, connectorRevision: async () => connectionRevision, now: () => now })
     t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
     await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
+    // Exercise the runtime of a schedule created through a bound WeChat turn.
+    const boundWorkspace = mode === 'sent' ? await (async () => {
+      const workDir = join(root, 'wechat-workspace')
+      const appDir = join(root, 'client-data')
+      await mkdir(workDir); await mkdir(appDir)
+      return captureWechatWorkspace(workDir, appDir)
+    })() : undefined
     const input: ScheduleInput = { name: 'Report', goal: mode === 'redirect-log-only' ? 'Verify public sources and produce a report, without publishing it.'
       : mode === 'file-only' ? 'Produce a report' : mode === 'generic-connector'
       ? '用已连接的邮箱在原邮件线程里回复收到。' : mode === 'remote-connector' ? 'Publish the status update.'
         : mode === 'table-search' ? '查找钉钉 AI 表格销售1，生成报告。' : mode === '12:43' || mode === '13:24' ? naturalGoals[mode] : dingtalkGoal,
-      subscriptionId: 'sub', modelId: 'model', workDir: root, scheduledAt: 2000, timezone: 'Asia/Shanghai',
+      subscriptionId: 'sub', modelId: 'model', workDir: boundWorkspace?.path ?? root, scheduledAt: 2000, timezone: 'Asia/Shanghai',
+      ...(boundWorkspace ? { workspaceIdentity: boundWorkspace.identity } : {}),
       permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
     const created = await service.create('message-test', input)
     const planned = await service.plan(created.id, created.revision)
@@ -367,6 +376,10 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED' : undefined
     const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only', 'redirect-log-only'].includes(mode) || !!warningCode
     assert.equal(occurrence.status, completed ? 'completed' : unknown ? 'review' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
+    if (boundWorkspace) {
+      assert.equal(occurrence.input.workspaceIdentity, boundWorkspace.identity)
+      assert.equal((await workPlans.get(scope, occurrence.taskId))?.scheduledOrigin?.localOnly, undefined)
+    }
     assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed ? 'completed' : unknown ? 'interrupted' : 'failed')
     assert.equal(occurrence.error?.code, completed ? warningCode : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
       : sendFailed ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')

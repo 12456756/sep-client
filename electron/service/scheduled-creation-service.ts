@@ -217,13 +217,21 @@ export class ScheduledCreationService {
     const actionTime = review?.draftAction?.kind === 'review' ? review.draftAction.time : undefined
     if (review && expectedRevision !== undefined && ((!clock && !retry && !proposal && !review.draftAction) || submitted.referenceFiles)) throw new AppError('INVALID_ARGUMENT')
     const signal = review ? AbortSignal.any([controller.signal, review.signal]) : controller.signal
-    const localIdentity = review?.localWorkspaceIdentity
+    const referenceFiles = resumeFromProgress === 'retry' ? undefined : submitted.referenceFiles
+    const prior = (expectedRevision !== undefined || referenceFiles)
+      ? (await this.options.repository.read(scope)).creations?.find(item => item.id === requestId) : undefined
+    const savedGrant = prior ?? review?.reissueSource
+    const localIdentity = savedGrant?.localWorkspaceIdentity ?? review?.localWorkspaceIdentity
+    const workspaceIdentity = localIdentity ? undefined : savedGrant?.workspaceIdentity ?? review?.workspaceIdentity
+    const identity = localIdentity ?? workspaceIdentity
+    if (identity && ((review?.workspaceIdentity && review.workspaceIdentity !== identity) ||
+        (savedGrant && (savedGrant.localWorkspaceIdentity || savedGrant.workspaceIdentity) && savedGrant.request.workDir !== submitted.workDir))) {
+      throw new AppError('WORKSPACE_INVALID')
+    }
     const guard = () => {
       this.assertScope(scope, generation); signal.throwIfAborted()
-      if (localIdentity) assertWechatWorkspace({ path: submitted.workDir, identity: localIdentity })
+      if (identity) assertWechatWorkspace({ path: submitted.workDir, identity })
     }
-    const referenceFiles = resumeFromProgress === 'retry' ? undefined : submitted.referenceFiles
-    const prior = referenceFiles ? (await this.options.repository.read(scope)).creations?.find(item => item.id === requestId) : undefined
     guard()
     const message = { role: 'user' as const, content: submitted.message, receivedAt: review?.receivedAt ?? this.now() }
     if (referenceFiles && prior?.submissionKey !== submissionKey && !this.options.attachments) throw new AppError('SERVICE_UNAVAILABLE')
@@ -237,7 +245,9 @@ export class ScheduledCreationService {
       const records = data.creations ??= []
       const existing = records.find(item => item.id === requestId)
       if (existing) {
-        if (existing.localWorkspaceIdentity !== localIdentity) throw new AppError('INVALID_STATE')
+        if (existing.localWorkspaceIdentity !== localIdentity ||
+            (existing.workspaceIdentity && existing.workspaceIdentity !== workspaceIdentity) ||
+            (identity && existing.request.workDir !== submitted.workDir)) throw new AppError('INVALID_STATE')
         if (resumeFromProgress) {
           if (existing.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
           if (scheduledCreationProgressAction(existing) !== resumeFromProgress) throw new AppError('INVALID_STATE')
@@ -258,6 +268,7 @@ export class ScheduledCreationService {
         if (existing.messages.length >= 20) throw new AppError('INVALID_ARGUMENT', { message: '补充次数已达上限，请重新描述并新建任务。' })
         const input = review ? { ...existing.request, message: submitted.message } : submitted
         Object.assign(existing, { request: input, submissionKey, ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
+          ...(workspaceIdentity ? { workspaceIdentity } : {}),
           ...(review?.turnId ? { conversationTurnId: review.turnId } : {}),
           ...(sourceIds.length ? { contextSourceTurns: [...new Set([...(existing.contextSourceTurns ?? []), ...sourceIds])].slice(-19) } : {}),
           messages: [...existing.messages, messageWithReferences], stage: 'parsing', error: null,
@@ -274,6 +285,7 @@ export class ScheduledCreationService {
       const created: ScheduledCreation = { id: requestId, revision: 1, request: reissue?.request ?? submitted, submissionKey,
         ...(review ? { fromConversation: true } : {}),
         ...(localIdentity ? { localWorkspaceIdentity: localIdentity } : {}),
+        ...(workspaceIdentity ? { workspaceIdentity } : {}),
         ...(review?.conversationId ? { conversationId: review.conversationId } : {}),
         ...(review?.turnId ? { conversationTurnId: review.turnId } : {}),
         ...(sourceIds.length ? { contextSourceTurns: sourceIds } : {}),
@@ -423,6 +435,10 @@ export class ScheduledCreationService {
           throw new AppError('INVALID_ARGUMENT', { message: '微信只能创建使用通用助手的本地定时任务。' })
         }
         configured = { ...configured, localWorkspaceIdentity: localIdentity }
+      }
+      if (workspaceIdentity) {
+        if (configured.workDir !== submitted.workDir) throw new AppError('WORKSPACE_INVALID')
+        configured = { ...configured, workspaceIdentity }
       }
       if (configured.recurrence?.frequency === 'cron' && configured.scheduledAt <= this.now() && !definition) {
         configured = { ...configured, scheduledAt: cronPreview(configured.recurrence.expression, configured.timezone, this.now(), 1)[0]! }
