@@ -171,11 +171,13 @@ export class TaskService {
     if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话只接收已绑定的微信消息。' })
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务由调度器执行，请在定时任务记录中处理。' })
     const conversation = await this.isConversation(taskId)
-    if (conversation && !task.prompt.trim()) throw new AppError('INVALID_STATE', { message: '请先在会话中发送消息。' })
     const scope = this.scope()
     const metadata = await this.deps.taskMetadataStore.load(scope, taskId)
     const workPlan = await this.deps.workPlans?.get(scope, taskId)
     this.assertScope(scope)
+    if (conversation && !task.prompt.trim() && !workPlan?.inputSnapshot?.attachments.length) {
+      throw new AppError('INVALID_STATE', { message: '请先在会话中发送消息。' })
+    }
     try {
       await (await this.deps.execution()).executeTask(taskId, {
         conversation,
@@ -408,20 +410,29 @@ export class TaskService {
   }
 
   async messages(taskId: string): Promise<ClientTaskMessage[]> {
-    const scope = this.scope()
-    const task = await this.requireTask(taskId)
-    this.assertScope(scope)
-    if (task.wechatOrigin) {
-      const store = new ConversationContextStore(this.deps.taskRunStore.getTaskDir(scope, taskId))
-      const messages = await store.listMessages()
+    return this.stableRead(async scope => {
+      const task = await this.requireTask(taskId)
       this.assertScope(scope)
-      return messages.flatMap(({ id, runId, taskId: messageTaskId, role, content, createdAt }) =>
-        messageTaskId === taskId && (role === 'user' || role === 'assistant') ? [{ id, runId, role, content, createdAt }] : [])
-    }
-    return projectTaskMessages({
-      listRuns: id => this.deps.taskRunStore.list(scope, id),
-      getTimeline: (id, runId) => this.deps.taskRunStore.events.getTimeline(scope, id, runId),
-    }, taskId, task.prompt)
+      if (task.wechatOrigin) {
+        const store = new ConversationContextStore(this.deps.taskRunStore.getTaskDir(scope, taskId))
+        const messages = await store.listMessages()
+        return messages.flatMap(({ id, runId, taskId: messageTaskId, role, content, createdAt }) =>
+          messageTaskId === taskId && (role === 'user' || role === 'assistant') ? [{ id, runId, role, content, createdAt }] : [])
+      }
+      const { attachments, workPlans } = this.deps
+      return projectTaskMessages({
+        listRuns: id => this.deps.taskRunStore.list(scope, id),
+        getTimeline: (id, runId) => this.deps.taskRunStore.events.getTimeline(scope, id, runId),
+      }, taskId, task.prompt, attachments && workPlans && !task.scheduledOrigin ? {
+        createdAt: task.createdAt,
+        loadAttachments: async () => {
+          const plan = await workPlans.get(scope, taskId)
+          this.assertScope(scope)
+          const refs = plan?.mode === 'conversation' ? plan.inputSnapshot?.attachments : undefined
+          return refs?.length ? attachments.listTaskInputViews(scope, taskId, refs) : []
+        },
+      } : undefined)
+    })
   }
 
   async listRuns(taskId: string): Promise<TaskRunRecord[]> {

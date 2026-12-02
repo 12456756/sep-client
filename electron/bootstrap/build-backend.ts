@@ -471,6 +471,10 @@ class BackendRuntime {
     }
     this.conversationQueue = new ConversationQueueService({ scope: this, store: new ConversationQueueStore(userDataDir),
       getTask: taskId => this.taskManager.getTask(taskId),
+      hasInitialAttachments: async (scope, taskId) => {
+        const plan = await this.workPlans.get(scope, taskId)
+        return plan?.mode === 'conversation' && !!plan.inputSnapshot?.attachments.length
+      },
       isBusy: taskId => this.runtime.peek()?.hasConversationRun(taskId) ?? false,
       interruptCurrent: async (taskId, runId) => {
         const runtime = await this.getTaskRuntime()

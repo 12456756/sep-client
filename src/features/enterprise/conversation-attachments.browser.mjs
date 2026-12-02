@@ -15,7 +15,8 @@ let entry
 before(async () => {
   const executablePath = [process.env.SEP_PREVIEW_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(path => path && existsSync(path))
   assert.ok(executablePath, 'Set SEP_PREVIEW_BROWSER to an installed Chromium executable')
-  server = await createServer({ configFile: resolve('vite.preview.config.ts'), server: { port: 0, strictPort: false } })
+  server = await createServer({ configFile: resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
+    server: { port: 0, strictPort: false } })
   await server.listen()
   base = server.resolvedUrls.local[0]
   const original = await (await fetch(new URL('main.tsx', base))).text()
@@ -547,7 +548,7 @@ test('image mentions load visible thumbnails before hover and reuse them for vie
   } finally { await page.close() }
 })
 
-async function openFixture(page, { fail = false, deferred = false, assets = false } = {}) {
+async function openFixture(page, { fail = false, deferred = false, assets = false, attachmentOnly = false } = {}) {
   await page.addInitScript(({ fail, deferred }) => {
     const fixture = window.attachmentPreviewFixture = { calls: [], actions: [], created: [], revoked: [], fail, deferred }
     const create = URL.createObjectURL.bind(URL)
@@ -588,7 +589,7 @@ async function openFixture(page, { fail = false, deferred = false, assets = fals
     import { FileAttachmentTarget } from '/components/workspace/file-menu-actions.ts';
     import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
     const base = { byteLength: 2048, sha256: 'a'.repeat(64), importSource: 'picker', extractionStatus: 'not-required', warnings: [] };
-    const work = { id: 'task-images', messages: [{ id: 'message', role: 'user', content: 'Image reference', createdAt: 1, attachments: [
+    const work = { id: 'task-images', messages: [{ id: 'message', role: 'user', content: ${attachmentOnly ? "''" : "'Image reference'"}, createdAt: 1, attachments: [
       { ...base, attachmentId: 'image', displayName: 'reference-with-a-long-file-name-that-must-wrap.png', mediaType: 'image/png', width: 1600, height: 900 },
       { ...base, attachmentId: 'pdf', displayName: 'brief.pdf', mediaType: 'application/pdf' },
     ] }] };
@@ -639,6 +640,23 @@ async function seedTextClipboard(page) {
   await page.evaluate(() => window.navigator.clipboard.writeText('before-preview-copy'))
   await page.context().clearPermissions()
 }
+
+test('attachment-only messages keep files aligned right without a body bubble', async t => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 800 } })
+  t.after(() => page.close())
+  await openFixture(page, { attachmentOnly: true })
+  const message = page.locator('.ent-say.user')
+  const file = message.locator('.ent-message-attachment.is-compact')
+  await file.waitFor()
+  assert.equal(await message.locator('p').count(), 0)
+  assert.equal(await file.innerText(), 'brief.pdf')
+  assert.equal(await file.locator('svg').count(), 1)
+  assert.equal(await message.locator('time').count(), 1)
+  await page.waitForFunction(() => document.querySelector('.ent-message-attachment-preview img')?.naturalWidth > 0)
+  const [fileBox, messageBox] = await Promise.all([file.boundingBox(), message.boundingBox()])
+  assert.ok(Math.abs(fileBox.x + fileBox.width - messageBox.x - messageBox.width) < 1)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
+})
 
 for (const width of [1280, 420]) {
   test(`image attachments open, zoom and close without overflow at ${width}px`, async t => {

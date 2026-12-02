@@ -135,16 +135,20 @@ test('logout fences initial preparation even after signing into the same account
   } finally { release(); service.stop(); await f.cleanup() }
 })
 
-test('a restored unstarted task runs its original request before queued follow-ups on explicit resume', async () => {
+test('a restored attachment-only initial turn runs before queued follow-ups on explicit resume', async () => {
   const f = await fixture()
   let starts = 0
-  const service = new ConversationQueueService({ ...f.options, startInitial: async () => {
+  const service = new ConversationQueueService({ ...f.options, hasInitialAttachments: async () => true, startInitial: async () => {
     starts++; f.task.activeRunId = 'initial'; f.task.status = 'running'
   } })
   try {
-    f.task.activeRunId = null; f.task.status = 'pending'
+    f.task.activeRunId = null; f.task.status = 'pending'; f.task.prompt = ''
     assert.equal((await service.view('task')).preparing, false)
-    await service.enqueue('task', { id: 'later', prompt: 'later' }, async () => ({}))
+    const attachmentRefs = [{ attachmentId: 'file-a', sha256: 'a'.repeat(64) }]
+    const queued = await service.enqueue('task', { id: 'later', prompt: '' }, async () => ({ attachmentRefs, attachmentNames: ['brief.pdf'] }))
+    assert.equal(queued.queued, true)
+    assert.equal(queued.items[0]?.prompt, '')
+    assert.deepEqual(queued.items[0]?.attachmentNames, ['brief.pdf'])
     await service.view('task')
     assert.equal(starts, 0)
     assert.deepEqual(f.started, [])

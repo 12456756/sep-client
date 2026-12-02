@@ -166,7 +166,8 @@ export interface ClientTaskMessage {
   role: 'user' | 'assistant'
   content: string
   createdAt: number
-  runId: string
+  /** The initial attachment message can be displayed before its run exists. */
+  runId?: string
   attachments?: import('./attachment-contracts').AttachmentView[]
 }
 
@@ -325,6 +326,7 @@ export interface ArrangementPermissionSnapshot {
 }
 
 export interface ArrangementPlanSnapshot {
+  inputSnapshot?: import('./attachment-contracts').InputSnapshotRef | null
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin & { execution?: 'general' | 'empty-text' }
   knowledge?: KnowledgeSelection
   id: string

@@ -21,7 +21,7 @@ export type ConversationReplyItem =
   | { kind: 'message'; id: string; message: WorkMessage }
   | { kind: 'reply'; id: string; runId?: string; messages: WorkMessage[]; active: boolean; createdAt: number }
 
-/** Persisted user messages belong to started runs; waiting queue entries never enter this list. */
+/** The initial input can precede its run; queued follow-ups appear here after they start. */
 export function buildConversationReplies(work: WorkItem, preparing: boolean): ConversationReplyItem[] {
   const replies = new Map<string, WorkMessage[]>()
   for (const message of work.messages) {

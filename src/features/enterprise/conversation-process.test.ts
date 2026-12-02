@@ -135,6 +135,18 @@ function renderWithFeedback(element: React.ReactElement) {
   }
 }
 
+test('an attachment-only turn shows the compact file without a text bubble, even before its run starts', () => {
+  const html = renderMessages([{ id: 'file', role: 'user', content: '', createdAt: 1, attachments: [{
+    attachmentId: 'upload', displayName: 'brief.pdf', mediaType: 'application/pdf', byteLength: 16, sha256: 'a'.repeat(64),
+    importSource: 'picker', extractionStatus: 'ready', warnings: [],
+  }] }, { id: 'text', role: 'user', content: '补充说明', createdAt: 2 }], false)
+  assert.match(html, /class="ent-say user"><div class="ent-message-attachments"/)
+  assert.match(html, /ent-message-attachment is-compact/)
+  assert.match(html, /brief\.pdf/)
+  assert.doesNotMatch(html, /16 B|未附文字说明/)
+  assert.match(html, /<p tabindex="0">补充说明<\/p>/)
+})
+
 test('shows only the time on the current local day across midnight and years', t => {
   const requestAt = new Date(2025, 11, 31, 23, 58)
   const replyAt = new Date(2026, 0, 1, 0, 4)

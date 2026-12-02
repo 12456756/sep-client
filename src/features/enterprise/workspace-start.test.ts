@@ -9,6 +9,8 @@ import { mergeTaskUpdate } from './task-read-cache'
 import { runtimeKey } from '../../shared/work-activity'
 import { resolveTaskModel } from '../../shared/model-preferences'
 import { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION } from './run-settings'
+import { hasConversationInput } from './conversation-input'
+import type { AttachmentView } from '../../shared/attachment-contracts'
 import { GENERAL_ASSISTANT_ID } from './general-assistant'
 import type { ElectronAPI } from '../../shared/ipc'
 import type { ArrangementPermissionPreset, TaskReadView } from '../../shared/types'
@@ -68,6 +70,7 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
     './placeholder': { WORK_TEMPLATES: [] },
     './general-assistant': { GENERAL_ASSISTANT_ID, generalAssistant: () => ({ id: GENERAL_ASSISTANT_ID, allowedModels: ['model-a', 'model-b'] }) },
     './run-settings': { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION },
+    './conversation-input': { hasConversationInput },
     '../../shared/model-preferences': { resolveTaskModel },
     './task-read-cache': { mergeTaskUpdate },
     './work-mapping': { getArrangementDisplayEvents: () => [], buildWorkItem: ({ task }: { task: TaskReadView }) => ({
@@ -271,6 +274,56 @@ test('temporary full access requires fresh confirmation before each draft and ca
   assert.deepEqual(grants, [true])
   assert.deepEqual(ui.failures, [])
   assert.equal(ui.render().busy, false)
+})
+
+const attachmentRef = { attachmentId: 'file-a', sha256: 'a'.repeat(64) }
+
+test('starts a conversation with an attachment and no typed text', async () => {
+  const candidates = [{ attachment: attachmentRef, mustUse: true }]
+  const actions: string[] = []
+  const ui = mountWorkspace(undefined, {
+    async createArrangementDraft(document) {
+      actions.push('create')
+      assert.equal(document.title, '附件消息')
+      assert.equal(document.goal, '')
+      assert.deepEqual(document.attachmentCandidates, candidates)
+      assert.equal(document.attachmentSessionId, 'session-a')
+      return { success: true, draft: { ...document, id: 'draft-a', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
+    },
+    async updateArrangementInputs(input) {
+      actions.push('attach')
+      assert.deepEqual(input, { draftId: 'draft-a', expectedRevision: 1, inputs: { attachmentCandidates: candidates, attachmentSessionId: 'session-a' } })
+      return { success: true, draft: { id: 'draft-a', revision: 2 } } as Awaited<ReturnType<ElectronAPI['updateArrangementInputs']>>
+    },
+    async confirmAndStartArrangement(input) {
+      actions.push('start')
+      assert.equal(input.expectedRevision, 2)
+      return { success: true, execution: { id: 'work-a', status: 'queued' } }
+    },
+  })
+  const { startConversation } = ui.render()
+  assert.equal(await startConversation(GENERAL_ASSISTANT_ID, '  ', { attachmentSessionId: 'session-a', attachmentRefs: [] }), false)
+  assert.equal(await startConversation(GENERAL_ASSISTANT_ID, '分析附件', { attachmentRefs: [attachmentRef] }), false)
+  assert.deepEqual(actions, [])
+  assert.equal(await startConversation(GENERAL_ASSISTANT_ID, '  ', { attachmentSessionId: 'session-a', attachmentRefs: [attachmentRef] }), true)
+  assert.deepEqual(actions, ['create', 'attach', 'start'])
+})
+
+test('sends attachment-only and mixed messages through the same continuation path', async () => {
+  const attachment: AttachmentView = { ...attachmentRef, displayName: 'clip.mp4', mediaType: 'video/mp4', byteLength: 16,
+    importSource: 'picker', extractionStatus: 'not-required', warnings: [] }
+  const requests: Parameters<ElectronAPI['continueTask']>[0][] = []
+  const ui = mountWorkspace(undefined, { async continueTask(input) { requests.push(input); return { success: true, queued: true } } })
+  const { sendMessage } = ui.render()
+  assert.equal(await sendMessage('work-a', '  ', [], 'session-a'), false)
+  assert.equal(await sendMessage('work-a', '  ', [attachment]), false)
+  assert.deepEqual(requests, [])
+  assert.equal(await sendMessage('work-a', '  ', [attachment], 'session-a', undefined, 'message-a'), true)
+  assert.equal(await sendMessage('work-a', '  门店素材  ', [attachment], 'session-a', undefined, 'message-b'), true)
+  assert.deepEqual(requests, [
+    { taskId: 'work-a', messageId: 'message-a', prompt: '', knowledge: undefined, attachmentSessionId: 'session-a', attachmentRefs: [attachmentRef] },
+    { taskId: 'work-a', messageId: 'message-b', prompt: '门店素材', knowledge: undefined, attachmentSessionId: 'session-a', attachmentRefs: [attachmentRef] },
+  ])
 })
 
 test('accepts a persisted queued message without a success popup and still reports overflow', async () => {

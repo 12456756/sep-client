@@ -5,6 +5,7 @@ import { subscriptionAvailability } from './employee-view-model';
 import { createEmployeePageState, employeeBackgroundRoute, enterEmployeePage, readEmployeeView, saveEmployeeView, type EmployeePageState } from './employee-page-state';
 import { createSkillPageState, enterSkillPage, createSkillLeaveRegistry, type SkillPageState } from './skill-page-state';
 import { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION } from './run-settings';
+import { hasConversationInput } from './conversation-input';
 import { resolveTaskModel } from '../../shared/model-preferences';
 import { generalAssistant, GENERAL_ASSISTANT_ID } from './general-assistant';
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
@@ -744,14 +745,14 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   const conversationStartPending = useRef(false);
   const startConversation = useCallback(async (employeeId: string, text: string, options?: ConversationOptions) => {
     const notice = captureFeedback();
-    const goal = text.trim();
-    if (!goal || conversationStartPending.current) return false;
+    if (conversationStartPending.current || !hasConversationInput(text, options?.attachmentRefs, options?.attachmentSessionId)) return false;
+    const prompt = text.trim();
     const employee = employeeId === GENERAL_ASSISTANT_ID
       ? generalAssistant(myEmployees.filter(item => item.availability !== 'unavailable'))
       : myEmployees.find(item => item.id === employeeId);
     if (!employee) { notice.show('请选择需要使用的员工', 'warning'); return false; }
     const api = window.electronAPI;
-    const title = goal.length > 40 ? `${goal.slice(0, 40)}…` : goal;
+    const title = prompt.length > 40 ? `${prompt.slice(0, 40)}…` : prompt || '附件消息';
     conversationStartPending.current = true;
     setBusy(true);
     try {
@@ -762,7 +763,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       if (fullFileAccess && defaultConversationPermission !== 'full-local'
         && !await feedback.confirm({ ...FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' })) return false;
       if (!notice.isCurrent()) return false;
-      const document = { ...conversationDocument(title, goal, employeeId, modelId, { ...options, permissions }), ...(options?.attachmentRefs?.length ? { attachmentCandidates: options.attachmentRefs.map(attachment => ({ attachment, mustUse: true })), attachmentSessionId: options.attachmentSessionId } : {}) };
+      const document = { ...conversationDocument(title, prompt, employeeId, modelId, { ...options, permissions }), ...(options?.attachmentRefs?.length ? { attachmentCandidates: options.attachmentRefs.map(attachment => ({ attachment, mustUse: true })), attachmentSessionId: options.attachmentSessionId } : {}) };
       const created = await api.createArrangementDraft(document);
       if (!notice.isCurrent()) return false;
       if (!created.success || !created.draft) throw responseError(created, 'create');
@@ -864,8 +865,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
 
   const sendMessage = useCallback(async (workId: string, text: string, attachments: AttachmentView[] = [], attachmentSessionId?: string, knowledge?: KnowledgeSelection, messageId: string = crypto.randomUUID(),
     scheduleDraftAction?: import('../../shared/scheduled-creation').ConversationScheduleDraftAction): Promise<boolean> => {
+    if (!hasConversationInput(text, attachments, attachmentSessionId)) return false;
     const prompt = text.trim();
-    if (!prompt || attachments.length && !attachmentSessionId) return false;
     const notice = captureFeedback();
     try {
       const result = await window.electronAPI.continueTask({ taskId: workId, messageId, prompt, knowledge, ...(scheduleDraftAction ? { scheduleDraftAction } : {}),

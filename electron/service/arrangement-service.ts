@@ -1149,6 +1149,9 @@ export class ArrangementService {
     const draft = await this.getDraft(draftId)
     if (draft.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
     if (draft.mode !== 'conversation' && draft.nodes.length === 0) throw new AppError('INVALID_STATE')
+    if (draft.mode === 'conversation' && !draft.goal.trim() && !draft.attachmentCandidates?.length) {
+      throw new AppError('INVALID_ARGUMENT', { message: '请先添加文字或附件。' })
+    }
     const checkedAt = Date.now()
     const context = await this.context()
     const general = draft.mode === 'conversation' && draft.conversation?.kind === 'general'

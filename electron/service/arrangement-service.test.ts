@@ -37,6 +37,27 @@ describe('public arrangement preflight reasons', () => {
 })
 
 describe('general assistant conversation', () => {
+  it('starts with attachment references and no goal, but rejects title-only input', async () => {
+    const attachment = { attachmentId: 'file-a', sha256: 'a'.repeat(64) }
+    let stored = persisted({ ...draft(), goal: '', mode: 'conversation', nodes: [],
+      conversation: { kind: 'general', modelId: 'model-a', participants: [], activeSubscriptionId: null } })
+    const scheduled: string[] = []
+    const inputSnapshot = { snapshotId: 'snapshot-a', attachments: [attachment], inputDigest: 'b'.repeat(64) }
+    const service = new ArrangementService(serviceDeps({
+      employees: { async list() { return [employee()] } },
+      drafts: { async get() { return stored }, async update(_s: unknown, _id: string, revision: number, patch: ArrangementDraft) { stored = { ...patch, revision: revision + 1 }; return stored } },
+      attachments: { async freezeDraft(_draftId: string, _taskId: string, refs: unknown) { assert.deepEqual(refs, [attachment]); return inputSnapshot } },
+      taskManager: { async createTask(_title: string, prompt: string) { assert.equal(prompt, ''); return { id: 'task-a', workDir: null } },
+        async getTask() { return { id: 'task-a', status: 'pending', activeRunId: null } } },
+      conversationQueue: { scheduleInitial(taskId: string) { scheduled.push(taskId) } },
+    }))
+    await assert.rejects(service.confirmAndStart(stored.id, 1, 'empty'), { code: 'INVALID_ARGUMENT' })
+    stored = { ...stored, attachmentCandidates: [{ attachment, mustUse: true }], attachmentSessionId: 'session-a' }
+    const result = await service.confirmAndStart(stored.id, 1, 'upload')
+    assert.equal(result.plan.goal, '')
+    assert.deepEqual(result.plan.inputSnapshot, inputSnapshot)
+    assert.deepEqual(scheduled, ['task-a'])
+  })
   it('returns the confirmed conversation immediately and delegates initial preparation to the queue owner', async () => {
     let stored = persisted({ ...draft(), mode: 'conversation', nodes: [],
       conversation: { kind: 'general', modelId: 'model-a', participants: [], activeSubscriptionId: null } })

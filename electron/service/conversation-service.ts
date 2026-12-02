@@ -62,6 +62,9 @@ export class ConversationService {
    */
   async continue(input: ContinueConversationInput): Promise<{ queued: boolean }> {
     const scope = requireScope(this.deps.scope)
+    const prompt = input.prompt.trim()
+    if (!prompt && !input.attachmentRefs?.length) throw new AppError('INVALID_ARGUMENT')
+    if (input.attachmentRefs?.length && (!input.attachmentSessionId || !this.deps.attachments)) throw new AppError('INVALID_ARGUMENT', { message: '附件需要有效的导入会话。' })
     const task = await this.deps.taskManager.getTask(input.taskId)
     if (!task || !task.subscriptionId) {
       throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基员工绑定。' })
@@ -76,9 +79,9 @@ export class ConversationService {
       if (type.state !== 'resolved' || type.kind !== 'conversation') throw new AppError('INVALID_ARGUMENT')
       const current = requireScope(this.deps.scope)
       if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
-      const requestKey = createHash('sha256').update(JSON.stringify([input.prompt, input.attachmentSessionId, input.attachmentRefs, input.knowledge, input.recoveryMode, input.confirmRecovery,
+      const requestKey = createHash('sha256').update(JSON.stringify([prompt, input.attachmentSessionId, input.attachmentRefs, input.knowledge, input.recoveryMode, input.confirmRecovery,
         ...(input.scheduleDraftAction ? [input.scheduleDraftAction] : [])])).digest('hex')
-      const result = await this.deps.queue.enqueue(input.taskId, { id: input.messageId, prompt: input.prompt, requestKey }, async () => {
+      const result = await this.deps.queue.enqueue(input.taskId, { id: input.messageId, prompt, requestKey }, async () => {
         if (plan?.conversation?.kind !== 'general' && !await this.deps.employees.authorize(task.subscriptionId!)) throw new AppError('EMPLOYEE_UNAVAILABLE')
         const current = requireScope(this.deps.scope)
         if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
@@ -104,7 +107,7 @@ export class ConversationService {
       if (!input.attachmentSessionId || !this.deps.attachments) throw new AppError('INVALID_ARGUMENT', { message: '附件需要有效的导入会话。' })
       inputSnapshot = await this.deps.attachments.claimTask(input.attachmentSessionId, input.taskId, input.attachmentRefs)
     }
-    await (await this.deps.execution()).continueConversation(input.taskId, input.prompt, {
+    await (await this.deps.execution()).continueConversation(input.taskId, prompt, {
       // 只认三种模式，其余一律按"损坏就先问用户"处理。
       mode: input.recoveryMode === 'strict' || input.recoveryMode === 'auto_rebuild_from_task_history'
         ? input.recoveryMode

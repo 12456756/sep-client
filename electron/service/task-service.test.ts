@@ -12,9 +12,68 @@ import type { EmployeeRuntimeSnapshot } from '../common/platform/employee-runtim
 import { ConversationService, type ConversationServiceDependencies } from './conversation-service'
 import { AppError } from '../errors/app-error'
 import { ResultArchiveStore } from '../data/result-archive-store'
+import { AttachmentService } from './attachment-service'
+import type { AttachmentStorePort } from '../data/attachment-store'
+import type { AttachmentView } from '../../src/shared/attachment-contracts'
 
 const owner: TaskOwnerScope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
 const workspaceNames = { enterpriseName: 'Acme Studio', memberName: 'Alice' }
+
+describe('conversation message history', () => {
+  it('shows frozen initial attachments before the run and preserves attachment-only turns after stopping', async () => {
+    const first: AttachmentView = { attachmentId: 'file-a', sha256: 'a'.repeat(64), displayName: 'brief.md',
+      mediaType: 'text/markdown', byteLength: 16, importSource: 'picker', extractionStatus: 'ready', warnings: [] }
+    const photo: AttachmentView = { ...first, attachmentId: 'file-b', sha256: 'b'.repeat(64), displayName: 'photo.png',
+      mediaType: 'image/png', width: 32, height: 24 }
+    const runs: { id: string; startedAt: number; endedAt?: number; prompt?: string; attachmentMetadata?: AttachmentView[] }[] = []
+    const task: { id: string; prompt: string; status: string; createdAt: number } = { id: 'task-a', prompt: '', status: 'pending', createdAt: 1 }
+    let current = owner
+    const attachmentService = new AttachmentService({
+      async readTaskMetadata(scope: TaskOwnerScope, taskId: string) {
+        assert.deepEqual(scope, owner)
+        assert.equal(taskId, task.id)
+        return { items: [{ ...first, extractionSummary: 'private excerpt' }, photo], extractionTextById: {} }
+      },
+    } as AttachmentStorePort)
+    const service = new TaskService({
+      scope: { currentScope: () => current }, taskManager: { getTask: async () => current === owner ? task : null },
+      taskRunStore: { list: async () => [...runs], events: { getTimeline: async () => [] } },
+      workPlans: { get: async () => ({ mode: 'conversation', inputSnapshot: { attachments: [
+        { attachmentId: first.attachmentId, sha256: first.sha256 }, { attachmentId: photo.attachmentId, sha256: 'c'.repeat(64) },
+      ] } }) },
+      attachments: attachmentService,
+    } as unknown as TaskServiceDependencies)
+    const read = () => service.messages(task.id)
+    const [queued, ...other] = await read()
+    assert.equal(other.length, 0)
+    assert.equal(queued?.content, '')
+    assert.equal(queued?.runId, undefined)
+    assert.equal(queued?.createdAt, task.createdAt)
+    assert.deepEqual(queued?.attachments?.map(item => item.displayName), ['brief.md'])
+    assert.equal(queued?.attachments?.[0]?.extractionSummary, undefined)
+
+    const initialRun = { id: 'initial', startedAt: 2, prompt: '', attachmentMetadata: [first] }
+    task.status = 'running'
+    runs.push(initialRun)
+    const started = await read()
+    assert.deepEqual(started, [{ id: 'initial-user', role: 'user', content: '', createdAt: 2, runId: 'initial', attachments: [first] }])
+    task.status = 'interrupted'
+    runs[0] = { ...initialRun, endedAt: 3 }
+    assert.deepEqual(await read(), started)
+    // A failed setup may leave a run without attachment metadata; the initial snapshot still belongs to the turn.
+    runs[0] = { id: 'initial', startedAt: 2, endedAt: 3, prompt: '' }
+    assert.equal((await read())[0]?.attachments?.[0]?.displayName, 'brief.md')
+    runs[0] = initialRun
+
+    runs.push({ id: 'follow-up', startedAt: 4, prompt: '', attachmentMetadata: [photo] },
+      { id: 'blank', startedAt: 5, prompt: '  ' }, { id: 'text', startedAt: 6, prompt: '补充说明' })
+    assert.deepEqual((await read()).map(message => [message.runId, message.content, message.attachments?.[0]?.displayName]), [
+      ['initial', '', 'brief.md'], ['follow-up', '', 'photo.png'], ['text', '补充说明', undefined],
+    ])
+    current = { ...owner, memberId: 'other-member' }
+    await assert.rejects(read(), { code: 'NOT_FOUND' })
+  })
+})
 
 describe('task context usage access', () => {
   it('checks task ownership and rejects results after account switching', async () => {

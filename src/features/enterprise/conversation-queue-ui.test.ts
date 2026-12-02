@@ -10,7 +10,9 @@ import * as icons from 'lucide-react'
 import * as ts from 'typescript'
 import * as sessions from './conversation-sessions'
 import * as composerConnectors from './composer-connectors'
+import * as conversationInput from './conversation-input'
 import { generalAssistant, GENERAL_ASSISTANT_ID } from './general-assistant'
+import type { AttachmentView } from '../../shared/attachment-contracts'
 import type { ConversationQueueView } from '../../shared/conversation-queue'
 import * as mediaRetry from '../../shared/media-retry'
 import * as scheduledCreation from '../../shared/scheduled-creation'
@@ -21,6 +23,7 @@ import type { WorkItem } from './types'
 import type { EnterpriseWorkspace } from './useEnterpriseWorkspace'
 
 let queue: ConversationQueueView = { paused: false, items: [], failed: null }
+let attachmentDraft: { attachments?: AttachmentView[]; attachmentSessionId?: string; pending?: boolean; invalid?: boolean } = {}
 const empty = () => null
 const dependencies: Record<string, unknown> = {
   react: { ...React, useLayoutEffect() {} }, 'react/jsx-runtime': jsxRuntime, 'lucide-react': icons,
@@ -34,12 +37,13 @@ const dependencies: Record<string, unknown> = {
   '../speech/SpeechInputActions': { SpeechInputActions: empty },
   './attachments/AttachmentComposer': { AttachmentComposer: empty },
   './attachments/AttachmentDropZone': { AttachmentDropZone },
-  './attachments/FileMentionPicker': { FileMentionPicker: empty, FileMentionChips: empty, useFileMention: () => ({}) },
+  './attachments/FileMentionPicker': { FileMentionPicker: empty, FileMentionChips: empty, useFileMention: ({ text }: { text: string }) => ({ submissionText: text, ...attachmentDraft }) },
   './attachments/FileMentionEditor': { FileMentionEditor: React.forwardRef<HTMLTextAreaElement, React.ComponentPropsWithoutRef<'textarea'> & { mention: unknown }>(({ mention: _mention, ...props }, ref) => React.createElement('textarea', { ...props, ref })) },
   '../workspace/ResultFileCard': { resultFileRequest: () => null },
   '../../features/enterprise/conversation-media': { useConversationMedia: () => ({ results: [] }) },
   '../../features/enterprise/conversation-sessions': sessions,
   '../../features/enterprise/composer-connectors': composerConnectors,
+  '../../features/enterprise/conversation-input': conversationInput,
   '../../features/enterprise/general-assistant': { GENERAL_ASSISTANT_ID, generalAssistant },
   './ModelSelector': { ModelSelector: ({ value, disabled, models }: { value: string; disabled: boolean; models: string[] }) => React.createElement('button', { 'aria-label': '模型', disabled, 'data-models': models.join(',') }, value) },
   './KnowledgeSelector': { KnowledgeSelector: empty },
@@ -140,6 +144,28 @@ test('a newly created empty conversation accepts its first message without a sep
   const idle = render('arranging', 'employee', undefined, '')
   assert.match(idle, /给员工的下一句话/)
   assert.doesNotMatch(idle, />开始执行<\/button>|正在准备执行|ent-ask-stop/)
+})
+
+test('the conversation send button accepts attachments without text, but blocks incomplete input', () => {
+  queue = { paused: false, items: [], failed: null }
+  const video: AttachmentView = { attachmentId: 'clip', sha256: 'a'.repeat(64), displayName: 'clip.mp4', mediaType: 'video/mp4',
+    byteLength: 16, importSource: 'picker', extractionStatus: 'not-required', warnings: [] }
+  const disabled = /class="ent-ask-send" disabled="" aria-label="发送"/
+  const enabled = /class="ent-ask-send" aria-label="发送"/
+  try {
+    attachmentDraft = { attachmentSessionId: 'session-a', attachments: [] }
+    assert.match(render(), disabled)
+    attachmentDraft = { attachments: [video] }
+    assert.match(render(), disabled)
+    attachmentDraft = { ...attachmentDraft, attachmentSessionId: 'session-a' }
+    assert.match(render(), enabled)
+    assert.match(render('running'), enabled)
+    attachmentDraft.pending = true
+    assert.match(render(), disabled)
+    attachmentDraft.pending = false
+    attachmentDraft.invalid = true
+    assert.match(render(), disabled)
+  } finally { attachmentDraft = {} }
 })
 
 test('a damaged session exposes explicit reconstruction instead of an ineffective retry', () => {

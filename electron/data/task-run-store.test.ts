@@ -162,5 +162,16 @@ describe('TaskRunStore', () => {
       ['assistant', 'follow-up answer'],
     ])
   })
+
+  it('uses the task prompt for a missing initial run prompt, not an explicit empty one', async () => {
+    const store = new TaskRunStore(await makeUserDataDir())
+    const owner = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+    const run = await store.create(owner, { taskId: 'task-a', runId: 'run-a', subscriptionId: 'employee-a', modelId: 'model-a',
+      runtimeKey: 'runtime-a', workspaceDir: 'C:/workspace', prompt: '' })
+    const read = () => projectTaskMessages({ listRuns: async () => [run], getTimeline: async () => [] }, run.taskId, 'original question')
+    assert.deepEqual(await read(), [])
+    delete run.prompt
+    assert.equal((await read())[0]?.content, 'original question')
+  })
 })
 

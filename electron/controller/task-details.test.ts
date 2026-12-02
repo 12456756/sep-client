@@ -9,6 +9,7 @@ import * as knowledgeSelection from '../../src/shared/knowledge-selection'
 import * as arrangementInput from '../../src/shared/arrangement-input'
 import * as attachmentContracts from '../../src/shared/attachment-contracts'
 import * as conversationQueue from '../../src/shared/conversation-queue'
+import * as scheduledCreation from '../../src/shared/scheduled-creation'
 
 interface TestRoute {
   channel: string
@@ -17,9 +18,9 @@ interface TestRoute {
   handle(ctx: unknown, input: unknown): Promise<unknown>
 }
 
-function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS): TestRoute {
-  const exports: { taskRoutes?: TestRoute[] } = {}
-  const source = readFileSync(new URL('./routes/task.ts', import.meta.url), 'utf8')
+function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS, module = 'task'): TestRoute {
+  const exports: Record<string, TestRoute[]> = {}
+  const source = readFileSync(new URL(`./routes/${module}.ts`, import.meta.url), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const imports: Record<string, unknown> = {
     zod: { z },
@@ -32,17 +33,30 @@ function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS): Tes
     '../../../src/shared/knowledge-selection': knowledgeSelection,
     '../../../src/shared/arrangement-input': arrangementInput,
     '../../../src/shared/conversation-queue': conversationQueue,
+    '../../../src/shared/scheduled-creation': scheduledCreation,
+    'node:crypto': {},
+    './task': { createTaskInput: z.unknown() },
   }
   runInNewContext(compiled, { exports, require: (name: string) => {
     assert.ok(name in imports, `unexpected route dependency: ${name}`)
     return imports[name]
   } })
-  const route = exports.taskRoutes?.find(entry => entry.channel === channel)
+  const route = exports[`${module}Routes`]?.find(entry => entry.channel === channel)
   assert.ok(route)
   return route
 }
 
 describe('task detail update IPC', () => {
+  it('allows blank continuation text only with attachment references and their import session', () => {
+    const route = updateRoute(INVOKE_CHANNELS.TASK_CONTINUE, 'conversation')
+    const input = { taskId: 'task-a', prompt: '  ', attachmentSessionId: 'session-a',
+      attachmentRefs: [{ attachmentId: 'file-a', sha256: 'a'.repeat(64) }] }
+    assert.equal((route.schema.parse(input) as { prompt: string }).prompt, '')
+    assert.equal(route.schema.safeParse({ ...input, attachmentRefs: [] }).success, false)
+    assert.equal(route.schema.safeParse({ ...input, attachmentSessionId: undefined }).success, false)
+    assert.equal(route.schema.safeParse({ ...input, attachmentSessionId: '../unsafe' }).success, false)
+    assert.equal(route.schema.safeParse({ taskId: 'task-a', prompt: '正常正文' }).success, true)
+  })
   it('creates tasks with 128 attachment references and rejects 129', () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_CREATE)
     const input = { title: 'Images', prompt: 'Inspect attachments', subscriptionId: 'sub', attachmentSessionId: 'session',

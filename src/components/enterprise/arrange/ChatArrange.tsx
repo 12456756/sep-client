@@ -21,6 +21,7 @@ import type { AttachmentImportSession, AttachmentView } from '../../../shared/at
 import { KnowledgeSelector } from '../KnowledgeSelector';
 import type { ConnectorId } from '../../../shared/connectors';
 import { withComposerConnector } from '../../../features/enterprise/composer-connectors';
+import { hasConversationInput } from '../../../features/enterprise/conversation-input';
 
 interface Props {
   employees: SiliconEmployee[];
@@ -50,7 +51,8 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const attachmentOps = useRef<AttachmentComposerOperations>(null);
   const mention = useFileMention({ input, text, update: value => { setText(value); setEditorVersion(version => version + 1); }, attachments, attachmentSessionId: attachmentSession?.sessionId, operations: attachmentOps, disabled: busy || speech.busy || attachmentsBusy });
   const employee = employees.find(item => item.id === employeeId);
-  const ready = Boolean(employee && text.trim() && models.includes(settings.modelId)) && !attachmentsBusy && !mention.invalid && !mention.pending;
+  const canSend = Boolean(employee && models.includes(settings.modelId)) && !busy && !speech.busy && !attachmentsBusy
+    && !mention.invalid && !mention.pending && hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId);
   const onPasteEdit = useCallback(({ text: pasted, selectionStart, selectionEnd, editorVersion: pastedVersion }: { text: string; selectionStart: number; selectionEnd: number; editorVersion: number }) => {
     if (pastedVersion !== editorVersion) return false;
     setText(current => `${current.slice(0, selectionStart)}${pasted}${current.slice(selectionEnd)}`);
@@ -58,7 +60,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
     return true;
   }, [editorVersion]);
   const start = () => {
-    if (ready && !busy && !speech.busy) {
+    if (canSend) {
       setSubmitted(true);
       onStart(employeeId, withComposerConnector(mention.submissionText, connectorId), mention.attachments, attachmentSession);
     }
@@ -111,7 +113,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
           />
           <span className="ent-arr-gap" />
           <SpeechInputActions speech={speech} disabled={busy} />
-          <button type="button" className="ent-chat-send" aria-label="开始工作" disabled={!ready || busy || speech.busy} onClick={start}>
+          <button type="button" className="ent-chat-send" aria-label="开始工作" disabled={!canSend} onClick={start}>
             <ArrowUp size={17} aria-hidden />
           </button>
         </div>

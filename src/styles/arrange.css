@@ -362,8 +362,11 @@ textarea.ent-mn-input.tall { min-height: 92px; }
 .ent-attachment-usage { display: inline-flex; align-items: center; gap: 6px; color: var(--ent-ink-2); font-size: 12px; }
 .ent-message-attachments { display: flex; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; gap: 8px; }
 .ent-message-attachment { box-sizing: border-box; display: inline-flex; max-width: min(320px, 100%); min-width: 0; padding: 5px 8px; border: 1px solid var(--arr-card-line); border-radius: 6px; background: var(--ent-panel); color: var(--ent-ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.ent-message-attachment.is-compact { padding: 8px 12px; border-color: transparent; border-radius: 12px; background: var(--ent-brand-soft); color: var(--ent-brand-ink); font-size: 14px; }
 .ent-message-attachment.is-image { width: 280px; flex-direction: column; padding: 0; overflow: hidden; }
 .ent-message-attachment-details { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 4px 7px; }
+.is-compact > .ent-message-attachment-details { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.is-compact > .ent-message-attachment-details > :nth-child(n+3) { grid-column: 2; justify-self: start; }
 .is-image > .ent-message-attachment-details { padding: 8px; }
 .ent-message-attachment-name { min-width: 0; overflow-wrap: anywhere; }
 .is-image .ent-message-attachment-name { flex: 1 0 100%; }

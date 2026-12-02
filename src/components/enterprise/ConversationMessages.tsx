@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, CalendarClock, Clock, Copy, LoaderCircle, Maximize, MessageCircle, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowRight, CalendarClock, Clock, Copy, FileText, LoaderCircle, Maximize, MessageCircle, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
 import { buildConversationReplies, buildConversationTranscript, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
@@ -67,6 +67,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     if (item.kind === 'message') {
       const message = item.message
       if (message.role === 'system') return <p className="ent-talk-sys" key={item.id}>{message.content}</p>
+      const hasText = !!message.content.trim()
       const copyText = (event: React.MouseEvent<HTMLParagraphElement> | React.KeyboardEvent<HTMLParagraphElement>) => {
         if (!message.content.trim()) return
         const paragraph = event.currentTarget
@@ -77,9 +78,9 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         showMenu(event, { label: '复制文本', run: () => navigator.clipboard.writeText(selected || message.content) })
       }
       return <div className="ent-say user" key={item.id}>
-        <p tabIndex={message.content.trim() ? 0 : undefined} onContextMenu={copyText} onKeyDown={copyText}>{message.content}</p>
+        {hasText ? <p tabIndex={0} onContextMenu={copyText} onKeyDown={copyText}>{message.content}</p> : null}
         {message.attachments?.length ? <div className="ent-message-attachments" aria-label="本轮附件">{message.attachments.map(attachment =>
-          <MessageAttachment key={`${work.id}:${attachment.attachmentId}:${attachment.sha256}`} taskId={work.id} attachment={attachment} onCopyMenu={showMenu} />,
+          <MessageAttachment key={`${work.id}:${attachment.attachmentId}:${attachment.sha256}`} taskId={work.id} attachment={attachment} compact={!hasText} onCopyMenu={showMenu} />,
         )}</div> : null}
         <MessageTime createdAt={message.createdAt} today={today} />
       </div>
@@ -207,12 +208,15 @@ function MessageTime({ createdAt, today }: { createdAt: number; today: Date }) {
   </time>
 }
 
-function MessageAttachment({ taskId, attachment, onCopyMenu }: {
+function MessageAttachment({ taskId, attachment, compact, onCopyMenu }: {
   taskId: string
   attachment: NonNullable<WorkMessage['attachments']>[number]
+  compact: boolean
   onCopyMenu: CopyMenuHandler
 }) {
   const isPreviewableImage = ['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mediaType)
+  const compactFile = compact && !isPreviewableImage
+  const FileIcon = compactFile ? FileText : Paperclip
   const wordFormat = /\.(docx?)$/i.exec(attachment.displayName)?.[1]?.toLowerCase()
   const documentRequest = { taskId, attachmentId: attachment.attachmentId, sha256: attachment.sha256 }
   const commands = useFileMenuCommands(documentRequest, attachment.displayName)
@@ -238,7 +242,7 @@ function MessageAttachment({ taskId, attachment, onCopyMenu }: {
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
   }, [taskId, attachment.attachmentId, attachment.sha256, isPreviewableImage, attempt])
 
-  return <span className={`ent-message-attachment${isPreviewableImage ? ' is-image' : ''}`} title={`${attachment.mediaType} · ${attachment.sha256.slice(0, 12)}`}
+  return <span className={`ent-message-attachment${isPreviewableImage ? ' is-image' : compactFile ? ' is-compact' : ''}`} title={compactFile ? attachment.displayName : `${attachment.mediaType} · ${attachment.sha256.slice(0, 12)}`}
     tabIndex={isPreviewableImage ? undefined : 0} {...imageCopyHandlers(onCopyMenu, undefined, commands)}>
     {isPreviewableImage ? <button type="button" className="ent-message-attachment-preview" disabled={!preview && !failed}
       title={failed ? '重新读取图片' : `查看图片：${attachment.displayName}`} aria-label={failed ? '重新读取图片' : `查看图片：${attachment.displayName}`}
@@ -248,10 +252,10 @@ function MessageAttachment({ taskId, attachment, onCopyMenu }: {
         : <span className="ent-message-attachment-placeholder" role="status">{failed ? <RotateCcw size={18} aria-hidden /> : <LoaderCircle size={18} className="ent-spin" aria-hidden />}{failed ? '预览不可用' : '图片加载中…'}</span>}
     </button> : null}
     <span className="ent-message-attachment-details">
-      {!isPreviewableImage ? <Paperclip size={12} aria-hidden /> : null}
+      {!isPreviewableImage ? <FileIcon size={compactFile ? 15 : 12} aria-hidden /> : null}
       <span className="ent-message-attachment-name">{attachment.displayName}</span>
       {isPreviewableImage && attachment.width && attachment.height ? <small>{attachment.width} × {attachment.height}</small> : null}
-      <small>{formatAttachmentBytes(attachment.byteLength)}</small>
+      {!compactFile ? <small>{formatAttachmentBytes(attachment.byteLength)}</small> : null}
       {wordFormat ? <>
         <DocumentPreviewButton {...documentRequest} name={attachment.displayName} format={wordFormat} version={attachment.sha256} />
         <SaveWordCopyButton request={documentRequest} name={attachment.displayName} />

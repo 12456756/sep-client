@@ -23,6 +23,7 @@ import { noKnowledgeSelection } from '../../shared/knowledge-selection';
 import { useConversationQueue } from '../../features/enterprise/use-conversation-queue';
 import { ConversationMessages, ConversationMessagesView } from './ConversationMessages';
 import { withComposerConnector } from '../../features/enterprise/composer-connectors';
+import { conversationDisplayText, hasConversationInput } from '../../features/enterprise/conversation-input';
 import { ContextUsageIndicator } from '../workspace/ContextUsageIndicator';
 import { ModelSelector } from './ModelSelector';
 import { ConversationEmployeePicker } from './ConversationEmployeePicker';
@@ -165,7 +166,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
   const latestMessage = work.messages.at(-1);
   const latestMessageId = latestMessage?.id;
   const latestContent = latestMessage?.content;
-  const hasInitialInput = Boolean(work.goal.trim());
+  const hasInitialInput = Boolean(work.goal.trim() || work.hasInitialAttachments);
   const preparing = (queued.queue.preparing === true || queued.queue.preparing === undefined && hasInitialInput && !work.lastRunId) && work.status === 'arranging' && !work.isActive;
   const unstarted = queued.queue.preparing === false && hasInitialInput && work.status === 'arranging' && !work.isActive && !work.lastRunId;
   const isReplying = work.isActive === true || preparing;
@@ -214,8 +215,10 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
     return () => observer.disconnect();
   }, [savedSession]);
 
+  const canSend = hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId)
+    && !workspace.busy && !queued.busy && !canSkip && !sending && !speech.busy && !attachmentsBusy && !mention.invalid && !mention.pending;
   const send = async () => {
-    if (!draft.trim() || workspace.busy || queued.busy || canSkip || speech.busy || attachmentsBusy || mention.invalid || mention.pending || savedSession.sending) return;
+    if (!canSend || savedSession.sending) return;
     const text = withComposerConnector(mention.submissionText, savedSession.connectorId);
     const fingerprint = JSON.stringify([text, attachmentSession?.sessionId, mention.attachments.map(item => item.attachmentId), knowledge]);
     const messageId = savedSession.beginSend(fingerprint);
@@ -285,8 +288,8 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
         <div className="ent-drawer-foot ent-conversation-foot">
           {queued.queue.items.length > 0 || queued.queue.failed ? <details className="ent-conversation-queue">
             <summary>等待处理 {queued.queue.items.length}/10{queued.queue.paused ? ' · 已暂停' : ''}</summary>
-            {queued.queue.failed ? <p>未完成：{queued.queue.failed.prompt}</p> : null}
-            <ol>{queued.queue.items.map(item => <li key={item.id}><span>{item.prompt}{item.attachmentNames.length ? <small>附件：{item.attachmentNames.join('、')}</small> : null}</span>{work.isActive && !queued.queue.paused ? <button type="button" className="ent-btn sm ghost" disabled={queued.busy} onClick={() => void queued.prioritize(item.id)}>优先执行</button> : null}</li>)}</ol>
+            {queued.queue.failed ? <p>未完成：{conversationDisplayText(queued.queue.failed.prompt, !!queued.queue.failed.attachmentNames.length) || queued.queue.failed.attachmentNames.join('、')}</p> : null}
+            <ol>{queued.queue.items.map(item => <li key={item.id}><span>{conversationDisplayText(item.prompt, !!item.attachmentNames.length)}{item.attachmentNames.length ? <small>附件：{item.attachmentNames.join('、')}</small> : null}</span>{work.isActive && !queued.queue.paused ? <button type="button" className="ent-btn sm ghost" disabled={queued.busy} onClick={() => void queued.prioritize(item.id)}>优先执行</button> : null}</li>)}</ol>
             {!blockedRetry && queued.queue.failed?.recoveryConfirmationRequired ? <p>会话文件已损坏，需要确认后根据任务历史重建上下文。</p> : null}
             {queued.queue.paused && !blockedRetry ? <button type="button" className="ent-btn sm" disabled={queued.busy || work.isActive} onClick={() => void (queued.queue.failed?.recoveryConfirmationRequired ? queued.recover() : queued.resume())}>{queued.queue.failed?.recoveryConfirmationRequired ? '重建会话并继续' : queued.queue.failed || !skipped && work.status === 'failed' ? '重试并继续' : '继续处理'}</button> : null}
             {over ? <button type="button" className="ent-btn sm ghost" disabled={workspace.busy} onClick={() => void workspace.stopWork(work.id, '用户终止了这项工作')}>终止</button> : null}
@@ -345,7 +348,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
                   )}
                   <ContextUsageIndicator taskId={work.id} scopeKey={workspace.attachmentScopeKey} />
                   <SpeechInputActions speech={speech} disabled={workspace.busy} />
-                  <button type="button" className="ent-ask-send" onClick={send} disabled={!draft.trim() || workspace.busy || queued.busy || canSkip || sending || speech.busy || attachmentsBusy || mention.invalid || mention.pending} aria-label="发送">
+                  <button type="button" className="ent-ask-send" onClick={send} disabled={!canSend} aria-label="发送">
                     <Send size={15} aria-hidden />
                   </button>
                 </div>

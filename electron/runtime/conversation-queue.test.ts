@@ -594,6 +594,8 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
   await manager.initialize(); await manager.setCurrentUser(scope.memberId, scope.enterpriseId)
   const task = await manager.createTask('queue', 'initial', join(root, 'workspace'), 'employee')
   const started: string[] = [], disposed: string[] = []
+  const attachmentOnlyRef = { attachmentId: 'attachment-two', sha256: 'b'.repeat(64) }
+  const attachmentOnly = { ...attachmentOnlyRef, displayName: 'clip.mp4', mediaType: 'video/mp4', byteLength: 16, extractionStatus: 'not-required' }
   const inputRefs: unknown[] = []
   const gates = new Map<string, () => void>()
   let failOne = true
@@ -602,7 +604,10 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
     attachmentInputs: {
       async describeTaskInputs() { return [] },
-      async resolveTaskInputs(_scope, _taskId, refs) { inputRefs.push(structuredClone(refs)); return { attachments: [], images: [], digest: '' } },
+      async resolveTaskInputs(_scope, _taskId, refs) {
+        inputRefs.push(structuredClone(refs))
+        return { attachments: refs.some(ref => 'attachmentId' in ref && ref.attachmentId === attachmentOnlyRef.attachmentId) ? [attachmentOnly] : [], images: [], digest: '' }
+      },
       async resolvePlannerMaterials() { return [] },
     },
     onConversationSettled: (id, runId) => queue.settled(id, runId),
@@ -614,6 +619,7 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
       return { async run(prompt) {
         if (started.length) assert.equal(disposed.length, started.length, 'previous worker must be disposed before next starts')
         const userPrompt = prompt.split('\n\n【', 1)[0]!
+        if (id === 'message-two') assert.match(prompt, /【本轮输入】用户只发送了附件/)
         started.push(userPrompt)
         await mkdir(options.context.sessionDir, { recursive: true })
         const file = join(options.context.sessionDir, 'session.jsonl')
@@ -634,9 +640,9 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     await runtime.executeTask(task.id, { conversation: true })
     await waitFor(() => started.length === 1)
     const firstRefs = [{ attachmentId: 'attachment-one', sha256: 'a'.repeat(64) }]
-    const secondRefs = [{ attachmentId: 'attachment-two', sha256: 'b'.repeat(64) }]
+    const secondRefs = [attachmentOnlyRef]
     await queue.enqueue(task.id, { id: 'message-one', prompt: 'one' }, async () => ({ knowledge: { mode: 'none', knowledgeBaseIds: [] }, attachmentRefs: firstRefs }))
-    await queue.enqueue(task.id, { id: 'message-two', prompt: 'two' }, async () => ({ attachmentRefs: secondRefs }))
+    await queue.enqueue(task.id, { id: 'message-two', prompt: '' }, async () => ({ attachmentRefs: secondRefs, attachmentNames: [attachmentOnly.displayName] }))
     assert.deepEqual(started, ['initial'])
     assert.equal((await manager.getTask(task.id))?.status, 'running', 'enqueue must never reset the current run state')
     gates.get((await manager.getTask(task.id))!.activeRunId!)!()
@@ -651,8 +657,12 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     assert.deepEqual((await runs.get(scope, task.id, retryRun))?.knowledge, { mode: 'none', knowledgeBaseIds: [] })
     gates.get(retryRun)!()
     await waitFor(() => started.length === 4)
-    assert.deepEqual(started, ['initial', 'one', 'one', 'two'])
+    assert.deepEqual(started, ['initial', 'one', 'one', ''])
     assert.deepEqual(inputRefs, [firstRefs, firstRefs, secondRefs], 'each turn and retry must use its own immutable attachment references')
+    const persisted = await new ConversationContextStore(runs.getTaskDir(scope, task.id)).listMessages()
+    const uploaded = persisted.find(message => message.role === 'user' && message.runId === 'message-two')
+    assert.equal(uploaded?.content, '')
+    assert.deepEqual(uploaded?.attachmentRefs, secondRefs)
     const stop = () => runtime.cancelTask(task.id)
     await queue.enqueue(task.id, { id: 'message-three', prompt: 'three' }, async () => ({}))
     const confirmation = await queue.cancel(task.id, stop, null)
