@@ -135,6 +135,35 @@ function renderWithFeedback(element: React.ReactElement) {
   }
 }
 
+test('shows only the time on the current local day across midnight and years', t => {
+  const requestAt = new Date(2025, 11, 31, 23, 58)
+  const replyAt = new Date(2026, 0, 1, 0, 4)
+  const nextAt = new Date(2026, 0, 1, 0, 6)
+  const messages: WorkMessage[] = [
+    { id: 'request', role: 'user', content: 'Question', runId: 'run-a', createdAt: requestAt.getTime() },
+    { id: 'reply', role: 'employee', content: 'Answer', runId: 'run-a', createdAt: replyAt.getTime() },
+    { id: 'system', role: 'system', content: 'Notice', createdAt: replyAt.getTime() },
+    { id: 'next', role: 'user', content: 'Next question', runId: 'run-b', createdAt: nextAt.getTime() },
+  ]
+  const timestamps = () => [...renderMessages(messages, false, 'run-b')
+    .matchAll(/<time class="ent-message-time" dateTime="([^"]+)">([^<]+)<\/time>/g)]
+    .map(([, dateTime, label]) => [dateTime, label])
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2025, 11, 31, 23, 59) })
+  assert.deepEqual(timestamps(), [
+    [requestAt.toISOString(), '23:58'],
+    [replyAt.toISOString(), '2026/01/01 00:04'],
+    [nextAt.toISOString(), '2026/01/01 00:06'],
+    [nextAt.toISOString(), '2026/01/01 00:06'],
+  ])
+  t.mock.timers.setTime(new Date(2026, 0, 1, 0, 7).getTime())
+  assert.deepEqual(timestamps(), [
+    [requestAt.toISOString(), '2025/12/31 23:58'],
+    [replyAt.toISOString(), '00:04'],
+    [nextAt.toISOString(), '00:06'],
+    [nextAt.toISOString(), '00:06'],
+  ])
+})
+
 test('renders the employee immediately after the request while no execution data is available', () => {
   const html = renderMessages([{ id: 'user', role: 'user', content: '分析市场', createdAt: 1 }], true)
   assert.ok(html.indexOf('分析市场') < html.indexOf('电商分析师'))

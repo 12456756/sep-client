@@ -52,6 +52,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
   onExportDiagnostic?: ElectronAPI['exportWorkDiagnostic']
 }) {
   const { showMenu, menu } = useContentCopy()
+  const today = new Date(useLocalDayStart())
   const items = buildConversationReplies(work, preparing)
   const results = groupConversationResults(work, items, media)
   const byRun = new Map(runs.map(run => [run.runId, run]))
@@ -80,7 +81,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         {message.attachments?.length ? <div className="ent-message-attachments" aria-label="本轮附件">{message.attachments.map(attachment =>
           <MessageAttachment key={`${work.id}:${attachment.attachmentId}:${attachment.sha256}`} taskId={work.id} attachment={attachment} onCopyMenu={showMenu} />,
         )}</div> : null}
-        <MessageTime message={message} />
+        <MessageTime createdAt={message.createdAt} today={today} />
       </div>
     }
     const first = item.messages[0]
@@ -112,7 +113,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
-      <MessageTime message={{ createdAt: first?.createdAt ?? item.createdAt }} />
+      <MessageTime createdAt={first?.createdAt ?? item.createdAt} today={today} />
     </div>
   })}<ConversationResultCards taskId={work.id} results={results.get('unassigned')} />
     {menu}
@@ -167,9 +168,42 @@ function ConversationResultCards({ taskId, results }: { taskId: string; results?
   </div>
 }
 
-function MessageTime({ message }: { message: Pick<WorkMessage, 'createdAt'> }) {
-  return <time className="ent-message-time" dateTime={new Date(message.createdAt).toISOString()}>
-    {new Date(message.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+function useLocalDayStart() {
+  const [dayStart, setDayStart] = useState(() => new Date().setHours(0, 0, 0, 0))
+  useEffect(() => {
+    let timer: number | undefined
+    const refresh = () => {
+      window.clearTimeout(timer)
+      const now = new Date()
+      const nextDayStart = new Date(now).setHours(24, 0, 0, 0)
+      timer = window.setTimeout(refresh, nextDayStart - now.getTime())
+      setDayStart(now.setHours(0, 0, 0, 0))
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+  return dayStart
+}
+
+const compactMessageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+const fullMessageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+
+function MessageTime({ createdAt, today }: { createdAt: number; today: Date }) {
+  const date = new Date(createdAt)
+  const isToday = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+  return <time className="ent-message-time" dateTime={date.toISOString()}>
+    {(isToday ? compactMessageTimeFormat : fullMessageTimeFormat).format(date)}
   </time>
 }
 
