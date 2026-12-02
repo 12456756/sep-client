@@ -120,6 +120,11 @@ export class QQMailWorkspaceRuntime implements ConnectorRuntimePort {
           const request = qqMailRequest(args)
           if (request.method === 'message.send' || request.method === 'message.reply') return {
             identity: [request.method, request.data],
+            replayIdentity: [record.credentials.email, request.method, JSON.stringify([...request.data.to].sort()), request.data.text,
+              ...(request.method === 'message.send'
+                ? [JSON.stringify([...(request.data.cc ?? [])].sort()), request.data.subject]
+                // IMAP binds a reply to the original message by mailbox, UIDVALIDITY and UID.
+                : [request.data.folder, request.data.uid_validity, String(request.data.uid)])],
             ...(request.method === 'message.send' && request.data.to.length === 1 && !request.data.cc?.length ? { target: request.data.to[0] } : {}),
           }
         } catch { /* The connector validates the actual command at execution. */ }

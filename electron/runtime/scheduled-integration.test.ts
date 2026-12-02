@@ -151,7 +151,8 @@ for (const scenario of ['saved', 'recover-save', 'recover-receipt', 'save-failed
     }
     assert.equal(workers, startsWorker ? 1 : 0)
     assert.equal(gateway.calls.submit.length, completes || needsReview ? 1 : 0)
-    assert.equal(occurrence.status, completes ? 'completed' : needsReview ? 'review' : 'failed', JSON.stringify(occurrence.error))
+    assert.equal(occurrence.status, completes ? 'completed' : 'failed', JSON.stringify(occurrence.error))
+    assert.equal(occurrence.error?.outcomeUncertain === true, needsReview)
     if (completes) {
       const task = (await tasks.getTask(occurrence.taskId))!
       assert.equal(task.subscriptionId, null)
@@ -376,7 +377,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const unknown = mode === 'unknown'
     const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED' : undefined
     const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only', 'redirect-log-only'].includes(mode) || !!warningCode
-    assert.equal(occurrence.status, completed ? 'completed' : unknown ? 'review' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
+    assert.equal(occurrence.status, completed ? 'completed' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
+    assert.equal(occurrence.error?.outcomeUncertain === true, unknown)
     if (boundWorkspace) {
       assert.equal(occurrence.input.workspaceIdentity, boundWorkspace.identity)
       assert.equal((await workPlans.get(scope, occurrence.taskId))?.scheduledOrigin?.localOnly, undefined)
@@ -681,7 +683,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     while (Date.now() < deadline) {
       const task = await tasks.getTask(occurrence.taskId)
       const current = (await service.list()).occurrences[0]
-      if (current?.status === 'review') break
+      if (current?.status === 'failed') break
       if (task && ['completed', 'failed'].includes(task.status) && !task.activeRunId) break
       await new Promise(resolve => setTimeout(resolve, 20))
     }
@@ -695,7 +697,8 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     }
     await service.scan()
     occurrence = (await service.list()).occurrences[0]
-    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : 'failed')
+    if (mode === 'admission-uncertain' || mode === 'publication-interrupted') assert.equal(occurrence.error?.outcomeUncertain, true)
     if (unattendedWrite) {
       const task = await tasks.getTask(occurrence.taskId)
       const workDir = join(workspaceRoot, `scheduled-${occurrence.id}`)

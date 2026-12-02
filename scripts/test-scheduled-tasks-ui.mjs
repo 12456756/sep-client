@@ -28,7 +28,7 @@ import './src/styles/enterprise.css';
 import './src/styles/arrange.css';
 import './src/styles/scheduled-tasks.css';
 const data = { definitions: [], occurrences: [], creations: [], schedulerState: 'running' };
-const counters = { create: 0, edit: 0, plan: 0, acknowledge: 0, check: 0, interpret: 0 };
+const counters = { create: 0, edit: 0, plan: 0, check: 0, interpret: 0 };
 window.testData = data; window.counters = counters;
 window.creationCalls = []; window.lostResponse = false; window.workScheduleCalls = []; window.loseWorkResponse = false;
 const copy = value => structuredClone(value);
@@ -111,7 +111,6 @@ window.electronAPI = {
  async pauseScheduledTask(value) { return change(value, item => { item.enabled = false; item.nextRunAt = null; item.pausedAt = Date.now(); }); },
  async deleteScheduledTask(value) { return change(value, item => { item.deleted = true; item.enabled = false; item.nextRunAt = null; item.pausedAt = null; }); },
  async checkScheduledRun(id) { counters.check++; data.occurrences.find(run => run.id === id).status = 'pending'; return {success: true}; },
- async acknowledgeScheduledRun(value) { counters.acknowledge++; if (value.confirmed !== true) throw Error('missing acknowledgement'); const run = data.occurrences.find(run => run.id === value.id); run.status = 'cancelled'; run.finishedAt = Date.now(); return {success: true}; },
  async cancelScheduledRun(id) { data.occurrences.find(run => run.id === id).status = 'cancelled'; return {success: true}; },
  async resumeScheduledTasks() { data.schedulerState = 'running'; return {success: true}; },
  async prepareDefaultWorkspaceDirectory() { return window.electronAPI.getDefaultWorkspaceDirectory(); },
@@ -128,7 +127,8 @@ window.seedRun = status => {
  const item = data.definitions[0]; item.enabled = false; item.nextRunAt = null;
  data.occurrences = [{id: 'run-' + status, definitionId: item.id, revision: item.revision, scheduledAt: item.input.scheduledAt, input: copy(item.input), plan: copy(item.plan), taskId: 'work', status,
  firstEligibleAt: Date.now(), startDeadline: Date.now()+3600000, startedAt: Date.now(), finishedAt: null, nextRetryAt: null, stopReason: null,
- error: {code: 'EXECUTION_UNCERTAIN', message: '执行中断，请核查', action: 'review'}, attempts: [{id: 'attempt', number: 1, startedAt: Date.now(), finishedAt: null, status: 'admitted', error: null}]}];
+ error: status === 'failed' ? {code: 'EXECUTION_UNCERTAIN', message: '执行已中断或结果无法确认，本次未自动重跑。', action: 'fail', outcomeUncertain: true} : null,
+ attempts: [{id: 'attempt', number: 1, startedAt: Date.now(), finishedAt: null, status: 'admitted', error: null}]}];
 };
 function App() {
  const dark = new URLSearchParams(window.location.search).has('dark');
@@ -348,6 +348,8 @@ try {
         window.testData.definitions[0].input.scheduledAt = Date.now() - 3600000
         window.seedRun('failed')
         const failed = window.testData.occurrences[0]
+        window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-uncertain', taskId: 'uncertain-work',
+          scheduledAt: failed.scheduledAt - 2 * 3600000, finishedAt: Date.now() })
         failed.error = { code: 'EXECUTION_FAILED', message: '文件交付失败', action: 'fail' }
         window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-cancelled', taskId: 'cancelled-work',
           status: 'cancelled', scheduledAt: failed.scheduledAt - 3600000, finishedAt: Date.now(),
@@ -384,12 +386,19 @@ try {
       await page.getByRole('tabpanel', { name: '执行记录', exact: true }).getByText('执行失败', { exact: true }).first().waitFor()
       const runList = page.getByRole('group', { name: '执行时间点', exact: true })
       const details = page.getByRole('region', { name: '本次执行详情', exact: true })
-      for (const [status, sourceRunId] of [['执行失败', 'run-failed'], ['已取消', 'run-cancelled']]) {
-        const source = runList.getByRole('button', { name: new RegExp(status) })
+      const failedRuns = runList.getByRole('button', { name: /执行失败/ })
+      await failedRuns.last().click()
+      await details.getByText('执行已中断或结果无法确认，本次未自动重跑。', { exact: true }).waitFor()
+      for (const name of ['核查后关闭本次执行', '停止本次执行']) {
+        assert.equal(await details.getByRole('button', { name, exact: true }).count(), 0)
+      }
+      for (const [source, sourceRunId] of [[failedRuns.last(), 'run-uncertain'], [failedRuns.first(), 'run-failed'], [runList.getByRole('button', { name: /已取消/ }), 'run-cancelled']]) {
         await source.click()
+        assert.equal(await details.getByRole('button', { name: '停止本次执行', exact: true }).count(), 0)
         await details.getByRole('button', { name: '立即重试', exact: true }).click()
         await details.getByRole('heading', { name: /手动重试/ }).waitFor()
         await details.getByText('等待执行', { exact: true }).waitFor()
+        await details.getByRole('button', { name: '停止本次执行', exact: true }).waitFor()
         assert.match(await runList.getByRole('button').first().textContent(), /手动重试/)
         assert.equal(await runList.getByRole('button').first().getAttribute('aria-pressed'), 'true')
         assert.equal(await page.evaluate(() => window.testData.occurrences.at(-1).manualRetry.sourceRunId), sourceRunId)
@@ -746,19 +755,18 @@ try {
     await page.getByLabel('任务名称', { exact: true }).fill('新的行业周报')
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.getByRole('button', { name: '确认计划并启用', exact: true }).waitFor()
-    assert.deepEqual(await page.evaluate(() => ({ count: window.testData.definitions.length, ...window.counters })), { count: 1, create: 1, edit: 1, plan: 1, acknowledge: 0, check: 0, interpret: 3 })
+    assert.deepEqual(await page.evaluate(() => ({ count: window.testData.definitions.length, ...window.counters })), { count: 1, create: 1, edit: 1, plan: 1, check: 0, interpret: 3 })
     assert.equal(await page.evaluate(() => window.testData.definitions[0].input.recurrence.expression), '30 9 1,15,30 * *')
-    await page.evaluate(() => window.seedRun('review'))
+    await page.evaluate(() => window.seedRun('failed'))
     await page.getByRole('button', { name: '返回首页', exact: true }).click()
     await page.getByRole('region', { name: '已启用的定时任务', exact: true }).waitFor()
     await page.locator('.ent-sch-nav-task').click()
-    await page.getByRole('button', { name: '核查后关闭本次执行', exact: true }).waitFor()
-    assert.equal(await page.getByRole('button', { name: '重新检查执行条件', exact: true }).count(), 0)
-    await page.getByRole('button', { name: '核查后关闭本次执行', exact: true }).click()
-    assert.equal(await page.evaluate(() => window.counters.acknowledge), 0)
-    await page.getByRole('button', { name: '已核查，关闭记录', exact: true }).click()
-    await page.getByRole('button', { name: '核查后关闭本次执行', exact: true }).waitFor({ state: 'detached' })
-    assert.equal(await page.evaluate(() => window.counters.acknowledge), 1)
+    const failedDetails = page.getByRole('region', { name: '本次执行详情', exact: true })
+    await failedDetails.getByText('执行已中断或结果无法确认，本次未自动重跑。', { exact: true }).waitFor()
+    for (const name of ['核查后关闭本次执行', '停止本次执行', '重新检查执行条件']) {
+      assert.equal(await failedDetails.getByRole('button', { name, exact: true }).count(), 0)
+    }
+    assert.equal(await failedDetails.getByRole('button', { name: '立即重试', exact: true }).isEnabled(), true)
     await page.locator('.ent-sch-main-pane').evaluate(element => { element.scrollTop = 0 })
     await page.screenshot({ path: resolve(screenshots, `history-${viewport.width}.png`), fullPage: true })
     const overflows = await page.locator('.ent-scheduled').evaluate(element => {

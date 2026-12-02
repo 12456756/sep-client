@@ -8,9 +8,11 @@ import { INVOKE_CHANNELS } from './channels'
 import * as knowledgeSelection from '../../src/shared/knowledge-selection'
 import * as arrangementInput from '../../src/shared/arrangement-input'
 import * as attachmentContracts from '../../src/shared/attachment-contracts'
+import * as conversationQueue from '../../src/shared/conversation-queue'
 
 interface TestRoute {
   channel: string
+  trustedMainFrame?: boolean
   schema: z.ZodType
   handle(ctx: unknown, input: unknown): Promise<unknown>
 }
@@ -24,11 +26,12 @@ function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS): Tes
     '../channels': { INVOKE_CHANNELS },
     '../router': {
       NO_INPUT: z.undefined(),
-      route: (channel: string, schema: z.ZodType, handle: TestRoute['handle']) => ({ channel, schema, handle }),
+      route: (channel: string, schema: z.ZodType, handle: TestRoute['handle'], options?: Pick<TestRoute, 'trustedMainFrame'>) => ({ channel, schema, handle, ...options }),
     },
     '../../../src/shared/attachment-contracts': attachmentContracts,
     '../../../src/shared/knowledge-selection': knowledgeSelection,
     '../../../src/shared/arrangement-input': arrangementInput,
+    '../../../src/shared/conversation-queue': conversationQueue,
   }
   runInNewContext(compiled, { exports, require: (name: string) => {
     assert.ok(name in imports, `unexpected route dependency: ${name}`)
@@ -49,15 +52,23 @@ describe('task detail update IPC', () => {
   })
   it('validates rerun request identity and returns the newly created execution', async () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_RERUN)
+    assert.equal(route.trustedMainFrame, true)
     for (const input of ['task-a', { taskId: 'task-a' }, { taskId: '../task', requestId: 'request' },
       { taskId: 'task-a', requestId: '' }, { taskId: 'task-a', requestId: 'request', plan: {} }]) {
       assert.equal(route.schema.safeParse(input).success, false)
     }
     const calls: unknown[][] = []
-    const result = await route.handle({ tasks: { async rerun(...args: unknown[]) { calls.push(args); return { id: 'task-b' } } } },
+    const result = await route.handle({ tasks: { async rerun(...args: unknown[]) { calls.push(args); return { task: { id: 'task-b' } } } } },
       route.schema.parse({ taskId: 'task-a', requestId: 'request' }))
     assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['task-a', 'request']])
     assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, task: { id: 'task-b' } })
+  })
+  it('returns the scheduled retry entry without claiming that a work record was created', async () => {
+    const route = updateRoute(INVOKE_CHANNELS.TASK_RERUN)
+    const scheduledRetry = { definitionId: 'schedule', runId: 'retry' }
+    const result = await route.handle({ tasks: { async rerun() { return { scheduledRetry } } } },
+      route.schema.parse({ taskId: 'task-a', requestId: 'request' }))
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, scheduledRetry })
   })
   it('keeps single-task deletion compatible and routes grouped deletion explicitly', async () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_DELETE)

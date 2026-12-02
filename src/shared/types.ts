@@ -142,6 +142,8 @@ export interface ClientTask {
 
 export type TaskReadView = ClientTask & { workType: WorkTypeReadResult }
 
+export type RerunTaskOutcome = { task: TaskReadView } | { scheduledRetry: { definitionId: string; runId: string } }
+
 export type ClientTaskRunOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'stopped' | 'interrupted'
 
 /** Renderer-safe summary of one persisted execution attempt. */

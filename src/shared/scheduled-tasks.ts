@@ -76,11 +76,12 @@ const scheduledDingTalkActionSchema = z.custom<ScheduledDingTalkAction>(value =>
   typeof value === 'string' && Object.hasOwn(scheduledDingTalkActionLabels, value))
 export const scheduledOperationSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/), tool: z.string().max(120),
+  replayKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   dingTalkAction: scheduledDingTalkActionSchema.optional(),
   status: z.enum(['submitting', 'succeeded', 'failed', 'unknown', 'not-executed']),
   target: z.string().max(256).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u).optional(),
   receipt: z.string().max(256).optional(),
-  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'browser-redirect-unverified']).optional(),
+  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'browser-redirect-unverified']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>
 export const scheduledClientImagesSchema = z.object({
@@ -193,6 +194,7 @@ export type ScheduledWorkPlan = EmployeeWorkPlan | ArrangementWorkPlan
 export type ScheduledRunStatus = 'pending' | 'preparing' | 'launching' | 'running' | 'waiting_approval' | 'waiting_retry' | 'waiting_auth' | 'blocked' | 'review' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'missed'
 export const scheduledIssueSchema = z.object({ code: z.string(), message: z.string(),
   action: z.enum(['retry', 'auth', 'blocked', 'review', 'fail', 'warn']), retryAfterMs: z.number().positive().optional(),
+  outcomeUncertain: z.literal(true).optional(),
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
 export interface ScheduledDefinition {
@@ -206,7 +208,8 @@ export interface ScheduledAttempt {
   id: string; number: number; startedAt: number; finishedAt: number | null
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
-export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive() }).strict()
+export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive(),
+  kind: z.literal('rerun').optional() }).strict()
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {

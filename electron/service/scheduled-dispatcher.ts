@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ScheduledIssue, ScheduledOccurrence, ScheduledRunStatus, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage, scheduledManualRetryQueuedCode } from '../../src/shared/scheduled-tasks'
+import { scheduledRunOutcomeUncertain, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { classifyScheduledError } from '../domain/scheduled-task'
@@ -11,16 +12,24 @@ import { scheduledEffectsAuthorized } from './scheduled-operations'
 
 const log = logger.child('scheduled-dispatcher')
 const active = new Set<ScheduledRunStatus>(['preparing', 'launching', 'running', 'waiting_approval', 'cancelling'])
-const terminal = new Set<ScheduledRunStatus>(['completed', 'failed', 'cancelled', 'timed_out', 'missed'])
-const interactionUnavailable: ScheduledIssue = {
-  code: 'SCHEDULED_INTERACTION_UNAVAILABLE', action: 'review', message: '本次执行遇到需要人工确认的步骤，已停止等待且不会自动重跑。请核查已完成的步骤。',
+const cleanupIntervalMs = 30_000
+const executionUncertain: ScheduledIssue = {
+  code: 'EXECUTION_UNCERTAIN', action: 'fail', outcomeUncertain: true, message: '执行已中断或结果无法确认，本次未自动重跑。',
 }
+const interactionUnavailable: ScheduledIssue = {
+  code: 'SCHEDULED_INTERACTION_UNAVAILABLE', action: 'fail', outcomeUncertain: true, message: '本次执行遇到需要人工确认的步骤，已停止执行，未自动重跑。',
+}
+const isLegacyReview = (run: ScheduledOccurrence) => run.status === 'review' || run.error?.action === 'review' || run.attempts.some(attempt => attempt.error?.action === 'review')
+const convertLegacyIssue = (issue: ScheduledIssue): ScheduledIssue => ({ code: issue.code,
+  message: issue.code === interactionUnavailable.code ? interactionUnavailable.message : executionUncertain.message,
+  action: 'fail', outcomeUncertain: true })
 export interface ScheduledRunnerPort {
   prepare(run: ScheduledOccurrence, guard: () => void): Promise<void>
   launch(run: ScheduledOccurrence, guard: () => void): Promise<void>
   inspect(run: ScheduledOccurrence): Promise<{ state: 'pending' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'interrupted' | 'missing'; error?: ScheduledIssue }>
   cancel(run: ScheduledOccurrence): Promise<void>
   conflicts?(left: ScheduledOccurrence, right: ScheduledOccurrence): Promise<boolean>
+  hasActiveExecution?(run: ScheduledOccurrence): Promise<boolean>
 }
 export interface ScheduledRunIntent { expectedStatus: ScheduledRunStatus; expectedAttemptId?: string; guard(): void }
 /** Only the adapter can certify that the failed call never admitted an Agent. */
@@ -29,6 +38,8 @@ export class BeforeScheduledAdmissionError extends Error {
 }
 export class ScheduledDispatcher {
   private readonly admissions = new Map<string, { cancelled: boolean }>()
+  private readonly cleanups = new Map<string, { retryAt: number; pending: boolean }>()
+  private nextCleanupAt: number | null = null
   constructor(private readonly repository: ScheduledRepository, private readonly runner: ScheduledRunnerPort,
     private readonly now: () => number, private readonly scope: () => TaskOwnerScope | null) {}
   private assertScope(scope: TaskOwnerScope): void {
@@ -51,7 +62,18 @@ export class ScheduledDispatcher {
     return run
   }
   async recover(scope: TaskOwnerScope): Promise<void> {
-    for (const run of (await this.repository.read(scope)).occurrences) {
+    let snapshot = await this.repository.read(scope)
+    if (snapshot.occurrences.some(isLegacyReview)) snapshot = await this.repository.update(scope, data => {
+      this.assertScope(scope)
+      for (const run of data.occurrences.filter(isLegacyReview)) {
+        if (run.status === 'review' || run.status === 'failed' && run.error?.action === 'review') {
+          this.markUncertain(run, run.error ? convertLegacyIssue(run.error) : executionUncertain)
+        } else if (run.error?.action === 'review') run.error = convertLegacyIssue(run.error)
+        for (const attempt of run.attempts) if (attempt.error?.action === 'review') attempt.error = convertLegacyIssue(attempt.error)
+      }
+      return data
+    })
+    for (const run of snapshot.occurrences) {
       if (run.status === 'preparing' || run.status === 'waiting_auth') {
         log.warn('========== [SCHEDULED TASK] RECOVERY REQUEUE ==========', {
           scheduledTaskId: run.definitionId, occurrenceId: run.id, taskId: run.taskId, previousStatus: run.status,
@@ -70,7 +92,7 @@ export class ScheduledDispatcher {
           if (result.state === 'completed') await this.finish(scope, run.id, 'completed', result.error?.action === 'warn' ? result.error : undefined)
           else if (result.state === 'failed') await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error)
           else if (result.state === 'waiting_approval') await this.stopForInteraction(scope, run)
-          else await this.review(scope, run.id, result.error)
+          else await this.failUncertain(scope, run.id, result.error)
         } else await this.reconcile(scope, run)
       }
     }
@@ -79,6 +101,7 @@ export class ScheduledDispatcher {
     let data = await this.repository.read(scope)
     for (const run of data.occurrences.filter(item => active.has(item.status))) { guard(); await this.reconcile(scope, run) }
     data = await this.repository.read(scope)
+    const liveFailures = await this.cleanUpFailedExecutions(data.occurrences, guard)
     let earlierQueued = false
     for (const run of data.occurrences.filter(item => ['pending', 'waiting_retry', 'waiting_auth', 'blocked'].includes(item.status))) {
       guard()
@@ -90,17 +113,19 @@ export class ScheduledDispatcher {
       if (['waiting_auth', 'blocked'].includes(run.status)) continue
       const manualWaitingForQueue = run.manualRetry && run.error?.code === scheduledManualRetryQueuedCode && run.status === 'waiting_retry'
       if (!manualWaitingForQueue && run.nextRetryAt !== null && run.nextRetryAt > this.now()) { earlierQueued = true; continue }
-      // One scheduled execution at a time; uncertain work keeps only its resource reservation.
+      // Only a live execution can continue to reserve the workspace of a failed occurrence.
       let occupied = (Boolean(run.manualRetry) && earlierQueued) || data.occurrences.some(item => item.id !== run.id && active.has(item.status))
-      if (!occupied) for (const uncertain of data.occurrences.filter(item => item.id !== run.id && item.status === 'review')) {
-        if (!this.runner.conflicts || await this.runner.conflicts(uncertain, run)) { occupied = true; break }
+      if (!occupied) for (const uncertain of liveFailures) {
+        if (this.runner.conflicts && !await this.runner.conflicts(uncertain, run)) continue
+        occupied = true
+        break
       }
       guard()
       if (occupied) {
         await this.change(scope, run.id, item => {
           if (!['pending', 'waiting_retry'].includes(item.status)) return
           item.status = 'waiting_retry'; item.nextRetryAt = Math.min(this.now() + 30000, item.startDeadline)
-          item.error = { code: run.manualRetry ? scheduledManualRetryQueuedCode : 'CONFLICT', message: '等待其他任务结束或不确定操作完成核查。', action: 'retry' }
+          item.error = { code: run.manualRetry ? scheduledManualRetryQueuedCode : 'CONFLICT', message: '等待其他任务结束。', action: 'retry' }
         })
         earlierQueued = true
         continue
@@ -110,7 +135,8 @@ export class ScheduledDispatcher {
         if (!['pending', 'waiting_retry'].includes(item.status)) return
         if (item.manualRetry && !scheduledEffectsAuthorized(item, current.definitions.find(definition => definition.id === item.definitionId))) {
           item.status = 'cancelled'; item.finishedAt = this.now(); item.nextRetryAt = null
-          item.error = { code: 'SCHEDULE_CHANGED', message: '定时任务配置已变化，本次手动重试已取消。', action: 'blocked' }
+          item.error = { code: 'SCHEDULE_CHANGED', message: item.manualRetry.kind === 'rerun'
+            ? '定时任务配置已变化，本次重新执行已取消。' : '定时任务配置已变化，本次手动重试已取消。', action: 'blocked' }
           return
         }
         item.status = 'preparing'; item.error = null; item.nextRetryAt = null
@@ -146,11 +172,17 @@ export class ScheduledDispatcher {
           let expired = false
           const admission = { cancelled: false }
           this.admissions.set(run.id, admission)
-          try { await withTimeout(this.runner.launch(launch, () => { guard(); if (expired || admission.cancelled) throw new AppError('INVALID_STATE') }), 60000, 'scheduled-admission') }
-          finally { expired = true; this.admissions.delete(run.id) }
+          const launching = Promise.resolve().then(() => this.runner.launch(launch, () => {
+            guard(); if (expired || admission.cancelled) throw new AppError('INVALID_STATE')
+          })).finally(() => {
+            if (this.admissions.get(run.id) === admission) this.admissions.delete(run.id)
+          })
+          // A timed-out admission may still be committing its runtime record.
+          try { await withTimeout(launching, 60000, 'scheduled-admission') }
+          finally { expired = true }
         } catch (error) {
           if (error instanceof BeforeScheduledAdmissionError) throw error.failure
-          await this.review(scope, run.id)
+          await this.failUncertain(scope, run.id)
           return
         }
         guard()
@@ -180,13 +212,49 @@ export class ScheduledDispatcher {
             item.status = 'waiting_retry'; item.nextRetryAt = this.now() + Math.ceil(delay)
           } else if (issue.action === 'auth') item.status = 'waiting_auth'
           else if (issue.action === 'blocked') item.status = 'blocked'
-          else if (issue.action === 'review') item.status = 'review'
-          else { item.status = 'failed'; item.finishedAt = this.now() }
+          else { item.status = 'failed'; item.finishedAt = attempt.finishedAt; item.nextRetryAt = null }
         })
       }
       return
     }
   }
+  cleanupDeadline(): number | null { return this.nextCleanupAt }
+
+  private async cleanUpFailedExecutions(runs: readonly ScheduledOccurrence[], guard: () => void): Promise<ScheduledOccurrence[]> {
+    const live: ScheduledOccurrence[] = []
+    const tracked = new Set<string>()
+    this.nextCleanupAt = null
+    for (const run of runs) {
+      if (!terminalScheduledRuns.has(run.status) || !scheduledRunOutcomeUncertain(run)) continue
+      guard()
+      const executing = await this.runner.hasActiveExecution?.(run)
+      guard()
+      const admitting = this.admissions.has(run.id)
+      if (executing === false && !admitting) continue
+      live.push(run)
+      if (!executing && !admitting) continue
+      const key = run.taskId
+      tracked.add(key)
+      let cleanup = this.cleanups.get(key)
+      if (!cleanup) {
+        cleanup = { retryAt: this.now(), pending: false }
+        this.cleanups.set(key, cleanup)
+      }
+      if (executing && !cleanup.pending && cleanup.retryAt <= this.now()) {
+        const attempt = cleanup
+        attempt.pending = true
+        // Do not hold the scheduler scan open while waiting for the runtime to stop.
+        void this.runner.cancel(run).catch(() => {
+          log.warn('scheduled execution cleanup failed; will retry', { occurrenceId: run.id, taskId: run.taskId })
+        }).finally(() => { attempt.pending = false; attempt.retryAt = this.now() + cleanupIntervalMs })
+      }
+      const next = cleanup.pending || !executing ? this.now() + cleanupIntervalMs : cleanup.retryAt
+      this.nextCleanupAt = Math.min(this.nextCleanupAt ?? next, next)
+    }
+    for (const id of this.cleanups.keys()) if (!tracked.has(id)) this.cleanups.delete(id)
+    return live
+  }
+
   private async reconcile(scope: TaskOwnerScope, run: ScheduledOccurrence): Promise<void> {
     const result = await this.runner.inspect(run)
     this.assertScope(scope)
@@ -195,15 +263,15 @@ export class ScheduledDispatcher {
     } else if (result.state === 'failed') {
       await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error)
     } else if (result.state === 'interrupted' || result.state === 'missing') {
-      await this.review(scope, run.id, result.error)
+      await this.failUncertain(scope, run.id, result.error)
     } else if (result.state === 'waiting_approval' && run.status !== 'cancelling') {
       await this.stopForInteraction(scope, run)
     } else if (run.status === 'cancelling') {
       if (result.state === 'pending') await this.finish(scope, run.id, run.stopReason ?? 'cancelled')
-      else if (this.now() - (run.nextRetryAt ?? this.now()) > 15000) await this.review(scope, run.id)
+      else if (this.now() - (run.nextRetryAt ?? this.now()) > 15000) await this.failUncertain(scope, run.id)
     } else if ((run.startedAt !== null && this.now() - run.startedAt >= 3600000) || (run.startedAt === null && this.now() >= run.startDeadline)) {
       const stopping = await this.change(scope, run.id, item => { item.status = 'cancelling'; item.stopReason = 'timed_out'; item.nextRetryAt = this.now() })
-      await withTimeout(this.runner.cancel(stopping), 15000, 'scheduled-stop').catch(() => this.review(scope, run.id))
+      await withTimeout(this.runner.cancel(stopping), 15000, 'scheduled-stop').catch(() => this.failUncertain(scope, run.id))
     } else if (result.state === 'running' && run.status === 'waiting_approval') {
       await this.change(scope, run.id, item => { item.status = 'running' })
     }
@@ -215,21 +283,33 @@ export class ScheduledDispatcher {
     })
     if (stopping.error?.code !== interactionUnavailable.code) return
     await withTimeout(this.runner.cancel(stopping), 15000, 'scheduled-interaction-stop').catch(() => undefined)
-    await this.review(scope, run.id, interactionUnavailable)
+    await this.failUncertain(scope, run.id, interactionUnavailable)
   }
-  private async review(scope: TaskOwnerScope, id: string, issue?: ScheduledIssue): Promise<void> {
+  private markUncertain(run: ScheduledOccurrence, issue: ScheduledIssue): void {
+    const attempt = run.attempts.at(-1)
+    const finishedAt = run.finishedAt ?? attempt?.finishedAt ?? this.now()
+    run.status = 'failed'; run.finishedAt = finishedAt; run.nextRetryAt = null
+    run.error = { code: issue.code, message: issue.message, action: 'fail', outcomeUncertain: true }
+    if (attempt && attempt.finishedAt === null) {
+      attempt.status = 'interrupted'; attempt.finishedAt = finishedAt; attempt.error = run.error
+    }
+  }
+  private async failUncertain(scope: TaskOwnerScope, id: string, issue: ScheduledIssue = executionUncertain): Promise<void> {
     const run = await this.change(scope, id, item => {
-      if (terminal.has(item.status)) return
-      item.status = 'review'; item.nextRetryAt = null; item.error = issue ?? { code: 'EXECUTION_UNCERTAIN', action: 'review', message: '执行已中断或状态不确定。已禁止自动重跑，请核查已有文件和操作结果。' }
+      if (terminalScheduledRuns.has(item.status)) return
+      this.markUncertain(item, issue)
     })
+    if (!scheduledRunOutcomeUncertain(run)) return
+    if (this.runner.hasActiveExecution) this.nextCleanupAt = this.now()
     log.error('========== [SCHEDULED TASK] EXECUTION STATE UNCERTAIN ==========', {
       scheduledTaskId: run.definitionId, occurrenceId: run.id, taskId: run.taskId,
       attemptId: run.attempts.at(-1)?.id, decision: 'automatic-replay-disabled',
     })
   }
   private async finish(scope: TaskOwnerScope, id: string, status: ScheduledRunStatus, error?: ScheduledIssue): Promise<void> {
+    if (error?.outcomeUncertain) return this.failUncertain(scope, id, error)
     await this.change(scope, id, item => {
-      if (terminal.has(item.status)) return
+      if (terminalScheduledRuns.has(item.status)) return
       item.status = status; item.finishedAt = this.now(); item.nextRetryAt = null; item.error = error ?? null
       const attempt = item.attempts.at(-1)
       if (attempt && !attempt.finishedAt) { attempt.finishedAt = this.now(); attempt.status = status === 'completed' ? 'completed' : 'failed'; attempt.error = error ?? null }
@@ -241,8 +321,8 @@ export class ScheduledDispatcher {
       if (intent && (item.status !== intent.expectedStatus || item.attempts.at(-1)?.id !== intent.expectedAttemptId)) {
         throw new AppError('CONFLICT', { message: '执行状态已变化，请重新查看后再取消。' })
       }
-      if (['completed', 'cancelled', 'timed_out', 'failed', 'missed'].includes(item.status)) throw new AppError('INVALID_STATE')
       const admission = this.admissions.get(id)
+      if (terminalScheduledRuns.has(item.status)) throw new AppError('INVALID_STATE')
       if (admission) admission.cancelled = true
       if (['pending', 'waiting_retry', 'waiting_auth', 'blocked', 'preparing'].includes(item.status)) {
         item.status = 'cancelled'; item.finishedAt = this.now(); item.nextRetryAt = null
@@ -250,6 +330,6 @@ export class ScheduledDispatcher {
         if (attempt && !attempt.finishedAt) { attempt.status = 'interrupted'; attempt.finishedAt = this.now() }
       } else { item.status = 'cancelling'; item.stopReason = 'cancelled'; item.nextRetryAt = this.now() }
     })
-    if (run.status === 'cancelling') await withTimeout(this.runner.cancel(run), 15000, 'scheduled-cancel').catch(() => this.review(scope, run.id))
+    if (run.status === 'cancelling') await withTimeout(this.runner.cancel(run), 15000, 'scheduled-cancel').catch(() => this.failUncertain(scope, run.id))
   }
 }

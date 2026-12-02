@@ -25,7 +25,7 @@ import { useTextReferenceComposer } from '../../components/enterprise/attachment
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
-import { RUN_LABELS, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
@@ -68,13 +68,14 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const origin = work.scheduledOrigin;
   const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!origin);
   const scheduledRun = origin ? schedule.data?.occurrences.find(item => item.id === origin.occurrenceId && item.definitionId === origin.definitionId && item.taskId === work.id) : undefined;
+  const scheduledPresentation = scheduledRun && scheduledRunPresentation(scheduledRun);
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
-    ? '正在核对执行结果' : scheduledRun ? RUN_LABELS[scheduledRun.status]
+    ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
   const finished = origin ? scheduledRun?.status === 'completed' : work.status === 'completed';
-  const headingStatus = scheduledRun?.status === 'failed' || scheduledRun?.status === 'timed_out' ? 'failed'
+  const headingStatus = scheduledPresentation?.tone === 'failed' || scheduledRun?.status === 'timed_out' ? 'failed'
     : scheduledRun?.status === 'cancelled' ? 'paused'
-    : scheduledRun?.status === 'review' || scheduledRun?.status === 'blocked' ? 'waiting-user'
+    : scheduledRun?.status === 'blocked' ? 'waiting-user'
     : origin && finished ? 'completed'
     : origin && work.status === 'completed' ? scheduledRun?.status === 'running' ? 'running' : 'waiting-user'
     : work.status;
@@ -83,7 +84,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
     workspace.navigate({ name: 'scheduled', taskId: origin.definitionId, runId: origin.occurrenceId, view: 'history' });
   } : undefined;
   /** 这项工作已经不会自己往前走了。耗时、结束时间、能不能终止都按它算。 */
-  const over = origin ? !!scheduledRun && (TERMINAL_RUNS.has(scheduledRun.status) || scheduledRun.status === 'review')
+  const over = origin ? !!scheduledRun && TERMINAL_RUNS.has(scheduledRun.status)
     : finished || work.status === 'paused' || work.status === 'failed';
   const scheduledExecutionClosed = !!origin && (over || (!work.isActive &&
     (work.status === 'paused' || work.status === 'failed' || work.status === 'completed')));

@@ -37,7 +37,6 @@ export const INVOKE_CHANNELS = {
   SCHEDULE_DELETE: 'schedule:delete',
   SCHEDULE_CHECK: 'schedule:check',
   SCHEDULE_RETRY_FAILED: 'schedule:retry-failed',
-  SCHEDULE_ACKNOWLEDGE: 'schedule:acknowledge',
   SCHEDULE_CANCEL: 'schedule:cancel',
   SCHEDULE_RESUME_SCHEDULER: 'schedule:resume-scheduler',
   ATTACHMENT_BEGIN: 'attachment:begin',

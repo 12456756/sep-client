@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { scheduledInstant } from '../../src/shared/zoned-time'
-import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../../src/shared/scheduled-task-state'
+import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
 import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
@@ -259,22 +259,21 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     if (!await approve(label, `${label}「${item.definitionInput?.name ?? item.id}」？不会删除已创建的定时任务或执行记录。`)) return denied
     return applied(creationView(await (remove ? options.creations.deleteRecord(item.id, item.revision, guard) : options.creations.cancel(item.id, item.revision, guard))))
   }
-  if (request.tool === 'resume_scheduled_run' || request.tool === 'acknowledge_scheduled_run_review' || request.tool === 'cancel_scheduled_run') {
+  if (request.tool === 'resume_scheduled_run' || request.tool === 'cancel_scheduled_run') {
     const run = (await list()).occurrences.find(value => value.id === request.input.runId)
     if (!run) throw new AppError('NOT_FOUND')
     const subject = `「${safeText(run.input.name)}」${formatScheduleReceiptTime(run.scheduledAt, run.input.timezone)} 的本次执行`
-    const acknowledge = request.tool === 'acknowledge_scheduled_run_review', cancel = request.tool === 'cancel_scheduled_run'
-    if (acknowledge ? run.status !== 'review' : !cancel && !['blocked', 'waiting_auth'].includes(run.status)) {
+    const cancel = request.tool === 'cancel_scheduled_run'
+    if (cancel ? terminalScheduledRuns.has(run.status) : !['blocked', 'waiting_auth'].includes(run.status)) {
       throw new AppError('INVALID_STATE', { message: '本次执行当前不处于可执行该操作的状态，请重新查看。' })
     }
     if (cancel && run.status === 'cancelling') return applied(runView(run), 'unchanged')
-    const label = acknowledge ? '确认关闭' : cancel ? '取消本次执行' : '恢复本次执行'
-    const message = acknowledge ? `已核查${subject}产生的文件和外部操作，确认关闭记录？不会重新执行。`
-      : cancel ? `取消${subject}？已产生的外部操作和文件不会撤销。` : `恢复${subject}？它将重新进入执行队列。`
+    const label = cancel ? '取消本次执行' : '恢复本次执行'
+    const message = cancel ? `取消${subject}？已产生的外部操作和文件不会撤销。` : `恢复${subject}？它将重新进入执行队列。`
     if (!await approve(label, message)) return denied
     const intent = { guard, expectedStatus: run.status, expectedAttemptId: run.attempts.at(-1)?.id }
     if (cancel) await service.cancel(run.id, intent)
-    else await service.check(run.id, acknowledge, intent)
+    else await service.check(run.id, intent)
     const latest = (await list()).occurrences.find(value => value.id === run.id)
     if (!latest) throw new AppError('NOT_FOUND')
     return applied(runView(latest, true))

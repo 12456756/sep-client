@@ -63,7 +63,7 @@ function reasonForResult(result: ConnectorCommandResult): ScheduledOperation['re
 
 export function scheduledOperationIssue(run: ScheduledOccurrence): ScheduledIssue | undefined {
   if (run.operations?.some(item => item.status === 'unknown' || item.status === 'submitting')) {
-    return { code: 'SCHEDULED_OPERATION_UNKNOWN', action: 'review', message: '外部操作结果待核实。本次不会自动重发，请查看执行记录。' }
+    return { code: 'SCHEDULED_OPERATION_UNKNOWN', action: 'fail', outcomeUncertain: true, message: '外部操作结果无法确认，本次未自动重发。' }
   }
   if (run.operations?.some(item => item.status === 'failed')) {
     return { code: 'SCHEDULED_OPERATION_FAILED', action: 'fail', message: '至少一项外部操作未成功，请查看执行记录。' }
@@ -112,6 +112,7 @@ export class ScheduledOperations {
       return scheduledOperationIssue(run)
     }, submit: async (tool, operation, signal, invoke) => {
       const key = createHash('sha256').update(JSON.stringify([tool, operation.identity], operationIdentity)).digest('hex')
+      const replayKey = operation.replayIdentity && createHash('sha256').update(JSON.stringify([tool, ...operation.replayIdentity])).digest('hex')
       const target = operation.target && /^[^\p{Cc}\p{Bidi_Control}]{1,256}$/u.test(operation.target) ? operation.target : undefined
       const entry = { key, tool, ...(target ? { target } : {}), ...(operation.dingTalkAction ? { dingTalkAction: operation.dingTalkAction } : {}) }
       const started = await this.repository.update(scope, data => {
@@ -119,19 +120,28 @@ export class ScheduledOperations {
         if (!run) return 'inactive'
         const operations = run.operations ??= []
         const existing = operations.find(item => item.key === key)
-        if (existing) return existing.status === 'submitting' ? 'unknown'
+        // User-initiated runs may resubmit; deduplication within the new run still applies.
+        if (!run.manualRetry && replayKey && (!existing || existing.reason === 'previous-submission-uncertain') && data.occurrences.some(other =>
+          other.id !== run.id && other.definitionId === run.definitionId && other.operations?.some(item =>
+            item.replayKey === replayKey && (item.status === 'unknown' || item.status === 'submitting')))) {
+          if (!existing && operations.length < 256) operations.push({ ...entry, status: 'not-executed', reason: 'previous-submission-uncertain' })
+          return 'previous-submission-uncertain'
+        }
+        if (existing?.reason === 'previous-submission-uncertain') operations.splice(operations.indexOf(existing), 1)
+        else if (existing) return existing.status === 'submitting' ? 'unknown'
           : existing.status === 'not-executed' && existing.reason === 'read-diagnostic-rejected' ? 'read-diagnostic-rejected' : existing.status
         // A separate explicit recipient can still be served. Do not assume that
         // writes to the same recipient, or writes with no recipient, are independent.
         if (operations.some(item => (item.status === 'unknown' || item.status === 'submitting') &&
           (!entry.target || !item.target || item.tool !== entry.tool || item.target === entry.target))) return 'blocked-by-uncertain'
         if (operations.length >= 256) return 'limit'
-        operations.push({ ...entry, status: 'submitting' })
+        operations.push({ ...entry, ...(replayKey ? { replayKey } : {}), status: 'submitting' })
         return 'started'
       })
       if (started !== 'started') return started === 'succeeded'
         ? { text: '该操作在本次定时任务中已成功，不再重复提交。', isError: false }
         : started === 'unknown' ? { text: '先前提交结果待核实，未再次提交。', isError: true, executionUncertain: true }
+        : started === 'previous-submission-uncertain' ? { text: '此前相同操作的提交结果不明，本次未重复提交。', isError: true, notExecuted: true, scheduledReason: started }
         : started === 'read-diagnostic-rejected' ? { text: '只读排查未执行：客户端不允许调试参数。', isError: true, notExecuted: true, scheduledReason: 'read-diagnostic-rejected' }
         : started === 'blocked-by-uncertain' ? { text: '操作未执行：无法确认与先前待核实的操作相互独立。', isError: true, notExecuted: true }
         : { text: '操作未执行：本次执行已停止、已达操作上限或已有失败记录。', isError: true, notExecuted: true }

@@ -32,7 +32,6 @@ export const scheduledRoutes = [
   route(INVOKE_CHANNELS.SCHEDULE_DELETE, mutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.pause(value.id, value.expectedRevision, true) })),
   route(INVOKE_CHANNELS.SCHEDULE_CHECK, id, async (ctx, value) => { await ctx.scheduledTasks.check(value); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, id, async (ctx, value) => ({ success: true, data: { runId: await ctx.scheduledTasks.retryFailedRun(value) } }), { trustedMainFrame: true }),
-  route(INVOKE_CHANNELS.SCHEDULE_ACKNOWLEDGE, z.object({ id, confirmed: z.literal(true) }).strict(), async (ctx, value) => { await ctx.scheduledTasks.check(value.id, true); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_CANCEL, id, async (ctx, value) => { await ctx.scheduledTasks.cancel(value); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_RESUME_SCHEDULER, NO_INPUT, async ctx => { await ctx.scheduledTasks.resume(); return { success: true } }),
 ]

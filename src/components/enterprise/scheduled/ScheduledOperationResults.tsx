@@ -26,6 +26,7 @@ const reasons: Record<NonNullable<ScheduledOperation['reason']>, string> = {
   'platform-rejected': '连接器返回失败，未记录更具体的原因',
   'receipt-unverified': '没有可核实的成功回执',
   'submission-uncertain': '无法确认提交结果，不会自动重发',
+  'previous-submission-uncertain': '此前相同操作的提交结果不明，本次未重复提交',
   'file-not-published': '文件未发布到指定目录，已生成的工作产物仍可查看',
   'interaction-required': '该步骤需要登录、验证码或人工接管，定时任务不等待',
   'authentication-required': '钉钉登录已失效，请重新连接',

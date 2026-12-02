@@ -160,7 +160,7 @@ export class DingTalkWorkspaceRuntime implements ConnectorRuntimePort {
         },
         evaluateCommand: evaluateDingTalkCommand,
         isScheduledReadOnly: isScheduledDingTalkReadOnly,
-        scheduledOperation: describeScheduledDingTalkOperation,
+        scheduledOperation: args => describeScheduledDingTalkOperation(args, record.revision),
         execute: (args, workspaceDir, source) => invoke(validateDingTalkArgs(args), workspaceDir, source),
     }
     return { revision: record.revision, servers: [], fetch, commands: [commands] }

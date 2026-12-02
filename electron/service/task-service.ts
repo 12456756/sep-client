@@ -7,7 +7,7 @@
  *
  * 参数形状由控制层校验；这里负责业务前置条件和错误语义。
  */
-import type { ClientTask, ClientTaskMessage, ClientTaskStats, TaskExecutionEvent, TaskReadView } from '../../src/shared/types'
+import type { ClientTask, ClientTaskMessage, ClientTaskStats, RerunTaskOutcome, TaskExecutionEvent, TaskReadView } from '../../src/shared/types'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { TaskMetadata, TaskMetadataStore } from '../data/task-metadata-store'
 import type { TaskRunRecord, TaskRunStore } from '../data/task-run-store'
@@ -71,6 +71,7 @@ export interface TaskServiceDependencies {
   runSnapshots?: Pick<MediaStore, 'getSnapshot'>
   attachments?: AttachmentService
   conversationQueue?: import('./conversation-queue-service').ConversationQueueService
+  rerunScheduledRun?: (runId: string, requestId: string) => Promise<string>
   releaseTaskResources?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
 }
 
@@ -218,8 +219,8 @@ export class TaskService {
     }
   }
 
-  /** Start a complete execution from an immutable confirmed plan, without planning again. */
-  async rerun(taskId: string, requestId: string): Promise<TaskReadView> {
+  /** Retry scheduled work through the scheduler; otherwise start from the confirmed plan. */
+  async rerun(taskId: string, requestId: string): Promise<RerunTaskOutcome> {
     const scope = this.scope()
     const source = await this.requireTask(taskId)
     if (source.wechatOrigin) throw new AppError('INVALID_STATE')
@@ -230,17 +231,26 @@ export class TaskService {
       this.assertScope(scope)
       const members = await this.executionMembers(scope, rootTaskId)
       this.assertScope(scope)
+      if (!members.some(item => item.task.id === taskId)) throw new AppError('NOT_FOUND')
+      const plan = source.scheduledOrigin ? null : await this.deps.workPlans?.get(scope, taskId)
+      this.assertScope(scope)
+      // Older failed copies only retained the scheduled origin on their plan.
+      const origin = source.scheduledOrigin ?? plan?.scheduledOrigin
+      if (origin) {
+        if (!this.deps.rerunScheduledRun) throw new AppError('SERVICE_UNAVAILABLE')
+        const runId = await this.deps.rerunScheduledRun(origin.occurrenceId, requestId)
+        this.assertScope(scope)
+        return { scheduledRetry: { definitionId: origin.definitionId, runId } }
+      }
       const existing = members.find(item => item.metadata?.executionGroup?.requestId === requestId)
       if (existing) {
         const projected = await this.projectTask(scope, existing.task)
         this.assertScope(scope)
-        return projected
+        return { task: projected }
       }
-      if (!members.some(item => item.task.id === taskId)) throw new AppError('NOT_FOUND')
       if (members.some(({ task }) => task.activeRunId || task.status === 'running' || task.status === 'waiting_approval' || (task.status === 'pending' && task.executionHealth !== 'start-failed'))) {
         throw new AppError('INVALID_STATE', { message: '这项工作有尚未结束的运行，请先结束后再重新执行。' })
       }
-      const plan = await this.deps.workPlans?.get(scope, taskId)
       if (sourceMetadata?.kind !== 'arrangement' || !plan || plan.mode === 'conversation' || plan.nodes.length === 0) {
         throw new AppError('INVALID_STATE', { message: '只有已确认计划的流程工作支持重新执行。' })
       }
@@ -280,7 +290,7 @@ export class TaskService {
       this.assertScope(scope)
       const projected = await this.projectTask(scope, await this.requireTask(createdId!))
       this.assertScope(scope)
-      return projected
+      return { task: projected }
     })
   }
 

@@ -8,7 +8,7 @@ export { terminalScheduledRuns as TERMINAL_RUNS } from '../../shared/scheduled-t
 export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
   pending: '等待执行', preparing: '检查执行条件', launching: '正在启动', running: '正在执行',
   waiting_approval: '等待审批', waiting_retry: '等待重试', waiting_auth: '等待登录', blocked: '需要处理',
-  review: '需要核查', cancelling: '正在停止', completed: '已完成', failed: '执行失败',
+  review: '执行失败', cancelling: '正在停止', completed: '已完成', failed: '执行失败',
   cancelled: '已取消', timed_out: '已超时', missed: '已错过',
 }
 
@@ -16,7 +16,7 @@ export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status'
   if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
   return run.status === 'completed' && run.error?.action === 'warn'
     ? { label: '部分完成', tone: 'partial' }
-    : { label: RUN_LABELS[run.status], tone: run.status }
+    : { label: RUN_LABELS[run.status], tone: run.status === 'review' ? 'failed' : run.status }
 }
 
 export function definitionLabel(status: ScheduledTaskState): string {
@@ -68,9 +68,9 @@ export function recurrenceLabel(definition: { input: Pick<ScheduledDefinition['i
   return recurrence.interval === 1 ? `每${frequency}执行` : `每 ${recurrence.interval} ${frequency}执行`
 }
 
-export function runActions(status: ScheduledRunStatus): ('inspect' | 'acknowledge' | 'check' | 'cancel')[] {
+export function runActions(run: Pick<ScheduledOccurrence, 'status'>): ('inspect' | 'check' | 'cancel')[] {
+  const { status } = run
   if (terminalScheduledRuns.has(status)) return ['inspect']
-  if (status === 'review') return ['inspect', 'acknowledge', 'cancel']
   if (status === 'blocked' || status === 'waiting_auth') return ['inspect', 'check', 'cancel']
   return status === 'cancelling' ? ['inspect'] : ['inspect', 'cancel']
 }

@@ -4,10 +4,13 @@ import { mkdtemp, mkdir, readFile, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import type { ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { ConnectorStore } from '../data/connector-store'
 import { DingTalkWorkspaceStore } from '../data/dingtalk-workspace-store'
+import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorRuntimePort } from '../domain/connectors'
+import { ScheduledOperations } from '../service/scheduled-operations'
 import { DingTalkWorkspaceRuntime } from './dingtalk-workspace'
 import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, validateDingTalkArgs, runDingTalk, type DingTalkRunner } from './dingtalk-command'
 import { prepareDingTalkBinary } from './dingtalk-assets'
@@ -59,6 +62,7 @@ async function fixture() {
   let release!: () => void
   let loginCount = 0
   let authenticationFailed = false
+  let submissionUncertain = false
   const calls: Parameters<DingTalkRunner>[0][] = []
   const runner: DingTalkRunner = async options => {
     calls.push(options)
@@ -75,6 +79,9 @@ async function fixture() {
     if (options.args[0] === 'auth') return { text: '{"authenticated":true}', isError: false }
     if (authenticationFailed) return { text: '{"error":{"category":"authentication"}}', isError: true }
     assert.equal(await readFile(join(options.directory, 'account.json'), 'utf8'), 'private-account-fixture')
+    if (options.args[0] === 'chat' && options.args[1] === '+messages-send' && submissionUncertain) {
+      return { text: 'Timed out', isError: true, executionUncertain: true }
+    }
     if (options.args[0] === 'chat' && options.args[1] === '+dm') {
       return { text: '{"data":{"openTaskId":"outgoing"}}', isError: false }
     }
@@ -89,7 +96,8 @@ async function fixture() {
     release()
     for (let i = 0; i < 100 && (await runtime.state(owner)).status === 'authorizing'; i++) await new Promise(resolve => setTimeout(resolve, 5))
   }
-  return { root, store, encrypted, runtime, calls, finish, get loginCount() { return loginCount }, set scope(value: TaskOwnerScope | null) { scope = value }, set authenticationFailed(value: boolean) { authenticationFailed = value } }
+  return { root, store, encrypted, runtime, calls, finish, get loginCount() { return loginCount }, set scope(value: TaskOwnerScope | null) { scope = value },
+    set authenticationFailed(value: boolean) { authenticationFailed = value }, set submissionUncertain(value: boolean) { submissionUncertain = value } }
 }
 
 test('DWS login is private, complete tools survive transient directories, and disconnect invalidates bindings', async () => {
@@ -137,6 +145,52 @@ test('signout and cancelled OAuth cannot save old credentials after the same mem
   await f.finish()
   assert.equal(await f.store.read(owner), undefined)
   assert.equal(await f.runtime.binding(owner), undefined)
+})
+
+test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, not names or file paths', async t => {
+  const f = await fixture(); t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner)
+  await f.finish()
+  const command = (await f.runtime.binding(owner))!.commands![0]!
+  const groupSend = ['chat', '+messages-send', '--as', 'user', '--group', 'cidExample==', '--text', 'Daily report']
+  const personSend = ['chat', '+messages-send', '--open-dingtalk-id', 'exampleId', '--text', 'Daily report']
+  const equivalentGroup = ['chat', '+messages-send', '--text=Daily report', '--chat-id=cidExample==', '--identity=user', '--msg-type=text']
+  for (const args of [
+    ['chat', '+dm', '--to', 'Example', '--content', 'Daily report'],
+    ['chat', '+messages-send', '--chat-query', 'Example', '--text', 'Daily report'],
+    ['chat', '+messages-send', '--group', 'cidExample==', '--file', 'report.txt'],
+    [...groupSend, '--open-dingtalk-id', 'exampleId'], [...groupSend, '--at-all'],
+  ]) assert.equal(command.scheduledOperation!(args)?.replayIdentity, undefined)
+  assert.notDeepEqual(describeScheduledDingTalkOperation(groupSend, 'another-binding').replayIdentity, command.scheduledOperation!(groupSend)?.replayIdentity)
+
+  const input = { goal: 'Send scheduled message' } as ScheduledOccurrence['input']
+  const definition = { id: 'schedule', revision: 1, pausedAt: null, input } as ScheduledDefinition
+  const snapshot: ScheduledSnapshot = { definitions: [definition], occurrences: [] }
+  const repository: ScheduledRepository = {
+    async read() { return structuredClone(snapshot) },
+    async update(_scope, mutate) { return mutate(snapshot) },
+  }
+  const operations = new ScheduledOperations(repository, () => owner)
+  const submit = (id: string, args: string[]) => {
+    const run = { id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null } as ScheduledOccurrence
+    snapshot.occurrences.push(run)
+    const bound = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
+    return bound.submit('dingtalk_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root))
+  }
+  const before = f.calls.length
+  f.submissionUncertain = true
+  assert.equal((await submit('first-group', groupSend)).executionUncertain, true)
+  assert.equal((await submit('first-person', personSend)).executionUncertain, true)
+  f.submissionUncertain = false
+  assert.equal((await submit('repeat-group', equivalentGroup)).scheduledReason, 'previous-submission-uncertain')
+  assert.equal((await submit('repeat-person', personSend)).notExecuted, true)
+  assert.equal(f.calls.length, before + 2)
+  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'not-executed')
+  assert.equal((await submit('another-group', groupSend.map(arg => arg === 'cidExample==' ? 'cidOther==' : arg))).isError, false)
+  const newBody = [...personSend.slice(0, -1), 'Updated report']
+  assert.equal((await submit('another-body', newBody)).isError, false)
+  assert.equal((await submit('known-success', newBody)).isError, false)
+  assert.equal(f.calls.length, before + 5)
 })
 
 test('DWS argv cannot select other credentials, launch a shell, or alter client runtime', () => {

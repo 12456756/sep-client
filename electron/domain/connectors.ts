@@ -26,6 +26,8 @@ export interface ConnectorCommandBinding {
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
+  // Set only by an adapter that has verified both the destination and the actual payload.
+  replayIdentity?: readonly string[]
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
   readDiagnostic?: true
 }

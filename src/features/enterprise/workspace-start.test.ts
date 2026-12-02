@@ -11,9 +11,9 @@ import { resolveTaskModel } from '../../shared/model-preferences'
 import { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION } from './run-settings'
 import { GENERAL_ASSISTANT_ID } from './general-assistant'
 import type { ElectronAPI } from '../../shared/ipc'
-import type { ArrangementPermissionPreset } from '../../shared/types'
+import type { ArrangementPermissionPreset, TaskReadView } from '../../shared/types'
 
-function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ success: boolean; error?: { message: string } }> = async () => ({ success: true }), api: Partial<ElectronAPI> = {}, defaultModelId = '', permission?: { preset: ArrangementPermissionPreset; confirm?: () => Promise<boolean> }) {
+function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ success: boolean; error?: { message: string } }> = async () => ({ success: true }), api: Partial<ElectronAPI> = {}, defaultModelId = '', permission?: { preset: ArrangementPermissionPreset; confirm?: () => Promise<boolean> }, localStorage?: Pick<Storage, 'getItem' | 'setItem'>) {
   const confirmations: unknown[] = []
   const failures: unknown[] = []
   const notices: Array<{ message: string; tone: string }> = []
@@ -70,12 +70,14 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
     './run-settings': { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION },
     '../../shared/model-preferences': { resolveTaskModel },
     './task-read-cache': { mergeTaskUpdate },
-    './work-mapping': { getArrangementDisplayEvents: () => [], buildWorkItem: ({ task }: { task: { id: string; workType: unknown } }) => ({ id: task.id, workType: task.workType, kind: 'conversation', participants: [], steps: [] }) },
+    './work-mapping': { getArrangementDisplayEvents: () => [], buildWorkItem: ({ task }: { task: TaskReadView }) => ({
+      id: task.id, workType: task.workType, status: task.status, scheduledOrigin: task.scheduledOrigin, kind: 'conversation', participants: [], steps: [],
+    }) },
     '../../shared/work-activity': { runtimeKey },
   }
   const module = { exports: {} }
   compileFunction(compiled, ['require', 'module', 'exports', 'window'], { filename })(
-    (id: string) => Reflect.get(imports, id) ?? {}, module, module.exports, { electronAPI: { cancelTask, ...api } })
+    (id: string) => Reflect.get(imports, id) ?? {}, module, module.exports, { electronAPI: { cancelTask, ...api }, localStorage })
   const hook = (module.exports as typeof import('./useEnterpriseWorkspace')).useEnterpriseWorkspace
   const render = () => { cursor = 0; return hook({ userId: 'user', userName: 'User', enterpriseId: 'ent', enterpriseName: 'Enterprise', instances: [], employeeStatuses: [], defaultModelId, defaultConversationPermission: permission?.preset }) }
   return { render, confirmations, failures, notices }
@@ -88,6 +90,32 @@ test('authenticated workspace starts on the personal home and navigation can ret
   assert.equal(render().route.name, 'organization')
   render().goBack()
   assert.equal(render().route.name, 'home')
+})
+
+test('saving a reusable workflow reports success through its return value and still reports storage failure', () => {
+  const entries = new Map<string, string>()
+  let rejectWrites = false
+  const ui = mountWorkspace(undefined, {}, '', undefined, {
+    getItem: key => entries.get(key) ?? null,
+    setItem: (key, value) => {
+      if (rejectWrites) throw new Error('Storage unavailable')
+      entries.set(key, value)
+    },
+  })
+  const flow = { name: 'Weekly report', goal: 'Summarize results', confirmedInputs: [], steps: [{
+    id: 'step', employeeId: 'employee', title: 'Summarize', input: '', output: 'Report', dependsOn: [], needsConfirm: false, skillIds: [], x: 0, y: 0,
+  }] }
+  assert.equal(ui.render().saveFlow(flow), true)
+  assert.deepEqual(ui.render().savedFlows.map(item => item.name), [flow.name])
+  const persisted = entries.get('sep.savedFlows.ent')
+  assert.ok(persisted?.includes(flow.name))
+  assert.equal(ui.notices.length, 0)
+
+  rejectWrites = true
+  assert.equal(ui.render().saveFlow({ ...flow, name: 'Another report' }), false)
+  assert.equal(entries.get('sep.savedFlows.ent'), persisted)
+  assert.equal(ui.notices.length, 1)
+  assert.match(ui.notices[0]!.message, /常用工作未能保存到本机/)
 })
 
 test('stopping work cancels immediately without confirmation and tracks pending state', async () => {
@@ -137,6 +165,36 @@ test('first submission enters the created conversation without a redundant rende
   assert.equal(ui.render().works[0]?.id, 'new-task')
   assert.equal(ui.render().busy, false)
   assert.deepEqual(ui.failures, [])
+})
+
+test('re-executing completed scheduled work submits only after confirmation', async () => {
+  const origin = { definitionId: 'schedule', occurrenceId: 'original-run' }
+  const submitted: string[] = []
+  const ui = mountWorkspace(undefined, {
+    async createArrangementDraft() {
+      return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
+    },
+    async confirmAndStartArrangement() {
+      return { success: true, task: { id: 'work', ownerId: 'user', ownerEnterpriseId: 'ent', status: 'completed', activeRunId: null,
+        workType: { state: 'resolved', kind: 'arrangement' }, scheduledOrigin: origin }, execution: { id: 'work', status: 'queued' } } as Awaited<ReturnType<ElectronAPI['confirmAndStartArrangement']>>
+    },
+    async rerunTask({ taskId }) {
+      submitted.push(taskId)
+      return { success: true, scheduledRetry: { definitionId: origin.definitionId, runId: 'new-run' } }
+    },
+  }, 'model-b', { preset: 'read-only', async confirm() {
+    assert.deepEqual(submitted, [])
+    if (ui.confirmations.length === 1) return false
+    const current = ui.confirmations.at(-1) as { onConfirm: () => Promise<{ success: boolean }> }
+    return (await current.onConfirm()).success
+  } })
+  assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '生成报告'), true)
+  await ui.render().rerunWork('work')
+  assert.deepEqual(submitted, [])
+  assert.equal(ui.render().route.name, 'work')
+  await ui.render().rerunWork('work')
+  assert.deepEqual(submitted, ['work'])
+  assert.deepEqual(ui.render().route, { name: 'scheduled', taskId: origin.definitionId, runId: 'new-run', view: 'history' })
 })
 
 test('new conversation default is applied unless the draft explicitly overrides it', async () => {
@@ -215,14 +273,14 @@ test('temporary full access requires fresh confirmation before each draft and ca
   assert.equal(ui.render().busy, false)
 })
 
-test('shows queue success only after the additional message was persisted and does not show it on overflow', async () => {
+test('accepts a persisted queued message without a success popup and still reports overflow', async () => {
   let finish!: (value: Awaited<ReturnType<ElectronAPI['continueTask']>>) => void
   const ui = mountWorkspace(undefined, { continueTask: () => new Promise(resolve => { finish = resolve }) })
   const pending = ui.render().sendMessage('task', '追加信息', [], undefined, undefined, 'message')
   assert.deepEqual(ui.notices, [])
   finish({ success: true, queued: true })
   assert.equal(await pending, true)
-  assert.deepEqual(ui.notices, [{ message: '任务已加入队列', tone: 'success' }])
+  assert.deepEqual(ui.notices, [])
 
   const rejected = mountWorkspace(undefined, { async continueTask() { return { success: false, error: { code: 'CONVERSATION_QUEUE_FULL', message: '任务队列已经满了' } } } })
   assert.equal(await rejected.render().sendMessage('task', '追加信息'), false)

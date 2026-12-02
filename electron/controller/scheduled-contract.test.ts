@@ -33,7 +33,7 @@ test('schedule routes map to registered conversation operations except renderer-
     SCHEDULE_INTERPRET_TIME: 'interpret_schedule_time', SCHEDULE_LIST: 'query_scheduled_tasks',
     SCHEDULE_CREATE: 'create_scheduled_task_definition', SCHEDULE_EDIT: 'update_scheduled_task', SCHEDULE_PLAN: 'plan_scheduled_task',
     SCHEDULE_CONFIRM: 'enable_scheduled_task', SCHEDULE_PAUSE: 'pause_scheduled_task', SCHEDULE_DELETE: 'delete_scheduled_task',
-    SCHEDULE_CHECK: 'resume_scheduled_run', SCHEDULE_ACKNOWLEDGE: 'acknowledge_scheduled_run_review',
+    SCHEDULE_CHECK: 'resume_scheduled_run',
     SCHEDULE_CANCEL: 'cancel_scheduled_run', SCHEDULE_RESUME_SCHEDULER: 'resume_scheduled_scheduler',
   } satisfies Record<Exclude<Extract<keyof typeof INVOKE_CHANNELS, `SCHEDULE_${string}`>, 'SCHEDULE_RETRY_FAILED'>, ScheduleManagementToolName | typeof CREATE_SCHEDULED_TASK_TOOL>
   assert.deepEqual(new Set(routes.map(route => route.channel)), new Set([INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, ...Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])]))
@@ -96,16 +96,14 @@ test('pause and delete return the committed revision for immediate renderer reco
   }
   assert.deepEqual(calls, [['task', 2, undefined], ['task', 2, true]])
 })
-test('ordinary checks and explicit review acknowledgements reach distinct service paths', async () => {
+test('rechecking only accepts a run ID; review acknowledgment is no longer exposed', async () => {
   const calls: unknown[][] = []
   const context = { scheduledTasks: { async check(...args: unknown[]) { calls.push(args) } } } as unknown as RequestContext
   const check = entry(INVOKE_CHANNELS.SCHEDULE_CHECK)
-  const acknowledge = entry(INVOKE_CHANNELS.SCHEDULE_ACKNOWLEDGE)
-  assert.equal(acknowledge.schema.safeParse({ id: 'run' }).success, false)
-  assert.equal(acknowledge.schema.safeParse({ id: 'run', confirmed: false }).success, false)
+  assert.ok(!new Set<string>(routes.map(route => route.channel)).has('schedule:acknowledge'))
+  assert.equal(check.schema.safeParse({ id: 'run', confirmed: true }).success, false)
   await check.handle(context, check.schema.parse('run') as never)
-  await acknowledge.handle(context, acknowledge.schema.parse({ id: 'run', confirmed: true }) as never)
-  assert.deepEqual(calls, [['run'], ['run', true]])
+  assert.deepEqual(calls, [['run']])
 })
 
 test('homepage creation rejects renderer-authored identity, plan, credentials and enabled state', async () => {

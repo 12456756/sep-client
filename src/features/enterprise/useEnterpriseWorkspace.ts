@@ -944,20 +944,33 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     rerunInFlight.current.add(key);
     const notice = captureFeedback();
     try {
-      // The record menu starts from the latest confirmed execution of this topic.
+      // The record menu uses the latest execution; the main process resolves scheduled origins.
       const source = works.filter(item => (item.executionGroup?.rootTaskId ?? item.id) === rootTaskId)
         .sort((a, b) => (b.executionGroup?.number ?? 1) - (a.executionGroup?.number ?? 1))[0];
-      await run(async () => {
-        const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId: crypto.randomUUID() });
-        if (notice.isCurrent() && result.success && result.task) {
-          const task = result.task;
-          setTasks(current => mergeTaskUpdate(current, task, deletedTaskIds));
-          navigate({ name: 'work', workId: rootTaskId, executionTaskId: task.id });
+      const requestId = crypto.randomUUID();
+      const submit = (quiet = false) => run(async () => {
+        const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId });
+        if (notice.isCurrent() && result.success) {
+          if ('scheduledRetry' in result) {
+            const { definitionId, runId } = result.scheduledRetry;
+            navigate({ name: 'scheduled', taskId: definitionId, runId, view: 'history' });
+          } else {
+            const task = result.task;
+            setTasks(current => mergeTaskUpdate(current, task, deletedTaskIds));
+            navigate({ name: 'work', workId: rootTaskId, executionTaskId: task.id });
+          }
         }
         return result;
-      }, 'workRetry');
+      }, 'workRetry', quiet);
+      if ([source, work].some(item => item?.scheduledOrigin && item.status === 'completed')) {
+        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？原记录和定时安排不变，原任务中的发送或写入操作可能再次发生。',
+          actionLabel: '重新执行', busyLabel: '正在提交',
+          onConfirm: async () => ({ success: notice.isCurrent() && await submit(true) }) });
+      } else {
+        await submit();
+      }
     } finally { rerunInFlight.current.delete(key); }
-  }, [scopeKey, works, captureFeedback, run, deletedTaskIds, navigate]);
+  }, [scopeKey, works, captureFeedback, run, feedback, deletedTaskIds, navigate]);
 
   const updateWorkDetails = useCallback(async (workId: string, patch: { title?: string; pinned?: boolean }, quiet = false): Promise<boolean> => {
     const rootTaskId = works.find(work => work.id === workId)?.executionGroup?.rootTaskId ?? workId;

@@ -9,11 +9,12 @@ import { setLogSink, type LogRecord } from '../common/logger'
 import { toEnvelope } from '../errors/error-mapper'
 import { AppError } from '../errors/app-error'
 import { planInputKey } from '../domain/scheduled-task'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bindConversationScheduleManagement } from '../runtime/conversation-schedule-management'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
+import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
@@ -398,7 +399,7 @@ test('a structured schedule stays disabled when saved and when its plan is gener
   assert.equal(h.starts, 0)
 })
 
-test('run tools report the persisted outcome of requeueing, cancelling and closing review', async t => {
+test('run tools requeue blocked runs and report terminal failure when cancellation cannot be confirmed', async t => {
   const h = harness({ async inspect() { return { state: 'missing' } }, async cancel() { throw new Error('cancel not verified') } })
   t.after(() => h.service.stop())
   const definition = await enable(h, 'run-management', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
@@ -413,10 +414,10 @@ test('run tools report the persisted outcome of requeueing, cancelling and closi
   h.data.occurrences[0]!.status = 'running'
   const cancelled = await manage({ tool: 'cancel_scheduled_run', input: { runId } })
   assert.equal(cancelled.status, 'applied')
-  assert.match(JSON.stringify(cancelled), /"status":"review"/)
-  const closed = await manage({ tool: 'acknowledge_scheduled_run_review', input: { runId } })
-  assert.equal(closed.status, 'applied')
-  assert.match(JSON.stringify(closed), /"status":"cancelled"/)
+  assert.match(JSON.stringify(cancelled), /"status":"failed"/)
+  assert.equal(h.data.occurrences[0]!.error?.outcomeUncertain, true)
+  const stoppedAgain = await manage({ tool: 'cancel_scheduled_run', input: { runId } })
+  assert.equal(stoppedAgain.status, 'failed')
   assert.equal(h.data.definitions.find(item => item.id === definition.id)?.enabled, true)
   assert.equal(h.starts, 1)
 })
@@ -639,7 +640,7 @@ test('manual retry queues once after five existing runs and leaves the recurring
     status: 'waiting_retry' as const, firstEligibleAt: 2500, nextRetryAt: 5000, startedAt: null, finishedAt: null, attempts: [] }))
   h.data.occurrences.push(...queued)
   await h.service.resume()
-  const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(source.id), h.service.retryFailedRun(source.id)])
+  const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(source.id), h.service.rerunScheduledRun(source.id, 'work-menu')])
   assert.equal(retryId, duplicate)
   await h.service.scan()
   assert.deepEqual(launched, [source.id])
@@ -660,7 +661,64 @@ test('manual retry queues once after five existing runs and leaves the recurring
   assert.equal(retry.attempts.length, 1)
 })
 
-test('manual retry rejects deleted or unsafe records, and a paused retry does not wait for future scheduled points', async t => {
+test('completed work can be rerun explicitly without reopening its schedule or changing the original result', async t => {
+  const launched: string[] = []
+  const h = harness({ async launch(run) { launched.push(run.id) }, async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  await enable(h, 'completed-rerun', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  assert.equal(h.data.occurrences[0]!.status, 'completed')
+  h.data.occurrences[0]!.operations = [
+    { key: 'a'.repeat(64), tool: 'dingtalk', status: 'succeeded' },
+    { key: 'b'.repeat(64), tool: 'dingtalk', status: 'unknown' },
+  ]
+  const source = structuredClone(h.data.occurrences[0]!)
+  const definition = structuredClone(h.data.definitions[0]!)
+  h.advance(3000)
+  await h.service.resume()
+  await assert.rejects(h.service.retryFailedRun(source.id), { message: scheduledRetryMessages.invalidStatus })
+  const [rerun, duplicate] = await Promise.all([
+    h.service.rerunScheduledRun(source.id, 'work-click-1'), h.service.rerunScheduledRun(source.id, 'work-click-1'),
+  ])
+  assert.equal(duplicate, rerun)
+  await assert.rejects(h.service.rerunScheduledRun(source.id, 'work-click-2'), { message: scheduledRetryMessages.rerunAlreadyActive })
+  await h.service.scan()
+  await h.service.scan()
+  const next = h.data.occurrences[1]!
+  assert.equal(next.id, rerun)
+  assert.equal(next.status, 'completed')
+  assert.notEqual(next.taskId, source.taskId)
+  assert.deepEqual(next.manualRetry, { sourceRunId: source.id, definitionRevision: definition.revision, kind: 'rerun' })
+  assert.deepEqual(next.plan, source.plan)
+  assert.deepEqual(next.input, source.input)
+  assert.equal(next.operations, undefined)
+  assert.equal(await h.service.rerunScheduledRun(source.id, 'work-click-1'), rerun)
+  h.advance(4000)
+  const again = await h.service.rerunScheduledRun(source.id, 'work-click-2')
+  assert.notEqual(again, rerun)
+  await h.service.scan()
+  await h.service.scan()
+  assert.deepEqual(launched, [source.id, rerun, again])
+  assert.deepEqual(h.data.occurrences[0], source)
+  assert.deepEqual(h.data.definitions, [definition])
+})
+
+test('completed rerun is still blocked by changed execution settings', async t => {
+  const h = harness({ async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  await enable(h, 'protected-rerun')
+  await h.service.scan()
+  await h.service.scan()
+  const id = h.data.occurrences[0]!.id
+  await h.service.resume()
+  h.data.definitions[0]!.input.goal = 'New goal with different permissions or destination'
+  await assert.rejects(h.service.rerunScheduledRun(id, 'work-click'), { message: scheduledRetryMessages.rerunConfigChanged })
+  assert.equal(h.data.occurrences.length, 1)
+  assert.equal(h.starts, 1)
+})
+
+test('manual retry rejects deleted or retired records, and a paused retry does not wait for future scheduled points', async t => {
   let fail = true
   const h = harness({ async inspect() { return { state: fail ? 'failed' : 'completed' } } })
   t.after(() => h.service.stop())
@@ -679,14 +737,12 @@ test('manual retry rejects deleted or unsafe records, and a paused retry does no
   h.data.definitions[0]!.deleted = true
   await assert.rejects(h.service.retryFailedRun(source.id), { code: 'NOT_FOUND' })
   h.data.definitions[0]!.deleted = false
-  for (const status of ['unknown', 'succeeded', 'submitting'] as const) {
-    h.data.occurrences[0]!.operations = [{ key: 'a'.repeat(64), tool: 'dingtalk', status }]
-    await assert.rejects(h.service.retryFailedRun(source.id), { code: 'INVALID_STATE' })
-  }
-  delete h.data.occurrences[0]!.operations
-  h.data.occurrences[0]!.status = 'review'
-  await assert.rejects(h.service.retryFailedRun(source.id), { code: 'INVALID_STATE' })
-  h.data.occurrences[0]!.status = 'failed'
+  const stored = h.data.occurrences[0]!
+  const previousInput = stored.input
+  assert.equal(previousInput.mode, undefined)
+  stored.input = { ...input, permissions: { preset: 'full-local', approvalMode: 'confirm-each' } }
+  await assert.rejects(h.service.retryFailedRun(source.id), { code: 'INVALID_STATE', message: scheduledRetryMessages.retiredConfig })
+  h.data.occurrences[0]!.input = previousInput
   fail = false
   const retry = await h.service.retryFailedRun(source.id)
   await h.service.scan()
@@ -695,10 +751,10 @@ test('manual retry rejects deleted or unsafe records, and a paused retry does no
   assert.deepEqual(h.data.occurrences.map(run => [run.id, run.status]), [[source.id, 'failed'], [retry, 'completed']])
 })
 
-test('manual retry accepts stopped and review-closed occurrences without changing their records or schedule', async t => {
-  for (const sourceKind of ['stopped', 'review-closed'] as const) {
+test('manual retry accepts stopped and failed occurrences with previous submissions without changing their records or schedule', async t => {
+  for (const sourceKind of ['stopped', 'failed'] as const) {
     await t.test(sourceKind, async t => {
-      let state: 'missing' | 'failed' | 'completed' = sourceKind === 'stopped' ? 'failed' : 'missing'
+      let state: 'failed' | 'completed' = 'failed'
       const h = harness({ async inspect() { return { state } } })
       t.after(() => h.service.stop())
       await enable(h, sourceKind, { ...input, recurrence: { frequency: 'daily', interval: 1 } })
@@ -706,23 +762,15 @@ test('manual retry accepts stopped and review-closed occurrences without changin
       const id = h.data.occurrences[0]!.id
       if (sourceKind === 'stopped') await h.service.cancel(id)
       await h.service.scan()
-      if (sourceKind === 'review-closed') {
-        assert.equal(h.data.occurrences[0]!.status, 'review')
-        await h.service.check(id, true)
-        assert.equal(h.data.occurrences[0]!.error?.code, 'REVIEW_ACKNOWLEDGED')
-      }
-      assert.equal(h.data.occurrences[0]!.status, 'cancelled')
+      assert.equal(h.data.occurrences[0]!.status, sourceKind === 'stopped' ? 'cancelled' : 'failed')
       await h.service.resume()
-      for (const status of ['unknown', 'succeeded', 'submitting'] as const) {
-        h.data.occurrences[0]!.operations = [{ key: 'a'.repeat(64), tool: 'dingtalk', status }]
-        await assert.rejects(h.service.retryFailedRun(id), /不能整次重试/)
-      }
-      delete h.data.occurrences[0]!.operations
+      h.data.occurrences[0]!.operations = (['unknown', 'succeeded', 'submitting'] as const)
+        .map((status, index) => ({ key: String(index).repeat(64), tool: 'dingtalk', status }))
       const source = structuredClone(h.data.occurrences[0]!)
       const definition = structuredClone(h.data.definitions[0]!)
       h.advance(3000)
       state = 'completed'
-      const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(id), h.service.retryFailedRun(id)])
+      const [retryId, duplicate] = await Promise.all([h.service.rerunScheduledRun(id, 'work-menu'), h.service.retryFailedRun(id)])
       assert.equal(retryId, duplicate)
       await h.service.scan()
       await h.service.scan()
@@ -760,7 +808,7 @@ test('explicit pause metadata is cleared by resume, editing or deletion without 
   } finally { h.service.stop() }
 })
 
-test('explicit review acknowledgement cannot accidentally restart a blocked occurrence', async () => {
+test('blocked occurrences record the classified startup failure', async () => {
   const h = harness({ async prepare() { throw { code: 'MODEL_NOT_ALLOWED' } } })
   const logs: LogRecord[] = []
   const restore = setLogSink(record => logs.push(record))
@@ -777,7 +825,6 @@ test('explicit review acknowledgement cannot accidentally restart a blocked occu
     assert.equal(failed.fields.errorCode, 'MODEL_NOT_ALLOWED')
     assert.equal(failed.fields.action, 'blocked')
     assert.ok(logs.some(record => record.message.includes('[SCHEDULED TASK] STATE BLOCKED')))
-    await assert.rejects(h.service.check(run.id, true))
     assert.equal(h.data.occurrences[0].status, 'blocked')
   } finally { restore(); h.service.stop() }
 })
@@ -818,7 +865,8 @@ test('launch failures retry only when the adapter proves no admission took place
   assert.equal(safe.data.occurrences[0].status, 'waiting_retry'); safe.service.stop()
   const unknown = harness({ async launch() { throw { code: 'NETWORK_ERROR' } } })
   await enable(unknown); await unknown.service.scan(); await unknown.service.scan()
-  assert.equal(unknown.data.occurrences[0].status, 'review')
+  assert.equal(unknown.data.occurrences[0].status, 'failed')
+  assert.equal(unknown.data.occurrences[0].error?.outcomeUncertain, true)
   assert.equal(unknown.data.occurrences[0].attempts.length, 1); unknown.service.stop()
 })
 test('long downtime produces a missed record without executing', async () => {
@@ -919,9 +967,55 @@ test('launch-intent uncertainty after a crash never triggers a fresh launch', as
   await h.service.scan()
   h.data.occurrences[0].status = 'launching'
   await h.service.recover()
-  assert.equal(h.data.occurrences[0].status, 'review')
+  assert.equal(h.data.occurrences[0].status, 'failed')
+  assert.equal(h.data.occurrences[0].error?.outcomeUncertain, true)
   assert.equal(h.starts, 1)
   h.service.stop()
+})
+
+test('resuming persists legacy review occurrences as failures without reopening them', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-review-migration-'))
+  const scope = { memberId: 'm', enterpriseId: 'e' }
+  const repository = new ScheduledTaskStore(root)
+  const h = harness({ async inspect() { return { state: 'completed' } }, async hasActiveExecution() { return false } }, { repository })
+  t.after(async () => { h.service.stop(); await rm(root, { recursive: true, force: true }) })
+  await enable(h, 'old-review', { ...input, workDir: root })
+  await h.service.scan()
+  const legacy = await repository.update(scope, data => {
+    const run = data.occurrences[0]!
+    run.status = 'review'; run.nextRetryAt = 3000
+    run.error = { action: 'review', code: 'LEGACY_UNKNOWN', message: '已有操作待核实' }
+    run.operations = [{ key: 'a'.repeat(64), tool: 'dingtalk', status: 'unknown' }]
+    data.occurrences.push({ ...run, id: 'previous-failure', status: 'failed', finishedAt: 2500, nextRetryAt: null,
+      attempts: [{ ...run.attempts[0]!, finishedAt: 2500, status: 'interrupted', error: run.error }] })
+    data.occurrences.push({ ...run, id: 'previously-closed', status: 'cancelled', finishedAt: 2600, nextRetryAt: null,
+      error: { action: 'blocked', code: 'REVIEW_ACKNOWLEDGED', message: '用户已核查并关闭本次执行。' },
+      attempts: [{ ...run.attempts[0]!, finishedAt: 2500, status: 'interrupted', error: run.error }] })
+    return run
+  })
+
+  h.advance(4000)
+  await h.service.resume()
+  const [persisted, previousFailure, previouslyClosed] = JSON.parse(await readFile(repository.file(scope), 'utf8')).occurrences
+  const error = { code: 'LEGACY_UNKNOWN', message: '执行已中断或结果无法确认，本次未自动重跑。', action: 'fail', outcomeUncertain: true }
+  assert.deepEqual(persisted, { ...legacy, status: 'failed', finishedAt: 4000, nextRetryAt: null, error,
+    attempts: [{ ...legacy.attempts[0]!, finishedAt: 4000, status: 'interrupted', error }] })
+  assert.equal(previousFailure.status, 'failed')
+  assert.equal(previousFailure.finishedAt, 2500)
+  assert.deepEqual(previousFailure.error, error)
+  assert.deepEqual(previousFailure.attempts[0].error, error)
+  assert.equal(previouslyClosed.status, 'cancelled')
+  assert.equal(previouslyClosed.error.code, 'REVIEW_ACKNOWLEDGED')
+  assert.deepEqual(previouslyClosed.attempts[0].error, error)
+  await h.service.scan()
+  assert.equal(h.starts, 1)
+  assert.deepEqual((await repository.read(scope)).occurrences, [persisted, previousFailure, previouslyClosed])
+  const retryId = await h.service.retryFailedRun(legacy.id)
+  assert.equal((await repository.read(scope)).occurrences.find(run => run.id === retryId)?.manualRetry?.sourceRunId, legacy.id)
+  await h.service.scan(); await h.service.scan()
+  assert.equal((await repository.read(scope)).occurrences.find(run => run.id === retryId)?.status, 'completed')
+  const definition = (await h.service.list()).definitions[0]!
+  assert.equal((await h.service.pause(definition.id, definition.revision, true)).deleted, true)
 })
 
 test('an expired paused or unconfirmed schedule cannot be explicitly re-enabled', async () => {
@@ -951,17 +1045,33 @@ test('a paused recurring definition resumes at the next future cadence point', a
   h.service.stop()
 })
 
-test('review acknowledgment closes the occurrence without replaying it', async () => {
-  const h = harness({ async launch() { throw new Error('uncertain') }, async inspect() { return { state: 'interrupted' } } })
+test('terminal failure with an uncertain outcome stays closed but allows an explicit retry', async t => {
+  let fail = true
+  let active = false
+  const h = harness({ async launch() { if (fail) throw new Error('uncertain') }, async inspect() { return { state: 'completed' } },
+    async hasActiveExecution() { return active }, async cancel() { assert.equal(active, true) } })
+  t.after(() => h.service.stop())
   await enable(h); await h.service.scan()
   const run = h.data.occurrences[0]
-  assert.equal(run.status, 'review')
-  await assert.rejects(h.service.check(run.id), /核查/)
-  await h.service.check(run.id, true)
-  assert.equal(h.data.occurrences[0].status, 'cancelled')
+  assert.equal(run.status, 'failed')
+  assert.equal(run.error?.action, 'fail')
+  assert.equal(run.error?.outcomeUncertain, true)
+  assert.equal(run.attempts[0]!.status, 'interrupted')
+  await assert.rejects(h.service.check(run.id), { code: 'INVALID_STATE' })
+  await assert.rejects(h.service.cancel(run.id), { code: 'INVALID_STATE' })
   await h.service.scan()
-  assert.equal(h.data.occurrences[0].attempts.length, 1)
-  h.service.stop()
+  assert.equal(h.data.occurrences.length, 1)
+  const source = structuredClone(run)
+  fail = false
+  active = true
+  await h.service.resume()
+  const retryId = await h.service.rerunScheduledRun(run.id, 'uncertain-run')
+  await h.service.scan()
+  assert.equal(h.data.occurrences.find(item => item.id === retryId)?.status, 'waiting_retry')
+  active = false
+  await h.service.scan(); await h.service.scan()
+  assert.equal(h.data.occurrences.find(item => item.id === retryId)?.status, 'completed')
+  assert.deepEqual(h.data.occurrences[0], source)
 })
 
 test('cancelling an in-flight launch invalidates its admission guard', async () => {
@@ -977,7 +1087,8 @@ test('cancelling an in-flight launch invalidates its admission guard', async () 
   await h.service.cancel(h.data.occurrences[0].id)
   release(); await scan
   assert.equal(admitted, false)
-  assert.equal(h.data.occurrences[0].status, 'review')
+  assert.equal(h.data.occurrences[0].status, 'failed')
+  assert.equal(h.data.occurrences[0].error?.outcomeUncertain, true)
   h.service.stop()
 })
 
@@ -1000,13 +1111,14 @@ test('scheduled execution stops instead of waiting for legacy runtime approval o
   const h = harness({ async inspect() { return { state } }, async cancel() { cancelled++ } })
   await enable(h); await h.service.scan()
   state = 'waiting_approval'; await h.service.scan()
-  assert.equal(h.data.occurrences[0].status, 'review')
+  assert.equal(h.data.occurrences[0].status, 'failed')
+  assert.equal(h.data.occurrences[0].error?.outcomeUncertain, true)
   assert.equal(h.data.occurrences[0].error?.code, 'SCHEDULED_INTERACTION_UNAVAILABLE')
   assert.equal(cancelled, 1)
   state = 'running'; await h.service.scan()
-  assert.equal(h.data.occurrences[0].status, 'review')
+  assert.equal(h.data.occurrences[0].status, 'failed')
   state = 'completed'; await h.service.scan()
-  assert.equal(h.data.occurrences[0].status, 'review')
+  assert.equal(h.data.occurrences[0].status, 'failed')
   assert.equal(h.starts, 1); h.service.stop()
 })
 
@@ -1122,19 +1234,104 @@ test('hourly scheduling survives prolonged downtime and repeated scans without d
   h.service.stop()
 })
 
-test('a review reservation does not block scheduled work in an unrelated workspace', async () => {
-  let executions = 0
+test('a settled uncertain failure does not reserve the working directory', async t => {
+  const launches: string[] = []
   const h = harness({
-    async launch(run) { if (run.input.workDir === input.workDir) throw new Error('uncertain'); executions++ },
+    async launch(run) { launches.push(run.id); if (launches.length === 1) throw new Error('uncertain') },
     async conflicts(left, right) { return left.input.workDir === right.input.workDir },
+    async hasActiveExecution() { return false },
   })
+  t.after(() => h.service.stop())
   await enable(h, 'first'); h.advance(1000)
-  await enable(h, 'second', { ...input, workDir: 'D:/other' })
+  await enable(h, 'same-workspace')
   await h.service.scan(); await h.service.scan()
-  assert.equal(h.data.occurrences[0].status, 'review')
-  assert.equal(h.data.occurrences[1].status, 'running')
-  assert.equal(executions, 1)
-  h.service.stop()
+  assert.deepEqual(h.data.occurrences.map(run => run.status), ['failed', 'running'])
+  assert.equal(h.data.occurrences[0].error?.outcomeUncertain, true)
+  assert.deepEqual(launches, h.data.occurrences.map(run => run.id))
+})
+
+test('a recurring schedule continues after an uncertain failure once its runtime settles', async t => {
+  const launches: string[] = []
+  let firstStillRunning = true
+  const h = harness({
+    async launch(run) { launches.push(run.id); if (launches.length === 1) throw new Error('uncertain admission') },
+    async inspect() { return { state: 'completed' } },
+    async hasActiveExecution(run) { return run.id === launches[0] && firstStillRunning },
+  })
+  t.after(() => h.service.stop())
+  await enable(h, 'recurring-after-uncertain', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  const first = structuredClone(h.data.occurrences[0]!)
+  assert.equal(first.status, 'failed')
+  assert.equal(first.error?.outcomeUncertain, true)
+
+  const nextAt = h.data.definitions[0]!.nextRunAt!
+  h.advance(nextAt)
+  await h.service.scan()
+  assert.equal(h.data.occurrences[1]!.status, 'waiting_retry')
+  assert.deepEqual(launches, [first.id])
+
+  firstStillRunning = false
+  h.advance(h.data.occurrences[1]!.nextRetryAt!)
+  await h.service.scan(); await h.service.scan()
+  assert.deepEqual(h.data.occurrences.map(run => run.status), ['failed', 'completed'])
+  assert.deepEqual(h.data.occurrences[0], first)
+
+  h.advance(h.data.definitions[0]!.nextRunAt!)
+  await h.service.scan(); await h.service.scan()
+  assert.deepEqual(h.data.occurrences.map(run => run.status), ['failed', 'completed', 'completed'])
+  assert.deepEqual(launches, h.data.occurrences.map(run => run.id))
+  assert.deepEqual(h.data.occurrences[0], first)
+})
+
+test('a failed execution is automatically stopped in the background without releasing a live workspace or stacking stops', async t => {
+  const launches: string[] = []
+  const cancellations: string[] = []
+  let active = true
+  let finishStopping!: () => void
+  const stopping = new Promise<void>(resolve => { finishStopping = resolve })
+  const h = harness({
+    async launch(run) { launches.push(run.id); if (launches.length === 1) throw new Error('uncertain admission') },
+    async conflicts(left, right) { return left.input.workDir === right.input.workDir },
+    async hasActiveExecution(run) { return run.id === launches[0] && active },
+    async inspect(run) { return { state: !active && run.input.workDir === 'D:/other' ? 'completed' : 'running' } },
+    async cancel(run) {
+      cancellations.push(run.id)
+      if (cancellations.length === 1) throw new Error('temporary cleanup failure')
+      await stopping
+      active = false
+    },
+  })
+  t.after(() => { finishStopping(); h.service.stop() })
+  await enable(h, 'failed-once')
+  h.advance(1000)
+  await enable(h, 'same-workspace')
+  h.advance(1000)
+  const other = await enable(h, 'other-workspace', { ...input, workDir: 'D:/other' })
+  await h.service.scan()
+  const first = structuredClone(h.data.occurrences[0]!)
+  assert.equal(first.status, 'failed')
+  await h.service.scan()
+  assert.deepEqual(cancellations, [first.id])
+  assert.equal(h.data.occurrences[1]!.status, 'waiting_retry')
+  const independent = h.data.occurrences.find(run => run.definitionId === other.id)!
+  assert.equal(independent.status, 'running')
+
+  h.advance(32_000)
+  await h.service.scan()
+  assert.deepEqual(cancellations, [first.id, first.id])
+  h.advance(62_000)
+  await h.service.scan()
+  assert.deepEqual(cancellations, [first.id, first.id])
+  assert.equal(h.data.occurrences[1]!.status, 'waiting_retry')
+
+  finishStopping()
+  await stopping
+  h.advance(92_000)
+  // The independent run is allowed to finish normally before admitting the queued run.
+  await h.service.scan()
+  assert.equal(h.data.occurrences[1]!.status, 'running')
+  assert.deepEqual(h.data.occurrences[0], first)
 })
 
 test('late cancellation failures cannot overwrite an already settled terminal occurrence', async () => {

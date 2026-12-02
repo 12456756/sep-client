@@ -69,7 +69,6 @@ export const scheduleManagementSchemas = {
   cancel_scheduled_creation: creation,
   delete_scheduled_creation: creation,
   resume_scheduled_run: run,
-  acknowledge_scheduled_run_review: run,
   cancel_scheduled_run: run,
   resume_scheduled_scheduler: z.strictObject({}),
 } as const

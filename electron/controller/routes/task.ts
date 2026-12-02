@@ -92,8 +92,8 @@ export const taskRoutes = [
 
   route(INVOKE_CHANNELS.TASK_RERUN, rerunInput, async (ctx, input) => ({
     success: true,
-    task: await ctx.tasks.rerun(input.taskId, input.requestId),
-  }), { invalidMessage: '重新执行参数不合法。' }),
+    ...await ctx.tasks.rerun(input.taskId, input.requestId),
+  }), { invalidMessage: '重新执行参数不合法。', trustedMainFrame: true }),
 
   route(INVOKE_CHANNELS.TASK_PAUSE, taskId, async (ctx, id) => {
     await ctx.tasks.pause(id)

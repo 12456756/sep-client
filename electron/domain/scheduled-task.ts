@@ -426,7 +426,7 @@ export function classifyScheduledError(error: unknown): ScheduledIssue {
   if (status === 403 || code === 'PERMISSION_DENIED') {
     return { code: code || 'PERMISSION_DENIED', message: '员工、模型、技能授权或工作目录不可用，请检查配置。', action: 'blocked' }
   }
-  return { code: code || 'EXECUTION_UNCERTAIN', message: '无法确认执行状态，请查看工作详情并核查，未自动重新执行。', action: 'review' }
+  return { code: code || 'EXECUTION_UNCERTAIN', message: '无法确认执行结果，本次未自动重跑。', action: 'fail', outcomeUncertain: true }
 }
 
 function employeeMediaPlanExample(): EmployeeWorkPlan {

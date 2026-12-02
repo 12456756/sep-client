@@ -8,6 +8,7 @@ import type { ScheduledTaskStore } from '../data/scheduled-task-store'
 import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
+import { isTaskExecutionStatus } from '../domain/task-state-machine'
 import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
@@ -18,7 +19,7 @@ import { scheduledEffectsAuthorized, scheduledFilePublicationTool, scheduledOper
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 
 const log = logger.child('scheduled-runner')
-const outputUncertain: ScheduledIssue = { code: 'SCHEDULED_OUTPUT_UNCERTAIN', action: 'review', message: '文件交付结果待核实，本次不会再次覆盖。' }
+const outputUncertain: ScheduledIssue = { code: 'SCHEDULED_OUTPUT_UNCERTAIN', action: 'fail', outcomeUncertain: true, message: '文件交付结果无法确认，本次未自动重试。' }
 const runLogFields = (run: ScheduledOccurrence) => ({
   scheduledTaskId: run.definitionId, occurrenceId: run.id, taskId: run.taskId,
   attemptId: run.attempts.at(-1)?.id ?? null,
@@ -42,6 +43,12 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
   async conflicts(left: ScheduledOccurrence, right: ScheduledOccurrence): Promise<boolean> {
     if (left.input.permissions.preset === 'full-local' || right.input.permissions.preset === 'full-local' || !this.options.resourcesConflict) return true
     return this.options.resourcesConflict(left.input.workDir, right.input.workDir)
+  }
+  async hasActiveExecution(run: ScheduledOccurrence): Promise<boolean> {
+    const scope = this.scope()
+    const task = await this.options.tasks.getTask(run.taskId)
+    this.guard(scope)
+    return !!task && task.scheduledOrigin?.occurrenceId === run.id && (task.activeRunId !== null || isTaskExecutionStatus(task.status))
   }
   async prepare(run: ScheduledOccurrence, valid: () => void = () => undefined): Promise<void> {
     const scope = this.scope()
@@ -189,21 +196,21 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     this.guard(scope)
     const snapshot = { ...(fresh ?? run), operations: (fresh ?? run).operations?.filter(operation => operation.tool !== scheduledFilePublicationTool) }
     const actionIssue = scheduledOperationIssue(snapshot)
-    const showActionIssue = actionIssue?.action === 'review' || ['completed', 'failed', 'interrupted'].includes(task.status)
-    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.action === 'review' ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
+    const showActionIssue = actionIssue?.outcomeUncertain || ['completed', 'failed', 'interrupted'].includes(task.status)
+    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.outcomeUncertain ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const checkpoint = await this.options.checkpoints.get(scope, task.id)
     this.guard(scope)
     const records = await this.options.runs.list(scope, task.id)
     for (const record of records) {
       const events = await this.options.runs.events.getTimeline(scope, task.id, record.id)
-      if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.action === 'review' ? { error: actionIssue } : {}) }
+      if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.outcomeUncertain ? { error: actionIssue } : {}) }
     }
     this.guard(scope)
     if (!actionFailure && task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
       const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
         node.delivery?.executionBlocker)?.delivery?.executionBlocker
       if (recovery) {
-        const issue: ScheduledIssue = { ...recovery, action: 'review' }
+        const issue: ScheduledIssue = { ...recovery, action: 'fail', outcomeUncertain: true }
         return { state: 'interrupted', error: issue }
       }
     }
@@ -282,6 +289,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const runtime = await this.options.execution()
     this.guard(scope)
     await runtime.cancelTask(run.taskId, run.stopReason === 'timed_out' ? '定时任务执行超时'
-      : run.error?.code === 'SCHEDULED_INTERACTION_UNAVAILABLE' ? '定时任务不支持等待人工确认' : '用户取消定时任务本次执行')
+      : run.error?.code === 'SCHEDULED_INTERACTION_UNAVAILABLE' ? '定时任务不支持等待人工确认'
+        : run.error?.outcomeUncertain && !run.stopReason ? '自动清理已失败的定时任务执行' : '用户取消定时任务本次执行')
   }
 }

@@ -103,7 +103,22 @@ export function evaluateDingTalkCommand(input: string[]): ConnectorCommandDecisi
   if (summary.success) return { kind: 'approval', summary: summary.data }
 }
 
-export function describeScheduledDingTalkOperation(args: string[]): ScheduledExternalOperation {
+function scheduledDingTalkReplayIdentity(input: string[], bindingRevision: string): string[] | undefined {
+  let args: string[]
+  try { args = validateDingTalkArgs(input).slice(0, -3) } catch { return undefined }
+  if (args[0] !== 'chat' || args[1] !== '+messages-send') return
+  const fields = readFlags(args.slice(2), ['--text'], ['--identity', '--msg-type', '--group', '--open-dingtalk-id'], ['--wait-delivery'],
+    { '--as': '--identity', '--chat-id': '--group' })
+  if (!fields || (fields.get('--identity') ?? 'user') !== 'user' || (fields.get('--msg-type') ?? 'text') !== 'text') return
+  // Only flags with direct ID semantics are eligible, not names resolved at send time or file paths.
+  const group = fields.get('--group')
+  const person = fields.get('--open-dingtalk-id')
+  const target = group ?? person
+  if (!!group === !!person || !target || !/^[a-zA-Z0-9_.+=/-]{1,256}$/.test(target)) return
+  return [bindingRevision, 'chat +messages-send', group ? 'group' : 'person', target, fields.get('--text')!]
+}
+
+export function describeScheduledDingTalkOperation(args: string[], bindingRevision?: string): ScheduledExternalOperation {
   const dingTalkAction = (Object.keys(scheduledDingTalkActionLabels) as (keyof typeof scheduledDingTalkActionLabels)[])
     .find(path => path.split(' ').every((part, index) => args[index] === part))
   const description = dingTalkAction ? { dingTalkAction } : {}
@@ -119,7 +134,8 @@ export function describeScheduledDingTalkOperation(args: string[]): ScheduledExt
     const { target, body, targetType } = decision.summary
     return { identity: ['message', targetType, target, body], target, ...description }
   }
-  return { identity: ['command', args], ...description }
+  const replayIdentity = bindingRevision ? scheduledDingTalkReplayIdentity(args, bindingRevision) : undefined
+  return { identity: ['command', args], ...description, ...(replayIdentity ? { replayIdentity } : {}) }
 }
 
 export function dingTalkFailureReason(text: string): ConnectorCommandResult['scheduledReason'] {

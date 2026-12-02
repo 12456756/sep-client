@@ -55,6 +55,7 @@ import type {
   TaskExecutionEvent,
   TaskListResult,
   TaskResult,
+  RerunTaskOutcome,
   TaskRunListResult,
   TaskRunResult,
   TaskTimelineResult,
@@ -357,7 +358,6 @@ export interface ElectronAPI {
   deleteScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   checkScheduledRun: (id: string) => Promise<IpcCommandResult>
   retryFailedScheduledRun: (id: string) => Promise<IpcCommandResult & { data?: { runId: string } }>
-  acknowledgeScheduledRun: (value: { id: string; confirmed: true }) => Promise<IpcCommandResult>
   cancelScheduledRun: (id: string) => Promise<IpcCommandResult>
   resumeScheduledTasks: () => Promise<IpcCommandResult>
   requestKnowledge: <R extends KnowledgeRequestInput>(input: R) => Promise<KnowledgeResult<R['action']>>
@@ -462,7 +462,7 @@ export interface ElectronAPI {
   switchConversationModel: (input: SwitchConversationModelInput) => Promise<IpcCommandResult & { plan?: ArrangementPlanSnapshot }>
   getTaskMessages: (taskId: string) => Promise<TaskMessagesResult>
   retryTask: (input: string | RetryTaskInput) => Promise<IpcCommandResult>
-  rerunTask: (input: { taskId: string; requestId: string }) => Promise<TaskResult>
+  rerunTask: (input: { taskId: string; requestId: string }) => Promise<({ success: true } & RerunTaskOutcome) | { success: false; error: IpcError }>
   getTask: (taskId: string) => Promise<TaskResult>
   getAllTasks: () => Promise<TaskListResult>
   listTaskRuns: (taskId: string) => Promise<TaskRunListResult>

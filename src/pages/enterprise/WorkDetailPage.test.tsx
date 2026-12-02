@@ -675,6 +675,12 @@ describe('WorkDetailPage media entry', () => {
       const history = mounted.find(element => element.type === 'button' && element.props['aria-label'] === '查看执行记录');
       (history.props.onClick as () => void)();
       assert.deepEqual(routes, [{ name: 'scheduled', taskId: 'schedule', runId: 'occurrence', view: 'history' }]);
+      scheduledRecord = { ...record, status: 'failed', error: { code: 'EXECUTION_UNCERTAIN', action: 'fail', outcomeUncertain: true, message: '发送结果尚未确认' } };
+      const uncertain = renderDetail({ ...scheduledWork, status: 'paused' });
+      assert.match(uncertain, /data-work-status="failed"/);
+      assert.match(uncertain, />执行失败</);
+      assert.match(uncertain, /aria-label="定时执行异常".*发送结果尚未确认.*aria-label="查看执行记录"/);
+      assert.doesNotMatch(uncertain, /重试此节点|>需要核查</);
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
       assert.match(renderDetail(scheduledWork), />已完成</);
     } finally { scheduledRecord = undefined; }

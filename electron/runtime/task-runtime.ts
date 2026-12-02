@@ -1139,7 +1139,7 @@ export class TaskRuntime {
       let result = await arrangement.execute(plan, taskId, runId)
       if (origin) {
         const issue = await scheduledTools?.issue()
-        if (issue?.action === 'review' && (result.status === 'completed' || result.status === 'failed')) {
+        if (issue?.outcomeUncertain && (result.status === 'completed' || result.status === 'failed')) {
           result = { ...result, status: 'interrupted', error: issue.message }
         } else if (result.status === 'completed') {
           if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: issue.message }
