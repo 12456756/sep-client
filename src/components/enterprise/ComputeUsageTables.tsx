@@ -1,6 +1,6 @@
 import { ArrowDownLeft, ArrowUpRight, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, RefreshCw, Search, X } from 'lucide-react'
 import { useState } from 'react'
-import { computeModelLabel, computeUsageDateError, formatOptionalComputeAmount, sumComputeAmounts } from '../../features/enterprise/compute-center-model'
+import { computeModelLabel, computeUsageDateError, formatComputeTimestamp, formatOptionalComputeAmount, sumComputeAmounts } from '../../features/enterprise/compute-center-model'
 import type { ComputeCenterState } from '../../features/enterprise/use-compute-center'
 import type { ComputePageQuery, ComputeUsageRecord, WalletTransaction } from '../../shared/compute-credit-contracts'
 
@@ -36,7 +36,7 @@ function ListStatus({ loading, error, onRetry }: { loading: boolean; error: stri
 
 export function computeUsageDetails(record: ComputeUsageRecord): ComputeDetail {
   return { title: '消费记录详情', entries: [
-    ['记录 ID', text(record.id)], ['时间', text(record.createdAt)], ['成员', text(record.memberName ?? record.memberId, '当前成员')],
+    ['记录 ID', text(record.id)], ['时间（北京时间）', formatComputeTimestamp(record.createdAt)], ['成员', text(record.memberName ?? record.memberId, '当前成员')],
     ['硅基员工', text(record.employeeName ?? record.employeeId)], ['模型', computeModelLabel(record.modelName ?? record.modelId)],
     ['输入 Token', record.modelId === 'media-real' ? '不适用' : record.inputTokens?.toLocaleString() ?? '—'],
     ['输出 Token', record.modelId === 'media-real' ? '不适用' : record.outputTokens?.toLocaleString() ?? '—'],
@@ -61,8 +61,8 @@ export function ComputeUsageTab({ state, onDetail }: { state: ComputeCenterState
       {dateError ? <span role="alert" className="compute-filter-error">{dateError}</span> : null}
     </form>
     <ListStatus loading={loading} error={error} onRetry={() => state.loadUsageRecords()} />
-    {data?.records.length ? <div className="compute-table-wrap"><table className="compute-table"><thead><tr><th>时间</th><th>成员 / 员工</th><th>模型</th><th>企业承担</th><th>个人钱包</th><th>欠费</th><th>总消费</th><th aria-label="操作" /></tr></thead><tbody>{data.records.map((record, index) => <tr key={record.id ?? index}>
-      <td>{text(record.createdAt)}</td><td><strong>{text(record.memberName ?? record.memberId, '当前成员')}</strong><small>{text(record.employeeName ?? record.employeeId)}</small></td>
+    {data?.records.length ? <div className="compute-table-wrap"><table className="compute-table"><thead><tr><th>时间（北京时间）</th><th>成员 / 员工</th><th>模型</th><th>企业承担</th><th>个人钱包</th><th>欠费</th><th>总消费</th><th aria-label="操作" /></tr></thead><tbody>{data.records.map((record, index) => <tr key={record.id ?? index}>
+      <td>{formatComputeTimestamp(record.createdAt)}</td><td><strong>{text(record.memberName ?? record.memberId, '当前成员')}</strong><small>{text(record.employeeName ?? record.employeeId)}</small></td>
       <td className="compute-model-cell">{computeModelLabel(record.modelName ?? record.modelId)}</td><td>{money(sumComputeAmounts([record.creditPaidCNY, record.memberWalletPaidCNY, record.walletPaidCNY]))}</td>
       <td>{money(record.personalPaidCNY)}</td><td>{money(record.unpaidCNY)}</td><td><strong>{money(record.costCNY)}</strong></td>
       <td><button type="button" className="compute-link" onClick={() => onDetail(computeUsageDetails(record))}>详情</button></td>
@@ -78,10 +78,11 @@ export function ComputeWalletTab({ state, onDetail }: { state: ComputeCenterStat
   return <section className="compute-list-section" aria-label="钱包流水" aria-busy={loading}>
     <div className="compute-list-head"><h3>钱包流水</h3><button type="button" className="compute-icon-button" disabled={loading} onClick={() => state.loadWalletTransactions()} aria-label="刷新钱包流水" title="刷新钱包流水"><RefreshCw size={16} /></button></div>
     <ListStatus loading={loading} error={error} onRetry={() => state.loadWalletTransactions()} />
-    {data?.records.length ? <div className="compute-table-wrap"><table className="compute-table"><thead><tr><th>时间</th><th>类型</th><th>说明</th><th>发生金额</th><th>余额</th><th aria-label="操作" /></tr></thead><tbody>{data.records.map(record => {
+    {data?.records.length ? <div className="compute-table-wrap"><table className="compute-table"><thead><tr><th>时间（北京时间）</th><th>类型</th><th>说明</th><th>发生金额</th><th>余额</th><th aria-label="操作" /></tr></thead><tbody>{data.records.map(record => {
       const positive = Number(record.amountCNY) > 0
-      return <tr key={record.id}><td>{record.createdAt}</td><td><span className={`compute-type ${positive ? 'positive' : 'negative'}`}>{positive ? <ArrowDownLeft size={13} /> : <ArrowUpRight size={13} />}{walletTypes[record.type]}</span></td><td className="compute-description-cell">{text(record.description)}</td><td className={positive ? 'compute-money-positive' : 'compute-money-negative'}>{money(record.amountCNY)}</td><td>{money(record.balanceAfterCNY)}</td><td><button type="button" className="compute-link" onClick={() => onDetail({ title: '钱包流水详情', entries: [
-        ['流水 ID', record.id], ['流水类型', walletTypes[record.type]], ['说明', text(record.description)], ['发生金额', money(record.amountCNY)], ['交易后余额', money(record.balanceAfterCNY)], ['关联类型', text(record.relatedType)], ['关联记录', text(record.relatedId)], ['时间', record.createdAt],
+      const time = formatComputeTimestamp(record.createdAt)
+      return <tr key={record.id}><td>{time}</td><td><span className={`compute-type ${positive ? 'positive' : 'negative'}`}>{positive ? <ArrowDownLeft size={13} /> : <ArrowUpRight size={13} />}{walletTypes[record.type]}</span></td><td className="compute-description-cell">{text(record.description)}</td><td className={positive ? 'compute-money-positive' : 'compute-money-negative'}>{money(record.amountCNY)}</td><td>{money(record.balanceAfterCNY)}</td><td><button type="button" className="compute-link" onClick={() => onDetail({ title: '钱包流水详情', entries: [
+        ['流水 ID', record.id], ['流水类型', walletTypes[record.type]], ['说明', text(record.description)], ['发生金额', money(record.amountCNY)], ['交易后余额', money(record.balanceAfterCNY)], ['关联类型', text(record.relatedType)], ['关联记录', text(record.relatedId)], ['时间（北京时间）', time],
       ] })}>详情</button></td></tr>
     })}</tbody></table></div> : !loading && !error ? <div className="compute-empty">暂无钱包流水</div> : null}
     <ComputePagination query={query} total={data?.total ?? 0} totalPages={data?.totalPages ?? 0} loading={loading || !!error} label="钱包流水" onChange={state.loadWalletTransactions} />

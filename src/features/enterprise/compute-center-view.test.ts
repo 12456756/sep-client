@@ -64,6 +64,16 @@ test('usage rows show image usage and missing money is not unlimited', () => {
   assert.match(html, /消费明细下一页/)
 })
 
+test('usage list and details show the same Beijing timestamp rather than the UTC string', () => {
+  const record = { id: 'r1', createdAt: '2026-12-02T05:50:30.072Z' }
+  const model = state({ usageRecords: { data: { records: [record], total: 1, totalPages: 1, page: 1, pageSize: 20 }, loading: false, error: null } })
+  const html = render(React.createElement(ComputeUsageTab, { state: model, onDetail: () => {} }))
+  assert.match(html, /<th>时间（北京时间）<\/th>/)
+  assert.match(html, /<td>2026-12-02 13:50:30<\/td>/)
+  assert.ok(!html.includes(record.createdAt))
+  assert.deepEqual(computeUsageDetails(record).entries.find(([label]) => label === '时间（北京时间）'), ['时间（北京时间）', '2026-12-02 13:50:30'])
+})
+
 test('failed refresh retains rows but exposes a retry and disables stale pagination', () => {
   const model = state({ usageRecords: { data: { records: [{ id: 'retained', modelId: 'gpt-image-2' }], total: 50, totalPages: 3, page: 1, pageSize: 20 }, loading: false, error: '刷新失败' } })
   const html = render(React.createElement(ComputeUsageTab, { state: model, onDetail: () => {} }))
@@ -95,9 +105,11 @@ test('usage details expose tokens, record and funding without inventing absent v
 })
 
 test('wallet adjustments use amount direction rather than transaction type', () => {
-  const model = state({ walletTransactions: { data: { total: 1, totalPages: 1, page: 1, pageSize: 20, records: [{ id: 'w1', type: 'ADJUSTMENT', amountCNY: '10.00', balanceAfterCNY: '20.00', createdAt: '2026-10-16' }] }, loading: false, error: null } })
+  const model = state({ walletTransactions: { data: { total: 1, totalPages: 1, page: 1, pageSize: 20, records: [{ id: 'w1', type: 'ADJUSTMENT', amountCNY: '10.00', balanceAfterCNY: '20.00', createdAt: '2026-10-16T16:45:00.000Z' }] }, loading: false, error: null } })
   const html = render(React.createElement(ComputeWalletTab, { state: model, onDetail: () => {} }))
   assert.match(html, /compute-money-positive/)
   assert.match(html, /钱包流水下一页/)
   assert.match(html, /调整/)
+  assert.match(html, /<th>时间（北京时间）<\/th>/)
+  assert.match(html, /<td>2026-10-17 00:45:00<\/td>/)
 })

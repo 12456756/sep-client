@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { formatComputeAmount, formatComputePercent, formatAllowanceValue, formatConfiguredLimit, formatOptionalComputeAmount, formatRemainingPercent, getComputeTrendPoints, getComputeTrendTotal, selectComputeBreakdown, sumComputeAmounts, computeModelLabel, getComputeDistribution, computeUsageDateError } from './compute-center-model'
+import { formatComputeAmount, formatComputePercent, formatComputeTimestamp, formatAllowanceValue, formatConfiguredLimit, formatOptionalComputeAmount, formatRemainingPercent, getComputeTrendPoints, getComputeTrendTotal, selectComputeBreakdown, sumComputeAmounts, computeModelLabel, getComputeDistribution, computeUsageDateError } from './compute-center-model'
 
 describe('compute center display model', () => {
   it('formats decimal strings for display without merging enterprise and wallet balances', () => {
@@ -84,5 +84,17 @@ describe('compute center display model', () => {
     assert.equal(computeUsageDateError('', ''), null)
     assert.ok(computeUsageDateError('2026-10-17', '2026-10-16'))
     assert.ok(computeUsageDateError('2026-02-30', ''))
+  })
+
+  it('formats ledger timestamps in Beijing time, including midnight and year rollover', () => {
+    assert.equal(formatComputeTimestamp('2026-12-02T05:50:30.072Z'), '2026-12-02 13:50:30')
+    assert.equal(formatComputeTimestamp('2026-12-02T13:50:30.072+08:00'), '2026-12-02 13:50:30')
+    assert.equal(formatComputeTimestamp('2026-12-31T16:00:00.000Z'), '2027-01-01 00:00:00')
+  })
+
+  it('does not invent a time for missing, invalid, or ambiguous ledger timestamps', () => {
+    for (const value of [undefined, null, '', '2026-12-02', '2026-12-02T05:50:30', '2026-02-30T05:50:30Z']) {
+      assert.equal(formatComputeTimestamp(value), '—')
+    }
   })
 })
