@@ -9,6 +9,8 @@ import { chromium } from 'playwright-core'
 const origin = process.env.SEP_PREVIEW_ORIGIN ?? 'http://127.0.0.1:5184'
 const referenceUploadOnly = process.argv.includes('--reference-upload-only')
 const scheduleOnly = process.argv.includes('--schedule-only')
+const imageTrackingOnly = process.argv.includes('--image-tracking-only')
+const reducedDialogsOnly = process.argv.includes('--reduced-dialogs-only')
 const main = await (await fetch(origin + '/main.tsx')).text()
 const react = main.match(/from "([^"]*react\.js[^"]*)"/)[1]
 const dom = main.match(/from "([^"]*react-dom_client[^"]*)"/)[1]
@@ -33,8 +35,10 @@ listSkillLibrary:async()=>({success:true,data:[]}),getAllTasks:async()=>({succes
 getArrangementPlan:async()=>({success:true,plan:null}),getTaskTimeline:async()=>({success:true,events:[]}),
 onTaskListUpdated:()=>()=>{},onTaskUpdated:()=>()=>{},onPiEvent:()=>()=>{},
 updateTaskDetails:async patch=>{window.calls.rename++;return new Promise(resolve=>{window.finishRename=()=>resolve({success:false,error:{message:'工作名称保存失败，请联系平台管理员'}})});},
-deleteTask:async()=>{window.calls.delete++;return {success:true}},cancelTask:async()=>{window.calls.stop++;return {success:true}},
+deleteTask:async()=>{window.calls.delete++;return {success:true}},cancelTask:async(_id,_reason,token)=>{if(window.stopCount&&!token)return {success:true,confirmation:{count:window.stopCount,token:'a'.repeat(64)}};window.calls.stop++;return {success:true}},
 getTaskVideo:async()=>({success:true,data:null}),getTaskMedia:async()=>({success:true,data:{capabilities:null,assets:[asset],jobs:window.includeJob?[job]:[],selectedReferenceIds:[],archived:false}}),
+cancelMediaJob:async input=>{window.imageStop=input;job.trackingStatus='STOPPED';return {success:true}},
+redoMediaJob:async input=>{window.imageRedo=input;return {success:true}},
 previewMediaAsset:async()=>window.previewFail?({success:false,error:{message:'图片预览失败，请联系平台管理员'}}):({success:true,data:{mime:'image/png',bytes:Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY5cAAAAASUVORK5CYII='),c=>c.charCodeAt(0))}}),
 previewArrangementDocument:async()=>new Promise(resolve=>{window.finishPreview=()=>resolve({success:false,error:{message:'文档预览失败，请联系平台管理员'}})}),
 exportMediaAsset:async()=>{window.calls.export++;return {success:true,cancelled:false}},
@@ -73,6 +77,77 @@ try {
       return dialog
     }
     const dismiss = () => page.getByRole('button', { name: '知道了', exact: true }).click()
+
+    const exportWithoutPopup = async () => {
+      await page.getByRole('button', { name: '导出图片', exact: true }).click()
+      await page.locator('.media-preview-dialog[open]').getByRole('status').filter({ hasText: '图片已导出' }).waitFor()
+      assert.equal(await page.locator('.feedback-dialog').count(), 0)
+      checks++
+    }
+    const stopWithAndWithoutQueue = async (theme) => {
+      await reset()
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme }, theme)
+      await page.getByRole('button', { name: '终止工作', exact: true }).click()
+      await page.waitForFunction(() => window.calls.stop === 1)
+      assert.equal(await page.locator('.feedback-dialog').count(), 0); checks++
+      await reset()
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.stopCount = 2 }, theme)
+      await page.getByRole('button', { name: '终止工作', exact: true }).click()
+      await notice('同时会取消 2 条待处理消息')
+      await page.keyboard.press('Escape'); await frames()
+      assert.equal(await page.evaluate(() => window.calls.stop), 0); checks++
+      await page.getByRole('button', { name: '终止工作', exact: true }).click()
+      await (await notice('同时会取消 2 条待处理消息')).getByRole('button', { name: '终止', exact: true }).click()
+      await page.waitForFunction(() => window.calls.stop === 1); checks++
+    }
+    if (reducedDialogsOnly) {
+      for (const theme of ['light', 'dark']) {
+        await reset()
+        await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.setMode('media') }, theme)
+        await page.getByRole('button', { name: '放大查看成果 1', exact: true }).click()
+        await exportWithoutPopup()
+        await stopWithAndWithoutQueue(theme)
+      }
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
+
+    if (imageTrackingOnly) {
+      for (const theme of ['light', 'dark']) {
+        await reset()
+        await page.evaluate(theme => {
+          document.documentElement.dataset.theme = theme
+          const getMedia = window.electronAPI.getTaskMedia
+          window.includeJob = true
+          window.electronAPI.getTaskMedia = async () => {
+            const result = await getMedia()
+            Object.assign(result.data.jobs[0], { generationStatus: window.imageTerminal ? 'FAILED' : 'RUNNING',
+              trackingStatus: window.imageStop ? 'STOPPED' : 'ACTIVE', error: undefined })
+            return result
+          }
+          window.setMode('media')
+        }, theme)
+        const stop = page.getByRole('button', { name: '停止本地跟踪', exact: true })
+        await stop.waitFor()
+        assert.match(await stop.getAttribute('aria-describedby'), /-stop-job-a$/)
+        await page.getByText(/不会取消平台任务/).waitFor()
+        await stop.click()
+        await page.getByRole('button', { name: '恢复跟踪', exact: true }).waitFor()
+        assert.deepEqual(await page.evaluate(() => window.imageStop), { taskId: 'task-a', jobId: 'job-a', cancelUpstream: false })
+        assert.equal(await page.locator('.feedback-dialog').count(), 0)
+
+        await page.evaluate(() => { window.imageTerminal = true; window.dispatchEvent(new Event('focus')) })
+        await page.getByRole('button', { name: '重做（可能收费）', exact: true }).click()
+        await page.waitForFunction(() => !!window.imageRedo)
+        assert.deepEqual(await page.evaluate(() => window.imageRedo), { taskId: 'task-a', jobId: 'job-a' })
+        assert.equal(await page.locator('.feedback-dialog').count(), 0)
+        checks++
+      }
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
 
     if (!referenceUploadOnly) {
       for (const theme of ['light', 'dark']) {
@@ -184,10 +259,7 @@ try {
     await page.keyboard.press('Escape'); await frames()
     assert.equal(await page.locator('.feedback-dialog').count(), 0)
     assert.equal(await page.locator('.media-preview-dialog[open]').count(), 1)
-    await page.getByRole('button', { name: '导出图片', exact: true }).click()
-    await notice('图片已导出')
-    await page.waitForTimeout(2200)
-    assert.equal(await page.locator('.feedback-dialog').count(), 0); checks++
+    await exportWithoutPopup()
 
     await reset()
     await page.evaluate(() => window.setMode('document'))
@@ -208,13 +280,7 @@ try {
     await page.waitForFunction(() => window.calls.deny === 3)
     assert.equal(await page.locator('.feedback-dialog').count(), 0); checks++
 
-    await reset()
-    await page.evaluate(() => document.documentElement.dataset.theme = 'dark')
-    await page.getByRole('button', { name: '终止工作', exact: true }).click()
-    await notice('确认终止当前对话任务')
-    await page.screenshot({ path: join(tmpdir(), 'sep-work-feedback-dark-' + width + '.png') })
-    await page.keyboard.press('Escape'); await frames()
-    assert.equal(await page.evaluate(() => window.calls.stop), 0); checks++
+    await stopWithAndWithoutQueue('dark')
     assert.deepEqual(errors, [])
     await page.close()
   }

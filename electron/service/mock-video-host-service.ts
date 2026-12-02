@@ -23,7 +23,7 @@ import { VideoService, type VideoServiceOptions } from './video-service'
 import { VideoTracker, type VideoTrackerOptions } from './video-tracker'
 
 type GenerationRun = { runId: string; onJobCreated?: (job: MediaJobCreated) => Promise<void>
-  approveGeneration?: import('../domain/video-tools').VideoGenerationApproval }
+  assertConversationSubmission?: (signal: AbortSignal) => void }
 const log = logger.child('mock-video-host')
 // Run and IPC hosts share the same task persistence. An instance-local gate
 // cannot protect a task while upload, quote or submit is still in flight.
@@ -671,9 +671,9 @@ export class MockVideoHostService {
             : job.request.referenceIds.length === localReferences.length && input.operation !== 'video-to-video')
         const duplicate = jobs.find(job => job.taskId === taskId && job.runId === runId && !videoSubmissionRejected(job) &&
           sameRequest(job) && (job.localReferenceIds !== undefined || localReferences.length === 0))
-        if (duplicate?.submission === 'NOT_SENT' && run?.approveGeneration) throw new AppError('CONFLICT', { message: '本轮的报价未提交，不会重新使用。请在下一条消息中重新发起。' })
+        if (duplicate?.submission === 'NOT_SENT' && run?.assertConversationSubmission) throw new AppError('CONFLICT', { message: '本轮的报价未提交，不会重新使用。请在下一条消息中重新发起。' })
         if (duplicate) return jobView(duplicate)
-        if (run?.approveGeneration && jobs.some(job => job.runId === runId && !videoSubmissionRejected(job) &&
+        if (run?.assertConversationSubmission && jobs.some(job => job.runId === runId && !videoSubmissionRejected(job) &&
           (job.submission === 'MAYBE_SENT' || job.receipt && ['SUBMITTING', 'SUBMISSION_UNKNOWN'].includes(mediaGenerationState(job.receipt.status, job.receipt))))) {
           throw new AppError('CONFLICT', { message: '本轮已有视频提交待核对，请查询原任务，不要重新提交。' })
         }
@@ -698,13 +698,7 @@ export class MockVideoHostService {
           if (currentPolicy && (currentPolicy.preset === 'read-only' || currentPolicy.preset !== 'full-local' && !currentPolicy.allowedTools.includes(toolName))) throw new AppError('PERMISSION_DENIED')
         }
         await validatePolicy()
-        const durationSeconds = input.parameters.durationSeconds
-        if (run?.approveGeneration && durationSeconds === undefined) throw new AppError('MISSING_SPEC', { details: { field: 'durationSeconds', source: 'client' } })
-        const approveUpload = async (operation: 'image-to-video' | 'video-to-video') => {
-          if (run?.approveGeneration && durationSeconds !== undefined && !await abortableVideo(run.approveGeneration({ stage: 'upload', operation,
-            referenceCount: localReferences.length, durationSeconds }, signal), signal)) throw new AppError('PERMISSION_DENIED')
-          await validatePolicy()
-        }
+        if (run?.assertConversationSubmission && input.parameters.durationSeconds === undefined) throw new AppError('MISSING_SPEC', { details: { field: 'durationSeconds', source: 'client' } })
         const referenceIds: string[] = []
         if (input.localAssetIds.length) {
           const references = []
@@ -723,7 +717,7 @@ export class MockVideoHostService {
             mimeTypes: rule ? rule.mimeTypes.filter(mime => ['image/jpeg', 'image/png', 'image/webp'].includes(mime)) : ['image/png'],
           })
           if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
-          await approveUpload('image-to-video')
+          await validatePolicy()
           for (const reference of references) {
             if (revision !== this.options.authorizationRevision()) throw new AppError('AUTH_REQUIRED')
             const uploaded = videoReferenceSchema.parse(await context.uploadReference(taskId, toolName, reference.bytes, signal))
@@ -738,8 +732,11 @@ export class MockVideoHostService {
           if (selected.some(asset => !asset)) throw new AppError('INVALID_ARGUMENT', { message: '所选参考视频不存在，请重新导入。' })
           const problem = videoReferenceProblem(selected.filter((asset): asset is NonNullable<typeof asset> => !!asset), profile.videoReferenceSupport!)
           if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
-          await approveUpload('video-to-video')
-          for (const id of localReferences) videoReferenceIds.push(await this.uploadVideo(scope, epoch, taskId, id, profile, signal))
+          await validatePolicy()
+          for (const id of localReferences) {
+            if (revision !== this.options.authorizationRevision()) throw new AppError('AUTH_REQUIRED')
+            videoReferenceIds.push(await this.uploadVideo(scope, epoch, taskId, id, profile, signal))
+          }
         }
         const { localAssetIds: _localAssetIds, localVideoAssetIds: _localVideoAssetIds, ...semantic } = input
         const job = await context.service.prepare(taskId, { ...semantic, creativeBrief, configVersion: profile.configVersion, referenceIds,
@@ -747,10 +744,6 @@ export class MockVideoHostService {
           unconfirmed.map(previous => previous.jobId), localReferences)
         const amountCny = job.quote.amount
         if (!amountCny || (this.options.mock ? amountCny !== '0.000000' || job.quote.currency !== 'MOCK' : job.quote.currency !== 'CNY' || !/^\d+\.\d{6}$/.test(amountCny) || !Number.isFinite(Number(amountCny)))) throw new AppError('PERMISSION_DENIED')
-        if (run?.approveGeneration && durationSeconds !== undefined && !await abortableVideo(run.approveGeneration({ stage: 'submit', operation: input.operation,
-          referenceCount: localReferences.length, durationSeconds, amountCny, ...(this.options.mock && { mock: true as const }) }, signal), signal)) {
-          throw new AppError('PERMISSION_DENIED')
-        }
         await validatePolicy()
         this.profile(await this.runtime(scope, epoch, signal), input, profile.configVersion)
         const current = await this.task(taskId, signal)
@@ -760,6 +753,7 @@ export class MockVideoHostService {
           ...(unconfirmed.length ? { previousUnconfirmedJobIds: unconfirmed.map(previous => previous.jobId) } : {}) })
         this.assert(scope, epoch, signal)
         if (revision !== this.options.authorizationRevision()) throw new AppError('AUTH_REQUIRED')
+        run?.assertConversationSubmission?.(signal)
         const submitted = await context.service.submit(taskId, job.jobId, signal)
         this.assert(scope, epoch, signal)
         return jobView(submitted)

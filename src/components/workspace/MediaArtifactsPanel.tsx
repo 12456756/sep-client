@@ -13,8 +13,7 @@ import { imageRequestedSpecSchema, type ImageRequestedSpec, type MediaParameterS
 
 
 import { useOperationFeedback } from '../feedback/use-operation-feedback'
-import { useFeedback } from '../feedback/FeedbackProvider'
-import { operationFailure, responseError, feedbackMessage, type FeedbackOperation } from '../../shared/arrangement-feedback'
+import { operationFailure, responseError, type FeedbackOperation } from '../../shared/arrangement-feedback'
 import { mediaIssueMessage, mediaSpecFailureMessage, mediaUnconfirmedNotice } from '../../shared/media-feedback'
 import { MediaSubmissionNotice } from './MediaSubmissionNotice'
 import { ResultFileCard } from './ResultFileCard'
@@ -24,7 +23,7 @@ import type { WorkDeliverable } from '../../features/enterprise/types'
 
 type Command = 'import' | 'video-import' | 'selection' | 'generate' | 'export' | 'retry' | 'cancel' | 'resume' | 'redo'
 type JobAction = Exclude<Command, 'import' | 'video-import' | 'selection' | 'generate' | 'export'>
-type CommandFeedback = { pending: Command | null }
+type CommandFeedback = { pending: Command | null; exported?: boolean }
 const POLL_INTERVAL = 3000
 const IMAGE_SPEC_LABELS: Record<keyof ImageRequestedSpec, string> = { width: '宽度', height: '高度', aspectRatio: '比例', size: '尺寸', count: '数量', quality: '质量', outputFormat: '格式' }
 function imageSpecSummary(spec: ImageRequestedSpec, sources?: MediaParameterSources): string {
@@ -50,7 +49,8 @@ export function canImportVideoReference(value: unknown): boolean {
     result.data.profiles.some(profile => profile.operations.includes('image-to-video') && profile.capabilities.supportsImageToVideo)
 }
 
-export function MediaCommandFeedback({ pending, id }: Partial<CommandFeedback> & { id?: string }) {
+export function MediaCommandFeedback({ pending, exported, id }: Partial<CommandFeedback> & { id?: string }) {
+  if (!pending && exported) return <p id={id} className="media-notice" role="status" aria-atomic="true">图片已导出</p>
   if (!pending) return null
   return <p id={id} className="media-notice" role="status" aria-atomic="true"><LoaderCircle size={13} aria-hidden />正在处理图片操作</p>
 }
@@ -236,8 +236,10 @@ export function MediaCreationForm({ profiles, protocolVersion, defaultProfileId,
 }
 
 export function MediaJobList({ jobs, archived, busy, onAction, compact = false }: { jobs: MediaJobView[]; archived: boolean; busy: boolean; onAction: (job: MediaJobView, action: JobAction, cancelUpstream?: boolean) => void; compact?: boolean }) {
+  const id = useId()
   const rows = jobs.map(job => {
     const actions = mediaJobActions(job, archived)
+    const stopDescription = `${id}-stop-${job.jobId}`
     const issue = mediaIssueMessage(job, 'image')
     if (compact) {
       const pending = ['SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN'].includes(job.generationStatus)
@@ -269,9 +271,9 @@ export function MediaJobList({ jobs, archived, busy, onAction, compact = false }
       </div>
       {issue && <p className="media-notice">{issue}</p>}
       {job.trackingStatus === 'AUTH_REQUIRED' && <p className="media-notice">认证恢复后可继续跟踪原任务。</p>}
-      {job.trackingStatus === 'STOPPED' && !mediaGenerationFinished(job) && <p className="media-notice">{mediaStopTrackingMessage(job)}</p>}
+      {(actions.stopTracking || (job.trackingStatus === 'STOPPED' && !mediaGenerationFinished(job))) && <p className="media-notice" id={stopDescription}>{mediaStopTrackingMessage(job)}</p>}
       <div className="media-job-actions">
-        {actions.stopTracking && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'cancel', false)} title={mediaStopTrackingMessage(job)}><Square size={13} />停止跟踪</button>}
+        {actions.stopTracking && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'cancel', false)} aria-describedby={stopDescription}><Square size={13} />停止本地跟踪</button>}
         {actions.cancelUpstream && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'cancel', true)} title="请求上游取消，不代表退款"><X size={13} />请求上游取消</button>}
         {actions.resumeTracking && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'resume')}><Play size={13} />恢复跟踪</button>}
         {actions.retrySave && <button type="button" className="media-command" disabled={busy} onClick={() => onAction(job, 'retry')} title="重新保存原结果，不重新生成"><Download size={13} />重新保存</button>}
@@ -306,10 +308,10 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
   const [view, setView] = useState<MediaTaskView | null>(null)
   const [videoReferenceAvailable, setVideoReferenceAvailable] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const feedbackController = useFeedback()
   const { capture } = useOperationFeedback(taskId)
   const queryFailure = useRef(false)
   const [pending, setPending] = useState<Command | null>(null)
+  const [exported, setExported] = useState(false)
   const [preview, setPreview] = useState<MediaAssetView | null>(null)
   const alive = useRef(false)
   const lifetime = useRef(0)
@@ -366,29 +368,27 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
     }
   }, [taskId, refresh])
 
-  async function run(command: Command, execute: (api: ElectronAPI) => Promise<IpcCommandResult & { cancelled?: boolean }>, quiet = false): Promise<{ success: boolean; message?: string }> {
-    if (commandBusy.current || !alive.current) return { success: false }
+  async function run(command: Command, execute: (api: ElectronAPI) => Promise<IpcCommandResult & { cancelled?: boolean }>): Promise<void> {
+    if (commandBusy.current || !alive.current) return
     const epoch = lifetime.current
     commandBusy.current = true
+    setExported(false)
     setPending(command)
     const notice = capture()
     const operation: FeedbackOperation = ({ import: 'imageImport', 'video-import': 'videoImport', selection: 'imageSelection', generate: 'imageGenerate', export: 'imageExport', retry: 'imageSave', cancel: 'imageCancel', resume: 'imageResume', redo: 'imageGenerate' } as const)[command]
     try {
       const result = await execute(window.electronAPI)
-      if (!alive.current || epoch !== lifetime.current || !notice.isCurrent()) return { success: false }
+      if (!alive.current || epoch !== lifetime.current || !notice.isCurrent()) return
       const message = result.success ? undefined : failure(result, operation)
-      if (message && !quiet) notice.show(message)
-      else if (result.success && command === 'export' && !result.cancelled) notice.show('图片已导出', 'success')
+      if (message) notice.show(message)
+      else if (result.success && command === 'export' && !result.cancelled) setExported(true)
       if (command !== 'export') await refresh()
-      return { success: result.success, message }
     } catch {
       if (alive.current && epoch === lifetime.current && notice.isCurrent()) {
         const message = command === 'generate' || command === 'redo' ? '图片提交结果尚未确认，请查看原任务，勿重复提交' : operationFailure(operation)
-        if (!quiet) notice.show(message)
+        notice.show(message)
         if (command !== 'export') await refresh()
-        return { success: false, message }
       }
-      return { success: false }
     } finally {
       commandBusy.current = false
       if (alive.current && epoch === lifetime.current) setPending(null)
@@ -397,7 +397,6 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
 
   const exportAsset = (asset: MediaAssetView) => { void run('export', api => api.exportMediaAsset({ taskId, assetId: asset.localAssetId })) }
   const jobAction = (job: MediaJobView, action: JobAction, cancelUpstream = false) => {
-    const notice = capture()
     const execute = (api: ElectronAPI) => {
       const input = { taskId, jobId: job.jobId }
       switch (action) {
@@ -407,16 +406,8 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
         case 'redo': return api.redoMediaJob(input)
       }
     }
-    // Upstream cancellation already goes through the host approval gate.
-    if (cancelUpstream || (action !== 'cancel' && action !== 'redo')) { void run(action, execute); return }
-    const message = action === 'redo' ? '确认重新生成图片？本次将创建新任务，可能产生费用。' : `确认停止本地跟踪？${mediaStopTrackingMessage(job)}`
-    void feedbackController.confirm({ key: `image-action:${taskId}:${job.jobId}:${action}:${cancelUpstream}`, message,
-      actionLabel: action === 'redo' ? '重新生成' : '停止跟踪', busyLabel: '正在处理',
-      onConfirm: async () => {
-        if (!notice.isCurrent()) return { success: false }
-        try { return await run(action, execute, true) }
-        catch (cause) { return { success: false, message: feedbackMessage(cause, action === 'redo' ? 'imageGenerate' : 'imageCancel') } }
-      } })
+    // Upstream cancellation still goes through the host approval gate.
+    void run(action, execute)
   }
   const references = view?.assets.filter(asset => asset.taskId === taskId && asset.source === 'reference') || []
   const jobs = view?.jobs.filter(job => job.taskId === taskId) || []
@@ -430,14 +421,13 @@ function MediaTaskPanel({ taskId, retryRunId, visible = true, onSummary, present
   const retryState = mediaRetryState(mediaReplayJobs(jobs, retryRunId).map(job => job.generationStatus), view !== null, Boolean(error))
   useEffect(() => { onSummary?.({ outputs: outputCount, error: summaryError, retryState }) }, [onSummary, outputCount, summaryError, retryState])
   const busy = pending !== null
-  const feedback = { pending }
+  const feedback = { pending, exported }
   if (!visible || (presentation === 'results' && view && !error && !busy && jobs.length === 0 && outputs.size === 0 && !preview)) return null
   return <section className={`media-artifacts ${presentation === 'results' ? 'media-results-compact' : 'artifact-section'}`} aria-label="图片成果">
     {presentation === 'full' && <h3><ImageIcon size={15} />图片创作与成果<button type="button" className="media-icon-button" title="刷新图片能力与任务" aria-label="刷新图片能力与任务" onClick={() => { void refresh(true) }}><RefreshCw size={14} /></button></h3>}
     {!view && !error && <p className="artifact-empty" role="status">{presentation === 'results' ? '正在读取图片成果…' : '正在读取图片能力'}</p>}
     {error && <p className="media-notice" role="alert">图片成果暂时无法读取</p>}
-    {presentation === 'results' && <MediaCommandFeedback pending={pending} />}
-    {presentation === 'full' && !preview && !view?.capabilities?.tools.includes('media_generate_image') && <MediaCommandFeedback {...feedback} />}
+    {!preview && (presentation === 'results' || exported || !view?.capabilities?.tools.includes('media_generate_image')) && <MediaCommandFeedback {...feedback} />}
     {view && <>
       {presentation === 'full' && <>
       {!view.capabilities?.tools.includes('media_generate_image') && <p className="media-notice">图片生成配置不可用</p>}

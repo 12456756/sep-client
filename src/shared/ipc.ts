@@ -470,7 +470,7 @@ export interface ElectronAPI {
   getTaskRun: (taskId: string, runId: string) => Promise<TaskRunResult>
   getTaskTimeline: (taskId: string, runId: string) => Promise<TaskTimelineResult>
   pauseTask: (taskId: string) => Promise<IpcCommandResult>
-  cancelTask: (taskId: string, reason?: string) => Promise<IpcCommandResult>
+  cancelTask: (taskId: string, reason?: string, confirmationToken?: string | null) => Promise<IpcCommandResult & { confirmation?: import('./conversation-queue').ConversationStopConfirmation }>
   getArrangementContext: () => Promise<unknown>
   getArrangementPlan: (taskId: string) => Promise<ArrangementPlanResult>
   getArrangementExecution: (taskId: string) => Promise<ArrangementExecutionResult>

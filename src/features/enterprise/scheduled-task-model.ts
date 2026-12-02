@@ -54,7 +54,7 @@ export function scheduledTaskActions(definition: ScheduledDefinition, runs: read
   return [...actions, { id: 'archive', disabledReason: editReason }]
 }
 
-export function recurrenceLabel(definition: ScheduledDefinition): string {
+export function recurrenceLabel(definition: { input: Pick<ScheduledDefinition['input'], 'recurrence'> }): string {
   const recurrence = definition.input.recurrence
   if (!recurrence || recurrence.frequency === 'once') return '仅执行一次'
   if (recurrence.frequency === 'cron') {

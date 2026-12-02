@@ -5,12 +5,12 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { WindowCloseSettings } from './window-close-settings'
 
-test('close preference survives reload and missing/invalid settings safely ask', async t => {
+test('closing minimizes by default, preserves saved choices, and asks if settings are damaged', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'window-close-'))
   const file = join(directory, 'window-close.json')
   t.after(async () => { await rm(file, { force: true }); await rmdir(directory) })
   const settings = new WindowCloseSettings(directory)
-  assert.equal(await settings.read(), 'ask')
+  assert.equal(await settings.read(), 'minimize')
   for (const behavior of ['minimize', 'quit', 'ask'] as const) {
     await settings.write(behavior)
     assert.equal(await new WindowCloseSettings(directory).read(), behavior)

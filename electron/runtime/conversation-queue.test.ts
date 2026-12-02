@@ -23,7 +23,6 @@ import { createWechatChannel } from '../bootstrap/create-wechat-channel'
 import { WechatMediaStore } from '../data/wechat-media-store'
 import type { WechatJournal } from '../domain/wechat-inbox'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
-import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../../src/shared/conversation-video-approval'
 import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>) {
@@ -264,10 +263,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
           sequence: 1, occurredAt: 1, data: { text: '已发送 report.md' } })
       } else if (prompt.startsWith('exercise tool approvals')) {
         const request = { taskId: task.id, runId: options.context.runId, subscriptionId: 'employee' }
-        const signal = new AbortController().signal
-        assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
-        assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'video-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
-        assert.equal(await video.approveGeneration!({ stage: 'submit', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5, amountCny: '1.000000' }, signal), true)
+        video.assertConversationSubmission!(new AbortController().signal)
         assert.equal(await media.requestApproval({ ...request, toolName: 'media_cancel_job', input: { jobId: 'image-job', cancelUpstream: true } }), true)
         assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
@@ -340,22 +336,20 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     assert.deepEqual(await read({ ...key('a'), runId: 'desktop-next' }), { state: 'pending' })
     await conversation.enqueueTextOnly(key('e'), 'exercise tool approvals', controller.signal, undefined, workspace.revision)
     await waitFor(async () => (await runs.get(owner, task.id, key('e').runId))?.outcome === 'completed')
-    assert.equal(approvals.length, 4)
-    assert.match(approvals[3]!, /提交视频生成[\s\S]*报价：1\.000000 元/)
+    assert.equal(approvals.length, 3, 'video submission does not ask for approval in WeChat')
     assert.deepEqual(desktopToolApprovals, [browserMode], 'browser handoff still goes to the desktop')
     desktopToolApprovals.length = 0
     await queue.enqueue(task.id, { id: 'desktop-approvals', prompt: 'exercise tool approvals' }, async () => ({}))
     await waitFor(async () => (await runs.get(owner, task.id, 'desktop-approvals'))?.outcome === 'completed')
-    assert.deepEqual(desktopToolApprovals, [CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_SUBMIT,
-      'media_cancel_job', browserSnapshot, browserMode])
-    assert.equal(approvals.length, 4)
+    assert.deepEqual(desktopToolApprovals, ['media_cancel_job', browserSnapshot, browserMode])
+    assert.equal(approvals.length, 3)
     for (const letter of ['f', '1']) {
       await conversation.enqueueTextOnly(key(letter), sendPrompt, controller.signal, undefined, workspace.revision)
       await waitFor(async () => (await read(key(letter))).state !== 'pending' && !runtime.hasConversationRun(task.id))
       assert.deepEqual(await read(key(letter)), { state: 'completed', text: '已发送 report.md' })
     }
     assert.deepEqual(uploads, [report, report])
-    assert.equal(approvals.length, 4, 'fetching and sending registered outputs asks for no extra approval')
+    assert.equal(approvals.length, 3, 'fetching and sending registered outputs asks for no extra approval')
   } finally { controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 
@@ -659,9 +653,20 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     await waitFor(() => started.length === 4)
     assert.deepEqual(started, ['initial', 'one', 'one', 'two'])
     assert.deepEqual(inputRefs, [firstRefs, firstRefs, secondRefs], 'each turn and retry must use its own immutable attachment references')
-    await queue.cancel(task.id)
-    await runtime.cancelTask(task.id)
+    const stop = () => runtime.cancelTask(task.id)
+    await queue.enqueue(task.id, { id: 'message-three', prompt: 'three' }, async () => ({}))
+    const confirmation = await queue.cancel(task.id, stop, null)
+    assert.equal(confirmation?.count, 1)
+    assert.equal((await manager.getTask(task.id))?.status, 'running')
+    await queue.enqueue(task.id, { id: 'message-four', prompt: 'four' }, async () => ({}))
+    const changed = await queue.cancel(task.id, stop, confirmation!.token)
+    assert.equal(changed?.count, 2)
+    assert.equal((await queue.view(task.id)).items.length, 2)
+    assert.equal(await queue.cancel(task.id, stop, changed!.token), undefined)
     assert.equal((await queue.view(task.id)).items.length, 0)
+    let directStops = 0
+    assert.equal(await queue.cancel(task.id, async () => { directStops++ }, null), undefined)
+    assert.equal(directStops, 1)
   } finally { queue.stop(); for (const release of gates.values()) release(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 

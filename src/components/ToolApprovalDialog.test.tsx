@@ -314,19 +314,16 @@ test('stale generation approvals cannot authorize a request or open a dialog', (
   }
 })
 
-test('conversation video distinguishes permission to upload from approval of the quoted generation', () => {
+test('legacy video upload and generation requests do not open an approval dialog', () => {
   const shared = { operation: 'image-to-video', durationSeconds: 5, referenceCount: 1 }
   const upload = mount(CONVERSATION_VIDEO_UPLOAD, { ...shared, stage: 'upload' })
   const submit = mount(CONVERSATION_VIDEO_SUBMIT, { ...shared, stage: 'submit', amountCny: '1.250000' })
-  const invalid = mount(CONVERSATION_VIDEO_SUBMIT, { ...shared, stage: 'upload' })
   try {
-    assert.match(upload.feedback.getSnapshot()!.message, /1 份参考图片.*仅授权上传/s)
-    assert.equal(upload.feedback.getSnapshot()!.actionLabel, '允许上传')
-    assert.match(submit.feedback.getSnapshot()!.message, /5 秒.*¥1\.250000/s)
-    assert.equal(submit.feedback.getSnapshot()!.actionLabel, '确认生成')
-    assert.equal(invalid.feedback.getSnapshot(), null)
-    assert.deepEqual(invalid.decisions, [false])
-  } finally { upload.cleanup(); submit.cleanup(); invalid.cleanup() }
+    for (const ui of [upload, submit]) {
+      assert.equal(ui.feedback.getSnapshot(), null)
+      assert.deepEqual(ui.decisions, [false])
+    }
+  } finally { upload.cleanup(); submit.cleanup() }
 })
 
 test('local commands and other tools retain explicit approval', async () => {

@@ -7,7 +7,7 @@ import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatS
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
 import { DELETE_SCHEDULED_TASK_TOOL, scheduleActionApprovalSchema, scheduleManagementApprovalSchema, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
-import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD, conversationVideoApprovalSchema } from '../shared/conversation-video-approval'
+import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 
 type ToolApprovalRequest = Pick<ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary' | 'expiresAt'>
   & Partial<Pick<ToolAuthorizationRequest, 'requestId' | 'timestamp'>>
@@ -172,21 +172,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     let message = Object.hasOwn(messages, toolName) ? messages[toolName] : request.registeredTool === true
       ? name ? `允许本次使用 ${name}？` : '允许本次使用该工具？'
       : `员工请求执行未知工具“${toolName}”，风险无法确认，建议拒绝。是否仍允许？`
-    let videoAction: string | undefined
-    if (toolName === CONVERSATION_VIDEO_UPLOAD || toolName === CONVERSATION_VIDEO_SUBMIT) {
-      const parsed = conversationVideoApprovalSchema.safeParse(request.input)
-      if (!parsed.success || (toolName === CONVERSATION_VIDEO_UPLOAD) !== (parsed.data.stage === 'upload')) { settle(false); return }
-      const { stage, operation, referenceCount, durationSeconds } = parsed.data
-      const kind = { 'image-to-video': '参考图片生成视频', 'video-to-video': '参考视频生成视频', 'text-to-video': '文字生成视频' }[operation]
-      if (stage === 'upload') {
-        message = `允许将 ${referenceCount} 份参考${operation === 'image-to-video' ? '图片' : '视频'}上传到视频生成服务？\n\n用途：${kind}，预计生成 ${durationSeconds} 秒。本次仅授权上传，提交生成前会另行确认报价。`
-        videoAction = '允许上传'
-      } else {
-        const price = parsed.data.mock ? '模拟生成，不收费。' : `本次报价：¥${parsed.data.amountCny}（人民币）。`
-        message = `提交生成 ${durationSeconds} 秒的视频？\n\n方式：${kind}，参考素材 ${referenceCount} 份。\n${price}`
-        videoAction = '确认生成'
-      }
-    }
+    if (toolName === CONVERSATION_VIDEO_UPLOAD || toolName === CONVERSATION_VIDEO_SUBMIT) { settle(false); return }
     if (request.toolName === RUN_PYTHON_TOOL && input.success && typeof input.data.purpose === 'string') {
       message += `\n\n用途：${input.data.purpose.slice(0, 240)}`
     }
@@ -284,7 +270,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       key: `approval:${request.requestId ?? request.timestamp ?? deadline}`,
       message: scheduleTitle ?? message,
       ...(review ? { title: '创建并启用定时任务？', review } : {}),
-      actionLabel: videoAction ?? (sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.success ? scheduleAction.data.label : updatingSchedule ? '保存修改' : deletingSchedule ? '删除' : browserHandoff ? '已完成，继续' : '允许'),
+      actionLabel: sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.success ? scheduleAction.data.label : updatingSchedule ? '保存修改' : deletingSchedule ? '删除' : browserHandoff ? '已完成，继续' : '允许',
       ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
         reviseScheduleTime = true
         return { success: true }

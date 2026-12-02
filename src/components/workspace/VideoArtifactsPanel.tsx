@@ -115,7 +115,8 @@ function videoBillingLabel(job: VideoJobView): string {
   return `${status}${actual !== undefined ? ` · 实付 ¥${actual}` : quote !== undefined ? ` · 报价 ¥${quote}` : ''}`
 }
 
-function VideoFeedback({ pending }: { pending: Command | null }) {
+function VideoFeedback({ pending, exported }: { pending: Command | null; exported?: boolean }) {
+  if (!pending && exported) return <p className="media-notice" role="status" aria-atomic="true">视频已导出</p>
   return pending ? <p className="media-notice" role="status" aria-atomic="true"><LoaderCircle size={13} aria-hidden />正在处理视频操作</p> : null
 }
 
@@ -200,10 +201,11 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
 }
 
 /** Presentation only: no IPC, remote URLs or eager media reads. */
-export function VideoTaskContent({ taskId, view: value, busy, pending, onAction, onPreview, onExport, visible = true, presentation = 'full' }: {
+export function VideoTaskContent({ taskId, view: value, busy, pending, exported, onAction, onPreview, onExport, visible = true, presentation = 'full' }: {
   taskId: string; view: VideoTaskView | null; busy: boolean; pending: Command | null
   visible?: boolean
   presentation?: 'full' | 'results'
+  exported?: boolean
   onAction: (job: VideoJobView, action: JobAction) => void; onPreview: (selection: OutputSelection) => void; onExport: (selection: OutputSelection) => void
 }) {
   const view = safeView(value, taskId)
@@ -211,13 +213,13 @@ export function VideoTaskContent({ taskId, view: value, busy, pending, onAction,
   return <section className={`media-artifacts video-artifacts ${presentation === 'results' ? 'media-results-compact' : 'artifact-section'}`} aria-label="视频成果" hidden={!visible}>
     {presentation === 'full' && <h3><Film size={15} />视频成果{view.mock && <span className="video-mock-badge">Mock · 不收费</span>}</h3>}
     {presentation === 'full' && view.mock && <p className="media-notice">仅供 Mock 视频验证 · MOCK_NOT_CHARGED</p>}
-    <VideoFeedback pending={pending} />
+    <VideoFeedback pending={pending} exported={exported} />
     {view.jobs.length ? <VideoJobList jobs={view.jobs} busy={busy} onAction={onAction} onPreview={onPreview} onExport={onExport} compact={presentation === 'results'} /> : presentation === 'full' ? <p className="artifact-empty">尚无视频任务</p> : null}
   </section>
 }
 
-function VideoPreviewDialog({ taskId, selection, busy, pending, onClose, onExport }: {
-  taskId: string; selection: OutputSelection; busy: boolean; pending: Command | null; onClose: () => void; onExport: () => void
+function VideoPreviewDialog({ taskId, selection, busy, pending, exported, onClose, onExport }: {
+  taskId: string; selection: OutputSelection; busy: boolean; pending: Command | null; exported: boolean; onClose: () => void; onExport: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -267,7 +269,7 @@ function VideoPreviewDialog({ taskId, selection, busy, pending, onClose, onExpor
       <button type="button" className="media-icon-button" title="导出视频" aria-label="导出视频" disabled={busy} onClick={onExport}><Download size={18} /></button>
       <button ref={closeButton} type="button" className="media-icon-button" title="关闭视频预览" aria-label="关闭视频预览" onClick={onClose}><X size={18} /></button>
     </div></div>
-    <VideoFeedback pending={pending} />
+    <VideoFeedback pending={pending} exported={exported} />
     {error ? <div><button type="button" className="media-command" onClick={() => setAttempt(value => value + 1)}>重新读取本地视频</button></div>
       : url ? <video className="video-player" aria-label="本地视频播放器" src={url} controls preload="metadata" playsInline onError={() => { setError(operationFailure('videoPreview')); capture().show(operationFailure('videoPreview'), 'error', `video-decode:${taskId}:${selection.outputId}:${attempt}`, true) }} /> : <p className="media-notice" role="status">{opened ? '已在系统播放器打开' : '正在读取本地视频'}</p>}
   </dialog>
@@ -276,6 +278,7 @@ function VideoPreviewDialog({ taskId, selection, busy, pending, onClose, onExpor
 function VideoTaskController({ taskId, retryRunId, visible = true, onSummary, presentation = 'full' }: { taskId: string; retryRunId?: string | null; visible?: boolean; onSummary?: (summary: MediaJobSummary) => void; presentation?: 'full' | 'results' }) {
   const [view, setView] = useState<VideoTaskView | null>(null)
   const [pending, setPending] = useState<Command | null>(null)
+  const [exported, setExported] = useState(false)
   const { capture } = useOperationFeedback(taskId)
   const queryFailure = useRef(false)
   const [error, setError] = useState<string | null>(null)
@@ -334,6 +337,7 @@ function VideoTaskController({ taskId, retryRunId, visible = true, onSummary, pr
     const epoch = lifetime.current
     commandBusy.current = true
     requestVersion.current++
+    setExported(false)
     setPending(command)
     const notice = capture()
     const operation = command === 'export' ? 'videoExport' : command === 'retry' ? 'videoSave' : 'videoResume'
@@ -341,7 +345,7 @@ function VideoTaskController({ taskId, retryRunId, visible = true, onSummary, pr
       const result = await execute(window.electronAPI)
       if (!alive.current || lifetime.current !== epoch || !notice.isCurrent()) return
       if (!result.success) notice.show(failure(result, operation))
-      else if (command === 'export' && !result.cancelled) notice.show('视频已导出', 'success')
+      else if (command === 'export' && !result.cancelled) setExported(true)
       if (command !== 'export') await refresh(true)
     } catch {
       if (alive.current && lifetime.current === epoch && notice.isCurrent()) {
@@ -370,10 +374,10 @@ function VideoTaskController({ taskId, retryRunId, visible = true, onSummary, pr
     {visible && presentation === 'results' && (error
       ? <p className="media-notice" role="alert">{error}</p>
       : !loaded && <p className="artifact-empty" role="status">正在读取视频成果…</p>)}
-    {visible ? <VideoTaskContent taskId={taskId} view={view} busy={busy} pending={pending} presentation={presentation}
+    {visible ? <VideoTaskContent taskId={taskId} view={view} busy={busy} pending={pending} exported={exported && !previewAvailable} presentation={presentation}
       onAction={(job, action) => { void run(action, api => action === 'resume' ? api.resumeVideoTracking({ taskId, jobId: job.jobId }) : api.retryVideoSave({ taskId, jobId: job.jobId })) }}
       onPreview={setPreview} onExport={exportOutput} /> : null}
-    {visible && preview && previewAvailable && <VideoPreviewDialog key={`${taskId}:${preview.jobId}:${preview.outputId}`} taskId={taskId} selection={preview} busy={busy} pending={pending} onClose={() => setPreview(null)} onExport={() => exportOutput(preview)} />}
+    {visible && preview && previewAvailable && <VideoPreviewDialog key={`${taskId}:${preview.jobId}:${preview.outputId}`} taskId={taskId} selection={preview} busy={busy} pending={pending} exported={exported} onClose={() => setPreview(null)} onExport={() => exportOutput(preview)} />}
   </>
 }
 

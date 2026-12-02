@@ -2,6 +2,8 @@ import { z } from 'zod'
 
 export const CONVERSATION_QUEUE_LIMIT = 10
 const skipToken = z.string().regex(/^[a-f0-9]{64}$/)
+export const conversationStopTokenSchema = skipToken
+export type ConversationStopConfirmation = { token: string; count: number }
 export const conversationQueueItemSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   prompt: z.string().trim().min(1),

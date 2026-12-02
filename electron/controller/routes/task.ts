@@ -11,6 +11,7 @@ import { INVOKE_CHANNELS } from '../channels'
 import { NO_INPUT, route } from '../router'
 import { attachmentImportLimits, attachmentRefSchema } from '../../../src/shared/attachment-contracts'
 import { knowledgeSelectionSchema } from '../../../src/shared/knowledge-selection'
+import { conversationStopTokenSchema } from '../../../src/shared/conversation-queue'
 
 /** 任务 ID：非空字符串。原 handler 逐个写的 `typeof x !== 'string' || !x` 就是它。 */
 const taskId = z.string().min(1)
@@ -36,8 +37,8 @@ export const CREATE_TASK_INVALID = '任务请求参数不合法。'
 const executeInput = z.union([taskId, z.object({ taskId })]).transform(
   value => (typeof value === 'string' ? value : value.taskId),
 )
-const cancelInput = z.union([taskId, z.object({ taskId, reason: z.string().trim().max(2000).optional() })])
-  .transform(value => typeof value === 'string' ? { taskId: value, reason: undefined } : value)
+const cancelInput = z.union([taskId, z.object({ taskId, reason: z.string().trim().max(2000).optional(), confirmationToken: conversationStopTokenSchema.nullable().optional() })])
+  .transform(value => typeof value === 'string' ? { taskId: value, reason: undefined, confirmationToken: undefined } : value)
 const retryInput = z.union([
   taskId,
   z.object({ taskId, nodeId: z.string().min(1).optional(), inputReply: arrangementInputReplySchema.omit({ referenceMaterials: true }).optional() }).strict()
@@ -100,8 +101,8 @@ export const taskRoutes = [
   }, { invalidMessage: TASK_ID_INVALID }),
 
   route(INVOKE_CHANNELS.TASK_CANCEL, cancelInput, async (ctx, input) => {
-    await ctx.tasks.cancel(input.taskId, input.reason)
-    return { success: true }
+    const confirmation = await ctx.tasks.cancel(input.taskId, input.reason, input.confirmationToken)
+    return { success: true, ...(confirmation && { confirmation }) }
   }, { invalidMessage: TASK_ID_INVALID }),
 
   route(INVOKE_CHANNELS.TASK_DELETE, deleteInput, async (ctx, input) => {

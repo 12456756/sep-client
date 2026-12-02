@@ -21,7 +21,7 @@ try {
     await import('/index.css');await import('/styles/enterprise.css');await import('/styles/work-hub.css');
     const React=(await import('${reactUrl}')).default;const {createRoot}=(await import('${domUrl}')).default;
     const {WorkDetailPage}=await import('/pages/enterprise/WorkDetailPage.tsx');
-    const {FeedbackProvider,useFeedback}=await import('/components/feedback/FeedbackProvider.tsx');
+    const {FeedbackProvider}=await import('/components/feedback/FeedbackProvider.tsx');
     const history=[];const listeners=new Set();let waiting=[];let currentRun='run';let preparing=true;
     window.emitConversation=(type,data)=>{const event={taskId:'task',runId:currentRun,subscriptionId:'employee',sequence:history.length+1,occurredAt:Date.now(),type,data};history.push(event);for(const listener of listeners)listener(event)};
     window.electronAPI={onPiEvent:listener=>{listeners.add(listener);return()=>listeners.delete(listener)},
@@ -37,7 +37,7 @@ try {
       currentEmployeeId:'employee',currentEmployeeName:'电商分析师',steps:[],nextUserAction:null,createdAt:1,startedAt:null,completedAt:null,updatedAt:1,isActive:false,activeRunId:null,
       participants:[],deliverables:[],timeline:[],messages:[{id:'first',role:'user',content:'分析智能行李箱的电商机会',createdAt:1}],activities:[],
       sharedContext:{goal:'分析智能行李箱的电商机会',confirmedInputs:[],previousResults:[],userNotes:[]},stopReason:null,workDir:null};
-    function Fixture(){const [work,setWork]=React.useState(initial);const [show,setShow]=React.useState(true);const feedback=useFeedback();
+    function Fixture(){const [work,setWork]=React.useState(initial);const [show,setShow]=React.useState(true);
       window.startConversationRun=()=>{preparing=false;setWork(current=>({...current,status:'running',isActive:true,activeRunId:'run',messages:current.messages.map(message=>({...message,runId:'run'}))}))};
       window.updateConversationReply=(content,complete=false)=>setWork(current=>({...current,status:complete?'completed':'running',isActive:!complete,activeRunId:complete?null:currentRun,lastRunId:complete?currentRun:current.lastRunId,
         messages:[...current.messages.filter(message=>message.role!=='employee'||message.runId!==currentRun),{id:complete?currentRun+'-answer':'task-streaming',role:'employee',runId:currentRun,employeeId:'employee',employeeName:'电商分析师',content,createdAt:Date.now()}]}));
@@ -45,7 +45,7 @@ try {
       window.showConversationPage=value=>setShow(value);
       const workspace={works:[work],employees:[],myEmployees:[{id:'employee',name:'电商分析师'}],busy:false,canGoBack:false,attachmentScopeKey:'enterprise:member',
         retryWorkTypes(){},navigate(){},goBack(){},async sendMessage(taskId,prompt,_attachments,_session,_knowledge,messageId){
-          const result=await window.electronAPI.continueTask({taskId,prompt,messageId});if(result.success)feedback.show({message:'任务已加入队列',tone:'success'});return result.success},
+          const result=await window.electronAPI.continueTask({taskId,prompt,messageId});return result.success},
         stopWork(){},switchEmployee(){},deleteWork(){},retryWork(){}};
       return React.createElement('div',{className:'ent-shell ent-work-shell',style:{height:'100dvh'}},React.createElement('main',{className:'ent-work-hub',style:{height:'100%',display:'flex',flexDirection:'column'}},show?React.createElement(WorkDetailPage,{workspace,workId:'task'}):React.createElement('p',null,'其他页面')))
     }
@@ -102,9 +102,8 @@ try {
     await process.locator(':scope > summary').click()
     await page.getByRole('textbox', { name: '给员工的下一句话' }).fill('补充一份竞品对比')
     await page.getByRole('button', { name: '发送', exact: true }).click()
-    await page.getByRole('dialog').getByText('任务已加入队列', { exact: true }).waitFor()
-    await page.getByRole('button', { name: '关闭', exact: true }).click()
     await page.getByText('等待处理 1/10', { exact: true }).waitFor()
+    assert.equal(await page.locator('.feedback-dialog').count(), 0)
     assert.equal(await page.locator('[data-conversation-reply]').count(), 1, 'waiting work must not look active')
     await page.evaluate(() => window.startNextConversationRun())
     const secondReply = page.locator('[data-conversation-reply][data-run-id="run-next"]')

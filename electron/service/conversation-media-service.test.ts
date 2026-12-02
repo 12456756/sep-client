@@ -357,11 +357,12 @@ test(`${kind} conversation runtime connects current and previous attachments to 
     conversation: { kind, modelId: f.employee.modelId, participants: [{ subscriptionId: f.employee.subscriptionId, modelId: f.employee.modelId }], activeSubscriptionId: f.employee.subscriptionId },
     workspace: { mode: 'shared', path: f.task.workDir }, permissions: effectivePermissionPolicy({ preset: 'full-local', approvalMode: 'auto-approve' }),
     inputSnapshot: attached.snapshot, planHash: 'conversation-a', createdAt: Date.now() })
-  let failure: unknown, executed = 0, approvals = 0
+  let failure: unknown, executed = 0
+  const approvals: string[] = []
   const runtime = new TaskRuntime({ taskManager: f.manager, taskRunStore: runs, workPlanStore: plans, getTaskWorkspaceRoot: () => f.root,
     resolveEmployee: () => employee, getRefreshToken: () => 'fixture', onAuthenticationRequired() {},
     authorizeModel: async () => employee,
-    onEvent() {}, onApprovalRequest(request) { approvals++; runtime.respondToApproval({ requestId: request.requestId, approved: true }) },
+    onEvent() {}, onApprovalRequest(request) { approvals.push(request.toolName); runtime.respondToApproval({ requestId: request.requestId, approved: true }) },
     attachmentInputs: f.attachments, conversationMedia: f.service, video: f.video, conversationVideo, media: f.media,
     createWorker: options => ({ async run(prompt) {
       try {
@@ -431,7 +432,7 @@ test(`${kind} conversation runtime connects current and previous attachments to 
   await runtime.continueConversation(f.task.id, 'Use only the second originally uploaded photo and check the notes')
   await settle()
   assert.equal(executed, 4)
-  assert.equal(approvals, 0, 'unrestricted conversation media must not request approval')
+  assert.deepEqual(approvals, [], 'selected references are uploaded and generation is submitted without approval requests')
   assert.equal(f.gateway.calls.submit, mediaKind === 'video' ? 4 : 0)
   assert.equal(f.gateway.calls.quote, mediaKind === 'video' ? 4 : 0)
   assert.equal((await f.manager.getTask(f.task.id))?.status, 'completed')

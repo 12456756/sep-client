@@ -164,8 +164,9 @@ try {
     assert.equal(await page.getByRole('textbox', { name: '工作目标', exact: true }).inputValue(), '手动安排的目标')
     await page.evaluate(() => { Storage.prototype.setItem = window.savedSetItem })
     await page.getByRole('button', { name: '保存', exact: true }).click()
-    await notice('常用工作保存成功')
-    await page.waitForTimeout(2300)
+    const savedButton = page.getByRole('button', { name: '已保存', exact: true })
+    await savedButton.waitFor()
+    assert.equal(await savedButton.isDisabled(), true)
     assert.equal(await page.locator('.feedback-dialog').count(), 0)
     checks++
     await page.goto(origin + '/__arrange-feedback-test?settings')

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ClientTask } from '../../src/shared/types'
-import { CONVERSATION_QUEUE_LIMIT, type ConversationQueueView } from '../../src/shared/conversation-queue'
+import { CONVERSATION_QUEUE_LIMIT, type ConversationQueueView, type ConversationStopConfirmation } from '../../src/shared/conversation-queue'
 import type { ConversationQueueEntry, ConversationQueueRecord, ConversationQueueStorePort } from '../data/conversation-queue-store'
 import { WriteChain } from '../data/write-chain'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -339,9 +339,19 @@ export class ConversationQueueService {
     await this.drain(taskId)
   }
 
-  cancel(taskId: string, stop?: () => Promise<void>): Promise<void> {
-    this.initialStarts.get(taskId)?.abort()
-    return this.access(taskId, async (record, _task, assert) => {
+  cancel(taskId: string, stop?: () => Promise<void>, confirmationToken?: string | null): Promise<ConversationStopConfirmation | undefined> {
+    if (confirmationToken === undefined) this.initialStarts.get(taskId)?.abort()
+    return this.access(taskId, async (record, task, assert) => {
+      if (confirmationToken !== undefined) {
+        const pending = record.entries.filter(entry => entry.status === 'waiting' || entry.status === 'failed')
+        const token = pending.length ? createHash('sha256').update(JSON.stringify([record.owner, taskId, task.activeRunId, task.lastRunId,
+          pending.map(entry => [entry.id, entry.runId, entry.status])])).digest('hex') : null
+        if (token !== confirmationToken) {
+          if (token) return { token, count: pending.length }
+          throw new AppError('CONFLICT', { message: '等待处理的消息已变化，请重新发起终止。' })
+        }
+        this.initialStarts.get(taskId)?.abort()
+      }
       for (const entry of record.entries) if (['waiting', 'active', 'failed'].includes(entry.status)) entry.status = 'cancelled'
       record.paused = true
       await this.options.store.save(record.owner, record)

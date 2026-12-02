@@ -60,7 +60,6 @@ import { bindConversationScheduleManagement, type ScheduleManagementServices } f
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, REVISE_CONVERSATION_SCHEDULE_TIME, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
 import { redactModelTraceText, redactText, redactValue } from '../common/redact'
 import { LOCAL_MEDIA_TOOL } from '../domain/local-media-tools'
-import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../../src/shared/conversation-video-approval'
 import type { LocalMediaRuntime } from './local-media-runtime'
 import { wechatText } from '../domain/wechat-inbox'
 import { AppError } from '../errors/app-error'
@@ -386,21 +385,11 @@ export class ConversationExecutor {
         requestApproval: async request => wechat && request.toolName === 'media_cancel_job'
           ? canProceedInWechat() : confirm(request),
       })
-      let videoDeclined = false
       const rawVideoTools = await this.options.video?.prepareRun({
         taskId, runId, subscriptionId: queued.subscriptionId, employee, toolPolicy,
-        approveGeneration: queued.conversation && !task.scheduledOrigin ? async (input, signal) => {
-          if (videoDeclined) return false
-          const bounded = AbortSignal.any([signal, mediaSignal])
-          assertAttachmentScope(bounded)
-          if (!isActiveTurn()) return false
-          const approved = wechat ? input.stage === 'upload' || await approveWechat(
-            `提交${input.mock ? '模拟' : ''}视频生成\n类型：${input.operation}\n时长：${input.durationSeconds} 秒\n参考素材：${input.referenceCount} 项\n报价：${input.amountCny} 元`, bounded)
-            : await confirm({ taskId, runId, subscriptionId: queued.subscriptionId,
-              toolName: input.stage === 'upload' ? CONVERSATION_VIDEO_UPLOAD : CONVERSATION_VIDEO_SUBMIT, input }, bounded)
-          if (!approved) videoDeclined = true
-          assertAttachmentScope(bounded)
-          return approved && isActiveTurn()
+        assertConversationSubmission: queued.conversation && !task.scheduledOrigin ? signal => {
+          assertAttachmentScope(signal)
+          if (!isActiveTurn()) throw new AppError('INVALID_STATE')
         } : undefined,
       })
       if (active.control !== 'none') {

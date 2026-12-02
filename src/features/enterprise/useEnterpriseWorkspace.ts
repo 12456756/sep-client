@@ -872,7 +872,6 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         ...(attachments.length ? { attachmentSessionId, attachmentRefs: attachments.map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256 })) } : {}) });
       if (!notice.isCurrent()) return false;
       if (!result.success) throw responseError(result, 'workSend');
-      if (result.queued === true) notice.show('任务已加入队列', 'success', `conversation-queued:${workId}:${messageId}`);
       return true;
     } catch (error) { if (notice.isCurrent()) notice.fail(error, 'workSend'); return false; }
   }, [captureFeedback]);
@@ -913,11 +912,24 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }, [arrangement.executions, run, works]);
 
   const stopWork = useCallback(async (workId: string, reason: string) => {
-    const work = works.find(item => item.id === workId);
-    if (work?.kind === 'conversation') return feedback.confirm({ key: `stop:${scopeKey}:${workId}`, message: '确认终止当前对话任务？后续等待处理的信息也将取消，已产生的内容仍保留。', actionLabel: '终止', busyLabel: '正在终止',
-      onConfirm: async () => { await run(() => window.electronAPI.cancelTask(workId, reason.trim() || '用户终止了这项工作'), 'workStop', true); return { success: true }; } });
-    return run(() => window.electronAPI.cancelTask(workId, reason.trim() || '用户终止了这项工作'), 'workStop');
-  }, [run, works, feedback, scopeKey]);
+    const notice = captureFeedback();
+    const stop = (token: string | null) => window.electronAPI.cancelTask(workId, reason.trim() || '用户终止了这项工作', token);
+    let confirmation: import('../../shared/conversation-queue').ConversationStopConfirmation | undefined;
+    const ok = await run(async () => {
+      const result = await stop(null);
+      confirmation = result.confirmation;
+      return result;
+    }, 'workStop');
+    if (!ok || !notice.isCurrent() || !confirmation) return ok;
+    const { count, token } = confirmation;
+    return feedback.confirm({ key: `stop:${scopeKey}:${workId}:${token}`, message: `确认终止当前对话任务？同时会取消 ${count} 条待处理消息，已产生的内容仍保留。`, actionLabel: '终止', busyLabel: '正在终止',
+      onConfirm: async () => {
+        if (!notice.isCurrent()) return { success: false };
+        const result = await stop(token);
+        if (result.confirmation) return { success: false, message: '等待处理的消息已变化，请重新发起终止。' };
+        return result.success ? { success: true } : { success: false, message: responseError(result, 'workStop').message };
+      } });
+  }, [run, feedback, scopeKey, captureFeedback]);
 
   const retryWork = useCallback(async (workId: string, nodeId?: string, inputReply?: import('../../shared/arrangement-input').ArrangementInputReply) => {
     await run(() => window.electronAPI.retryTask(nodeId ? { taskId: workId, nodeId, ...(inputReply ? { inputReply } : {}) } : workId), 'workRetry');
@@ -1048,9 +1060,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       savedAt: Date.now(),
     };
     // 同名视为覆盖，避免列表里堆出一串「客户周报」。
-    const saved = persistFlows([entry, ...savedFlows.filter(item => item.name !== name)]);
-    if (saved) captureFeedback().show('常用工作保存成功', 'success');
-    return saved;
+    return persistFlows([entry, ...savedFlows.filter(item => item.name !== name)]);
   }, [savedFlows, persistFlows, captureFeedback]);
 
   const deleteSavedFlow = useCallback((flowId: string) => {

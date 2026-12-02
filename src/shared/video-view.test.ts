@@ -57,6 +57,7 @@ function render(element: React.ReactElement): string {
 }
 type Overrides = {
   view?: VideoTaskView | null; references?: MediaAssetView[]; busy?: boolean; pending?: string | null
+  exported?: boolean
   notice?: { message: string; tone: 'error' | 'success' } | null; error?: string | null
   presentation?: 'full' | 'results'
 }
@@ -544,7 +545,8 @@ test('pending commands and export feedback are visible and disable all mutations
     assert.doesNotMatch(html, /<fieldset|<textarea|<select/)
     assert.doesNotMatch(html, /<button(?![^>]*disabled="")[^>]*>/)
   }
-  assert.doesNotMatch(panel({ notice: { message: '视频已导出', tone: 'success' } }), /视频已导出/)
+  assert.match(panel({ exported: true }), /role="status" aria-atomic="true">视频已导出<\/p>/)
+  assert.doesNotMatch(panel({ exported: true, pending: 'export' }), /视频已导出/)
 })
 
 test('persisted submit diagnostics explain unsupported specifications without hiding uncertainty', () => {

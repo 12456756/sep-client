@@ -53,7 +53,9 @@ test('video-to-video freezes ordered reference IDs, recovers a lost submission a
   const input: VideoGenerationInput = { profileId: 'video_example', operation: 'video-to-video', localAssetIds: [], localVideoAssetIds: order,
     creativeBrief: 'Change to a night scene', protocolVersion: 3, requestedSpec: { durationSeconds: 5, audio: false }, parameters: { durationSeconds: 5, audio: false },
     specRevision: 1, parameterSources: { durationSeconds: 'user', audio: 'user' } }
-  const run = { runId: 'v2v-run' }
+  const run = { runId: 'v2v-run', assertConversationSubmission: () => {
+    assert.deepEqual({ uploads, quotes, submits }, { uploads: 2, quotes: 1, submits: 0 })
+  } }
   const unknown = await host.generate('task-a', input, undefined, run)
   assert.equal(unknown.generationStatus, 'SUBMISSION_UNKNOWN')
   assert.deepEqual((await f.store.getJob(scope, 'task-a', unknown.jobId))?.localReferenceIds, order)
@@ -349,28 +351,21 @@ test('lost real submit response recovers original request and never repeats subm
   await restored.stopAll()
 })
 
-for (const declined of ['upload', 'submit'] as const) test(`conversation video ${declined} refusal blocks the corresponding external operation`, async t => {
+test('conversation invalidation after quote blocks submission and prevents reuse of the unsubmitted quote', async t => {
   const f = await realSetup()
   t.after(() => f.host.stopAll())
-  const stages: string[] = []
-  const run: NonNullable<Parameters<MockVideoHostService['generate']>[3]> = { runId: 'approval-run', approveGeneration: async approval => {
-    stages.push(approval.stage)
-    assert.equal(approval.durationSeconds, 5)
-    assert.equal(approval.referenceCount, 1)
-    if (approval.stage === 'submit') assert.equal(approval.amountCny, '0.900000')
-    return approval.stage !== declined
-  } }
-  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'PERMISSION_DENIED' })
-  assert.deepEqual(stages, declined === 'upload' ? ['upload'] : ['upload', 'submit'])
-  assert.equal(f.state.uploads, declined === 'upload' ? 0 : 1)
-  assert.equal(f.gateway.calls.quote, declined === 'upload' ? 0 : 1)
-  assert.equal(f.gateway.calls.submit, 0)
-  if (declined === 'submit') {
-    assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
-    await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
-    assert.deepEqual(stages, ['upload', 'submit'])
+  const run = { runId: 'inactive-run', assertConversationSubmission: () => {
+    assert.equal(f.state.uploads, 1)
+    assert.equal(f.gateway.calls.quote, 1)
     assert.equal(f.gateway.calls.submit, 0)
-  }
+    throw new AppError('INVALID_STATE')
+  } }
+  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'INVALID_STATE' })
+  assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
+  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
+  assert.equal(f.state.uploads, 1)
+  assert.equal(f.gateway.calls.quote, 1)
+  assert.equal(f.gateway.calls.submit, 0)
 })
 
 test('an unknown conversation submission blocks changed prompts and recovers the original', async t => {
@@ -380,7 +375,7 @@ test('an unknown conversation submission blocks changed prompts and recovers the
     submit: async (request, signal) => { await gateway.submit(request, signal); throw new Error('lost response') },
   }) })
   t.after(() => host.stopAll())
-  const run = { runId: 'unknown-run', approveGeneration: async () => true }
+  const run = { runId: 'unknown-run', assertConversationSubmission: () => {} }
   const unknown = await host.generate('task-a', input(), undefined, run)
   assert.equal(unknown.generationStatus, 'SUBMISSION_UNKNOWN')
   assert.equal((await host.generate('task-a', input(), undefined, run)).jobId, unknown.jobId)

@@ -302,11 +302,11 @@ export class TaskService {
     else await stop()
   }
 
-  async cancel(taskId: string, reason?: string): Promise<void> {
+  async cancel(taskId: string, reason?: string, confirmationToken?: string | null): Promise<import('../../src/shared/conversation-queue').ConversationStopConfirmation | undefined> {
     await this.requireTask(taskId)
     const stop = async () => (await this.deps.execution()).cancelTask(taskId, reason)
-    if (await this.isConversation(taskId) && this.deps.conversationQueue) await this.deps.conversationQueue.cancel(taskId, stop)
-    else await stop()
+    if (await this.isConversation(taskId) && this.deps.conversationQueue) return this.deps.conversationQueue.cancel(taskId, stop, confirmationToken)
+    await stop()
   }
 
   /** Media records retain receipts; ordinary running-task deletion is guarded inside TaskManager's commit. */
