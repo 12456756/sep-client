@@ -124,7 +124,7 @@ export const scheduledFileConflict = { code: 'FILE_ALREADY_EXISTS', message: '�
 export const scheduledCreateOnlyRule = '执行器仅在本次独立工作目录内新建成果；不得修改运行前已存在的文件，不得把旧文件作为本次成果。产出目录只由客户端按用户授权发布，执行器不得直接读写。'
 
 export const scheduledOutputNotDelivered: ScheduledIssue = {
-  code: 'SCHEDULED_OUTPUT_NOT_DELIVERED', message: '未能向已授权的产出目录保存全部成果。请核查产出目录及其中的原件副本；本次工作文件已保留。', action: 'blocked',
+  code: 'SCHEDULED_OUTPUT_NOT_DELIVERED', message: '本次成果未全部保存到指定产出目录。已生成的工作文件仍保留。', action: 'blocked',
 }
 
 export class ScheduledPathDeniedError extends Error {

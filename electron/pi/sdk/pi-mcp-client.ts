@@ -28,7 +28,7 @@ export type BrowserToolFailure = 'browser-launch-failed' | 'browser-session-time
 
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>
-  details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; browserSessionClosed?: true; scheduledReadOnly?: true;
+  details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
     browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure }
 }
 

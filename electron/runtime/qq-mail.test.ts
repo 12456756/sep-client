@@ -78,7 +78,7 @@ test('scheduled mail suppresses only matching uncertain submissions for the boun
     const run = { id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null, manualRetry } as ScheduledOccurrence
     snapshot.occurrences.push(run)
     const bound = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
-    return bound.submit('qqmail_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root))
+    return bound.submit('qqmail_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root, undefined, true))
   }
   const send = { to: ['a@example.com', 'b@example.com'], cc: ['c@example.com'], subject: 'Daily report', text: 'December 1 report' }
   const reply = { uid: 3, uid_validity: '2', to: ['b@example.com'], text: 'Received' }
@@ -180,6 +180,17 @@ test('mail reports explicit recipient rejections without requiring a message ID'
   assert.deepEqual(JSON.parse(partial.text).rejected, ['b@example.com'])
   f.api.execute = async () => ({ accepted: ['a@example.com', 'b@example.com'], rejected: [], status: 'submitted' })
   assert.equal((await command.execute(args, '.')).isError, false)
+})
+
+test('SMTP acceptance is preserved as submission evidence, never a delivery confirmation', async t => {
+  const f = await fixture(); t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner, credentials)
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  const args = argv('message.send', { to: ['a@example.com'], subject: 'Test', text: 'Body' })
+  f.api.execute = async () => ({ accepted: ['a@example.com'], rejected: [], message_id: '<smtp@example.com>', status: 'submitted' })
+  assert.deepEqual((await command.execute(args, '.')).delivery, { action: 'message.send', target: 'a@example.com', confirmation: 'submitted' })
+  f.api.execute = async () => ({ accepted: ['different@example.com'], rejected: [], message_id: '<smtp@example.com>', status: 'submitted' })
+  assert.equal((await command.execute(args, '.')).delivery, undefined)
 })
 
 async function wireServer(greeting: string, handler: (line: string, socket: Socket) => void) {

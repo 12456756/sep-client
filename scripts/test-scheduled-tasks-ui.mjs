@@ -351,6 +351,10 @@ try {
         window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-uncertain', taskId: 'uncertain-work',
           scheduledAt: failed.scheduledAt - 2 * 3600000, finishedAt: Date.now() })
         failed.error = { code: 'EXECUTION_FAILED', message: '文件交付失败', action: 'fail' }
+        failed.operations = [
+          { key: '1'.repeat(64), tool: 'scheduled_file_publish', target: '行业报告.docx', status: 'succeeded' },
+          { key: '2'.repeat(64), tool: 'qqmail_execute', status: 'succeeded', delivery: { action: 'message.send', target: 'test@example.com', confirmation: 'submitted' } },
+        ]
         window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-cancelled', taskId: 'cancelled-work',
           status: 'cancelled', scheduledAt: failed.scheduledAt - 3600000, finishedAt: Date.now(),
           error: { code: 'REVIEW_ACKNOWLEDGED', message: '用户已核查并关闭本次执行，未重新执行任务。', action: 'blocked' } })
@@ -387,6 +391,12 @@ try {
       const runList = page.getByRole('group', { name: '执行时间点', exact: true })
       const details = page.getByRole('region', { name: '本次执行详情', exact: true })
       const failedRuns = runList.getByRole('button', { name: /执行失败/ })
+      await failedRuns.first().click()
+      const assessment = details.getByRole('region', { name: '成果核对' })
+      await assessment.getByText('本次成果已保存到指定产出目录。', { exact: true }).waitFor()
+      await assessment.getByText('平台已受理，尚未确认最终交付。', { exact: true }).waitFor()
+      assert.equal(await assessment.getByRole('button').count(), 0)
+      assert.equal(await assessment.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true)
       await failedRuns.last().click()
       await details.getByText('执行已中断或结果无法确认，本次未自动重跑。', { exact: true }).waitFor()
       for (const name of ['核查后关闭本次执行', '停止本次执行']) {

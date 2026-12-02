@@ -12,6 +12,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
   const scheduledConnectorExecutors = new Set(runtime.scheduledConnectorExecutors)
   const remote = new Map(binding.servers.flatMap(server => server.enabledTools.map(name => [mcpToolName(server.name, name), {
     readOnly: binding.remoteReadOnlyTools?.[server.name]?.includes(name) === true,
+    readDelivery: binding.remoteDeliveryReceipts?.[server.name]?.[name],
   }] as const)))
   const remoteTools = runtime.tools.map(tool => {
     const bound = remote.get(tool.name)
@@ -29,13 +30,18 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
       let raw: McpToolResult | undefined
       const outcome = await scheduled.submit(tool.name, { identity: ['remote', params] }, signal, async () => {
         raw = await tool.execute(id, params, signal)
-        return { text: raw.content.map(item => item.text).join('\n'), ...raw.details }
+        const result: ConnectorCommandResult = { text: raw.content.map(item => item.text).join('\n'),
+          isError: raw.details.isError, executionUncertain: raw.details.executionUncertain }
+        if (!result.isError && !result.executionUncertain && bound.readDelivery) {
+          try { result.delivery = bound.readDelivery(params, raw) } catch { /* Evidence must not turn a successful tool call into a failure. */ }
+        }
+        return result
       })
       return raw && !outcome.executionUncertain ? raw : result(outcome)
     } }
   })
   const tools = (binding.commands ?? []).flatMap(provider => {
-    const tool = (kind: 'reference' | 'schema' | 'execute', execute: (params: Record<string, unknown>, signal?: AbortSignal) => Promise<ConnectorCommandResult>) => {
+    const tool = (kind: 'reference' | 'schema' | 'execute', execute: (params: Record<string, unknown>, signal?: AbortSignal, scheduled?: true) => Promise<ConnectorCommandResult>) => {
       const name = `${provider.id}_${kind}`
       permissions.set(name, kind === 'execute' ? 'confirm-each' : 'auto-approve')
       if (scheduled && kind === 'execute') scheduledConnectorExecutors.add(name)
@@ -50,7 +56,8 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
           let readOnly = false
           const response = (result: ConnectorCommandResult): McpToolResult => ({ content: [{ type: 'text', text: result.text }],
             details: { serverName: provider.id, toolName: name, isError: result.isError,
-              ...(readOnly ? { scheduledReadOnly: true } : {}), ...(result.executionUncertain ? { executionUncertain: true } : {}) } })
+              ...(readOnly ? { scheduledReadOnly: true } : {}), ...(result.executionUncertain ? { executionUncertain: true } : {}),
+              ...(result.scheduledAttachmentSha256 ? { scheduledAttachmentSha256: result.scheduledAttachmentSha256 } : {}) } })
           try {
             let result: ConnectorCommandResult
             if (scheduled?.isActive && !await scheduled.isActive(signal)) {
@@ -63,8 +70,9 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
               if (readOnly) result = await execute(params, signal)
               else {
                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', args] }
-                result = await scheduled.submit(name, operation, signal, () => execute(params, signal))
-                readOnly = result.notExecuted === true && result.scheduledReason === 'read-diagnostic-rejected'
+                result = await scheduled.submit(name, operation, signal, () => execute(params, signal, true))
+                readOnly = result.notExecuted === true && (result.scheduledReason === 'read-diagnostic-rejected' ||
+                  (operation.diagnostic && result.scheduledReason === 'diagnostic-rejected')) === true
               }
             } else result = await execute(params, signal)
             return response(result)
@@ -75,7 +83,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
     return [
       tool('reference', async (params, signal) => ({ text: await provider.reference(String(params.path), signal), isError: false })),
       tool('schema', (params, signal) => provider.schema(String(params.path), signal)),
-      tool('execute', (params, signal) => provider.execute(params.args as string[], workspaceDir, signal)),
+      tool('execute', (params, signal, scheduled) => provider.execute(params.args as string[], workspaceDir, signal, scheduled)),
     ]
   })
   return { ...runtime, tools: [...remoteTools, ...tools], permissions, scheduledConnectorExecutors, evaluateConnectorCommand(toolName, input) {

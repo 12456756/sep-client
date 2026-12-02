@@ -1,5 +1,6 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
 import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
+import { scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
 export { localDateTime, scheduledInstant } from '../../shared/zoned-time'
@@ -15,7 +16,7 @@ export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
 export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'manualRetry'>): { label: string; tone: string } {
   if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
   return run.status === 'completed' && run.error?.action === 'warn'
-    ? { label: '部分完成', tone: 'partial' }
+    ? { label: run.error.code === scheduledVerifiedWithWarnings ? '已完成（有警告）' : '部分完成', tone: 'partial' }
     : { label: RUN_LABELS[run.status], tone: run.status === 'review' ? 'failed' : run.status }
 }
 

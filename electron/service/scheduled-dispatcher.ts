@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { ScheduledIssue, ScheduledOccurrence, ScheduledRunStatus, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
-import { retiredScheduledExecutionMessage, scheduledManualRetryQueuedCode } from '../../src/shared/scheduled-tasks'
+import { retiredScheduledExecutionMessage, scheduledContentEvidenceSchema, scheduledManualRetryQueuedCode } from '../../src/shared/scheduled-tasks'
 import { scheduledRunOutcomeUncertain, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -26,7 +26,7 @@ const convertLegacyIssue = (issue: ScheduledIssue): ScheduledIssue => ({ code: i
 export interface ScheduledRunnerPort {
   prepare(run: ScheduledOccurrence, guard: () => void): Promise<void>
   launch(run: ScheduledOccurrence, guard: () => void): Promise<void>
-  inspect(run: ScheduledOccurrence): Promise<{ state: 'pending' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'interrupted' | 'missing'; error?: ScheduledIssue }>
+  inspect(run: ScheduledOccurrence): Promise<{ state: 'pending' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'interrupted' | 'missing'; error?: ScheduledIssue; contentEvidence?: ScheduledOccurrence['contentEvidence'] }>
   cancel(run: ScheduledOccurrence): Promise<void>
   conflicts?(left: ScheduledOccurrence, right: ScheduledOccurrence): Promise<boolean>
   hasActiveExecution?(run: ScheduledOccurrence): Promise<boolean>
@@ -89,8 +89,8 @@ export class ScheduledDispatcher {
         })
         if (run.status === 'launching') {
           const result = await this.runner.inspect(run)
-          if (result.state === 'completed') await this.finish(scope, run.id, 'completed', result.error?.action === 'warn' ? result.error : undefined)
-          else if (result.state === 'failed') await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error)
+          if (result.state === 'completed') await this.finish(scope, run.id, 'completed', result.error?.action === 'warn' ? result.error : undefined, result.contentEvidence)
+          else if (result.state === 'failed') await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error, result.contentEvidence)
           else if (result.state === 'waiting_approval') await this.stopForInteraction(scope, run)
           else await this.failUncertain(scope, run.id, result.error)
         } else await this.reconcile(scope, run)
@@ -259,9 +259,9 @@ export class ScheduledDispatcher {
     const result = await this.runner.inspect(run)
     this.assertScope(scope)
     if (result.state === 'completed') {
-      await this.finish(scope, run.id, run.stopReason ?? 'completed', !run.stopReason && result.error?.action === 'warn' ? result.error : undefined)
+      await this.finish(scope, run.id, run.stopReason ?? 'completed', !run.stopReason && result.error?.action === 'warn' ? result.error : undefined, result.contentEvidence)
     } else if (result.state === 'failed') {
-      await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error)
+      await this.finish(scope, run.id, run.stopReason ?? 'failed', result.error, result.contentEvidence)
     } else if (result.state === 'interrupted' || result.state === 'missing') {
       await this.failUncertain(scope, run.id, result.error)
     } else if (result.state === 'waiting_approval' && run.status !== 'cancelling') {
@@ -306,13 +306,19 @@ export class ScheduledDispatcher {
       attemptId: run.attempts.at(-1)?.id, decision: 'automatic-replay-disabled',
     })
   }
-  private async finish(scope: TaskOwnerScope, id: string, status: ScheduledRunStatus, error?: ScheduledIssue): Promise<void> {
+  private async finish(scope: TaskOwnerScope, id: string, status: ScheduledRunStatus, error?: ScheduledIssue,
+    contentEvidence?: ScheduledOccurrence['contentEvidence']): Promise<void> {
     if (error?.outcomeUncertain) return this.failUncertain(scope, id, error)
     await this.change(scope, id, item => {
       if (terminalScheduledRuns.has(item.status)) return
-      item.status = status; item.finishedAt = this.now(); item.nextRetryAt = null; item.error = error ?? null
+      // The live stop intent wins even when it arrived after the inspection snapshot.
+      const stoppedWhileSettling = item.stopReason && status !== item.stopReason
+      item.status = item.stopReason ?? status; item.finishedAt = this.now(); item.nextRetryAt = null
+      item.error = stoppedWhileSettling ? null : error ?? null
+      const evidence = item.stopReason ? undefined : scheduledContentEvidenceSchema.parse(contentEvidence)
+      if (evidence?.length) item.contentEvidence = evidence
       const attempt = item.attempts.at(-1)
-      if (attempt && !attempt.finishedAt) { attempt.finishedAt = this.now(); attempt.status = status === 'completed' ? 'completed' : 'failed'; attempt.error = error ?? null }
+      if (attempt && !attempt.finishedAt) { attempt.finishedAt = this.now(); attempt.status = item.status === 'completed' ? 'completed' : 'failed'; attempt.error = item.error }
     })
   }
   async cancel(scope: TaskOwnerScope, id: string, intent?: ScheduledRunIntent): Promise<void> {

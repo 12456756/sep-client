@@ -669,7 +669,8 @@ describe('WorkDetailPage media entry', () => {
       const html = renderDetail(scheduledWork);
       assert.match(html, /data-work-status="failed"/);
       assert.match(html, /aria-label="定时执行异常".*未能交付报表.*aria-label="查看执行记录"/);
-      assert.doesNotMatch(html, /操作执行记录|report\.txt|重试此节点|定时计划已完成|全部工作已完成/);
+      assert.match(html, /aria-label="成果核对".*report\.txt · 产出目录 · 未达成/);
+      assert.doesNotMatch(html, /操作执行记录|重试此节点|定时计划已完成|全部工作已完成/);
       const routes: unknown[] = [];
       const mounted = mountDetail(scheduledWork, { navigate: route => { routes.push(route); } });
       const history = mounted.find(element => element.type === 'button' && element.props['aria-label'] === '查看执行记录');
@@ -683,6 +684,11 @@ describe('WorkDetailPage media entry', () => {
       assert.doesNotMatch(uncertain, /重试此节点|>需要核查</);
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
       assert.match(renderDetail(scheduledWork), />已完成</);
+      scheduledRecord = { ...scheduledRecord, error: { code: 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', action: 'warn', message: '必要成果已核验，辅助操作未执行。' } };
+      const warning = renderDetail(scheduledWork);
+      assert.match(warning, /已完成（有警告）/);
+      assert.match(warning, /class="ent-flow-act ent-failure-notice" aria-label="定时执行警告"/);
+      assert.doesNotMatch(warning, /定时执行异常/);
     } finally { scheduledRecord = undefined; }
   });
 
@@ -726,7 +732,7 @@ describe('WorkDetailPage media entry', () => {
     } finally { scheduledRecord = undefined; }
   });
 
-  it('shows verified output and unverified delivery independently of the completed schedule', () => {
+  it('shows file acceptance and unverified delivery independently of the completed schedule', () => {
     const scheduledWork: WorkItem = { ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, arrangementExecution: {
         activeRunId: null, status: 'completed', updatedAt: 5, nodes: [{ nodeId: 'employee-work', status: 'completed',
@@ -741,7 +747,8 @@ describe('WorkDetailPage media entry', () => {
       const html = renderDetail(scheduledWork);
       assert.match(html, /data-work-status="completed"/);
       assert.match(html, /aria-label="成果核对"/);
-      assert.match(html, /生成报告 · 已核验/);
+      assert.match(html, /生成报告 · 文件已验收/);
+      assert.match(html, /内容要求未独立复核/);
       assert.match(html, /发送报告 · 待核验/);
       assert.doesNotMatch(html, /定时执行异常/);
     } finally { scheduledRecord = undefined; }
@@ -752,6 +759,25 @@ describe('WorkDetailPage media entry', () => {
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, status: 'failed', stopReason: '交付物路径不符' });
     assert.match(html, /data-work-status="failed"/);
     assert.match(html, /aria-label="定时执行异常".*交付物路径不符/);
+  });
+
+  it('shows accepted legacy results alongside the unchanged scheduled failure', () => {
+    const scheduledWork: WorkItem = { ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
+      scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' }, arrangementExecution: {
+        activeRunId: null, status: 'completed', updatedAt: 5, nodes: [{ nodeId: 'employee-work', status: 'completed',
+          finalFiles: [{ id: 'report', path: 'report.md', format: 'md', size: 10, sha256: 'a'.repeat(64), nodeRunId: 'node-run', validatedAt: 5 }] }],
+      } };
+    scheduledRecord = { id: 'occurrence', definitionId: 'schedule', taskId: work.id, status: 'failed', finishedAt: 5,
+      error: { code: 'SCHEDULED_OPERATION_NOT_EXECUTED', action: 'fail', message: '操作未执行' }, plan: {} };
+    try {
+      const html = renderDetail(scheduledWork);
+      assert.match(html, /data-work-status="failed"/);
+      assert.match(html, /aria-label="定时执行异常".*操作未执行/);
+      assert.match(html, /aria-label="成果核对"/);
+      assert.match(html, /report\.md · 文件已验收/);
+      assert.match(html, /任务内容要求 · 待核验/);
+      assert.doesNotMatch(html, /平台已确认发送/);
+    } finally { scheduledRecord = undefined; }
   });
 
   it('keeps deletion behind work information and an explicit confirmation', () => {

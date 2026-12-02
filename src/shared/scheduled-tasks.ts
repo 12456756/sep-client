@@ -74,6 +74,13 @@ export const scheduledDingTalkActionLabels = {
 type ScheduledDingTalkAction = keyof typeof scheduledDingTalkActionLabels
 const scheduledDingTalkActionSchema = z.custom<ScheduledDingTalkAction>(value =>
   typeof value === 'string' && Object.hasOwn(scheduledDingTalkActionLabels, value))
+const scheduledEvidenceText = z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
+export const scheduledDeliveryReceiptSchema = z.object({
+  action: scheduledEvidenceText, target: scheduledEvidenceText,
+  confirmation: z.enum(['confirmed', 'submitted']),
+  attachmentSha256: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+}).strict()
+export type ScheduledDeliveryReceipt = z.infer<typeof scheduledDeliveryReceiptSchema>
 export const scheduledOperationSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/), tool: z.string().max(120),
   replayKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -81,7 +88,9 @@ export const scheduledOperationSchema = z.object({
   status: z.enum(['submitting', 'succeeded', 'failed', 'unknown', 'not-executed']),
   target: z.string().max(256).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u).optional(),
   receipt: z.string().max(256).optional(),
-  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'browser-redirect-unverified']).optional(),
+  delivery: scheduledDeliveryReceiptSchema.optional().catch(undefined),
+  impact: z.literal('auxiliary').optional().catch(undefined),
+  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>
 export const scheduledClientImagesSchema = z.object({
@@ -164,9 +173,15 @@ export const scheduledAssessmentItemsSchema = z.array(z.discriminatedUnion('kind
   z.object({ ...assessmentBase, kind: z.literal('file'), nodeId: scheduleIdentity.optional(), deliverableId: scheduleIdentity,
     contentCheck: assessmentText.optional() }).strict(),
   z.object({ ...assessmentBase, kind: z.literal('external'), tool: z.string().regex(/^[a-z0-9_]{1,120}$/).optional(),
-    action: assessmentText.optional(), target: assessmentText.optional(), includesFile: z.literal(true).optional() }).strict(),
+    action: assessmentText.optional(), target: assessmentText.optional(), includesFile: z.literal(true).optional(),
+    attachment: z.object({ nodeId: scheduleIdentity.optional(), deliverableId: scheduleIdentity }).strict().optional() }).strict(),
 ])).min(1).max(16).optional().catch(undefined)
 export type ScheduledAssessmentItem = NonNullable<z.infer<typeof scheduledAssessmentItemsSchema>>[number]
+export const scheduledContentEvidenceSchema = z.array(z.object({
+  kind: z.literal('json-record-count'), nodeId: scheduleIdentity, deliverableId: scheduleIdentity,
+  nodeRunId: sourceId, sha256: sourceHash, count: z.number().int().nonnegative(),
+}).strict()).max(16).optional().catch(undefined)
+export type ScheduledContentEvidence = NonNullable<z.infer<typeof scheduledContentEvidenceSchema>>[number]
 export interface EmployeeWorkPlan {
   status: 'ready'
   kind?: 'employee'
@@ -222,6 +237,7 @@ export interface ScheduledOccurrence {
   actionGrant?: ScheduledActionGrant
   actionResults?: ScheduledActionResult[]
   operations?: ScheduledOperation[]
+  contentEvidence?: ScheduledContentEvidence[]
   connectorRevision?: string | null
 }
 export interface ScheduledSnapshot { definitions: ScheduledDefinition[]; occurrences: ScheduledOccurrence[]; creations?: ScheduledCreation[]; schedulerState?: 'running' | 'stopped' | 'error' }

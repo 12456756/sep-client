@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto'
 import type { ScheduledDefinition, ScheduledIssue, ScheduledOccurrence, ScheduledOperation, ScheduledOrigin } from '../../src/shared/scheduled-tasks'
+import { scheduledDeliveryReceiptSchema } from '../../src/shared/scheduled-tasks'
+import { scheduledFilePublicationTool } from '../../src/shared/scheduled-assessment'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorCommandResult, ScheduledToolExecution } from '../domain/connectors'
 import { ConnectorInputError } from '../domain/connectors'
-export const scheduledFilePublicationTool = 'scheduled_file_publish'
+export { scheduledFilePublicationTool }
 
 export function scheduledEffectsAuthorized(run: ScheduledOccurrence, definition: ScheduledDefinition | undefined): boolean {
   if (!definition || definition.deleted) return false
@@ -129,7 +131,7 @@ export class ScheduledOperations {
         }
         if (existing?.reason === 'previous-submission-uncertain') operations.splice(operations.indexOf(existing), 1)
         else if (existing) return existing.status === 'submitting' ? 'unknown'
-          : existing.status === 'not-executed' && existing.reason === 'read-diagnostic-rejected' ? 'read-diagnostic-rejected' : existing.status
+          : existing.status === 'not-executed' && (existing.reason === 'read-diagnostic-rejected' || existing.reason === 'diagnostic-rejected') ? existing.reason : existing.status
         // A separate explicit recipient can still be served. Do not assume that
         // writes to the same recipient, or writes with no recipient, are independent.
         if (operations.some(item => (item.status === 'unknown' || item.status === 'submitting') &&
@@ -143,21 +145,31 @@ export class ScheduledOperations {
         : started === 'unknown' ? { text: '先前提交结果待核实，未再次提交。', isError: true, executionUncertain: true }
         : started === 'previous-submission-uncertain' ? { text: '此前相同操作的提交结果不明，本次未重复提交。', isError: true, notExecuted: true, scheduledReason: started }
         : started === 'read-diagnostic-rejected' ? { text: '只读排查未执行：客户端不允许调试参数。', isError: true, notExecuted: true, scheduledReason: 'read-diagnostic-rejected' }
+        : started === 'diagnostic-rejected' ? { text: '辅助排查未执行：请求未通过客户端校验。', isError: true, notExecuted: true, scheduledReason: 'diagnostic-rejected' }
         : started === 'blocked-by-uncertain' ? { text: '操作未执行：无法确认与先前待核实的操作相互独立。', isError: true, notExecuted: true }
         : { text: '操作未执行：本次执行已停止、已达操作上限或已有失败记录。', isError: true, notExecuted: true }
 
       let result: Awaited<ReturnType<typeof invoke>> = { text: '操作未执行：任务已取消或账户已变化。', isError: true, notExecuted: true, scheduledReason: 'cancelled' }
+      let rejectedDiagnostic = false
       if (currentOwner() && !signal?.aborted) {
         const latest = await this.repository.read(scope).catch(() => undefined)
         if (!latest) result = { text: '操作未执行：无法确认当前定时任务仍可执行。', isError: true, notExecuted: true }
         else if (active(latest, signal)?.operations?.some(item => item.key === key && item.status === 'submitting')) {
           try { result = await invoke() }
           catch (error) {
+            rejectedDiagnostic = error instanceof ConnectorInputError && operation.diagnostic === true
             result = error instanceof ConnectorInputError ? { text: `操作未执行：${error.message}`, isError: true, notExecuted: true,
-              scheduledReason: operation.readDiagnostic ? 'read-diagnostic-rejected' : 'target-unverified' }
+              scheduledReason: operation.readDiagnostic ? 'read-diagnostic-rejected' : rejectedDiagnostic ? 'diagnostic-rejected' : 'target-unverified' }
               : { text: '外部操作结果待核实，请勿重发。', isError: true, executionUncertain: true }
           }
         }
+      }
+      let delivery: ScheduledOperation['delivery']
+      if (!result.isError && !result.executionUncertain && !result.notExecuted) {
+        try {
+          const receipt = scheduledDeliveryReceiptSchema.safeParse(result.delivery)
+          if (receipt.success && (!target || receipt.data.target === target)) delivery = receipt.data
+        } catch { /* Optional evidence must not affect the original operation result. */ }
       }
       try {
         await this.repository.update(scope, data => {
@@ -167,6 +179,8 @@ export class ScheduledOperations {
           entry.status = result.executionUncertain ? 'unknown' : result.notExecuted ? 'not-executed' : result.isError ? 'failed' : 'succeeded'
           const reason = reasonForResult(result)
           if (reason) entry.reason = reason
+          if (rejectedDiagnostic) entry.impact = 'auxiliary'
+          if (delivery) entry.delivery = delivery
         })
       } catch {
         return { text: '无法保存外部操作结果，请核实后处理，不自动重发。', isError: true, executionUncertain: true }

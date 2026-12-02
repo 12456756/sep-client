@@ -80,6 +80,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
     : origin && work.status === 'completed' ? scheduledRun?.status === 'running' ? 'running' : 'waiting-user'
     : work.status;
   const scheduledIssue = scheduledRun?.error?.message || (origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
+  const scheduledWarning = finished && scheduledRun?.error?.action === 'warn';
   const openScheduledHistory = origin ? () => {
     workspace.navigate({ name: 'scheduled', taskId: origin.definitionId, runId: origin.occurrenceId, view: 'history' });
   } : undefined;
@@ -223,7 +224,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
         <div className="ent-wk-detail-main">
           {!origin && !work.fromWechat && <NeedsYou work={work} workspace={workspace} mediaRetryState={isConversation ? mediaSummary.retryState : 'clear'} conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />}
           {!origin && work.kind === 'flow' ? <FailedNodeActions work={work} busy={workspace.busy} onRetry={workspace.retryWork} /> : null}
-          {scheduledIssue && <section className="ent-flow-act danger ent-failure-notice" aria-label="定时执行异常">
+          {scheduledIssue && <section className={`ent-flow-act${scheduledWarning ? '' : ' danger'} ent-failure-notice`} aria-label={scheduledWarning ? '定时执行警告' : '定时执行异常'}>
             <div className="ent-failure-row">
               <p className="ent-failure-reason" role="status" title={scheduledIssue}>{scheduledIssue}</p>
               {openScheduledHistory && !work.isActive && <IconHint label="查看执行记录" side="top">

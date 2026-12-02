@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { ConnectorStore } from '../data/connector-store'
 import { DingTalkWorkspaceStore } from '../data/dingtalk-workspace-store'
@@ -175,7 +176,7 @@ test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, 
     const run = { id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null } as ScheduledOccurrence
     snapshot.occurrences.push(run)
     const bound = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
-    return bound.submit('dingtalk_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root))
+    return bound.submit('dingtalk_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root, undefined, true))
   }
   const before = f.calls.length
   f.submissionUncertain = true
@@ -191,6 +192,23 @@ test('scheduled DingTalk deduplicates uncertain plain text sends to direct IDs, 
   assert.equal((await submit('another-body', newBody)).isError, false)
   assert.equal((await submit('known-success', newBody)).isError, false)
   assert.equal(f.calls.length, before + 5)
+})
+
+test('only scheduled local file sends attach workspace evidence; a missing file does not affect connector invocation', async t => {
+  const f = await fixture(); t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner)
+  await f.finish()
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  const local = 'report.md'
+  const report = 'Daily report'
+  await writeFile(join(f.root, local), report)
+  const args = ['chat', '+messages-send', '--as', 'user', '--open-dingtalk-id', 'recipient', '--msg-type', 'file', '--file']
+  assert.equal((await command.execute([...args, local], f.root)).scheduledAttachmentSha256, undefined)
+  assert.equal((await command.execute([...args, local], f.root, undefined, true)).scheduledAttachmentSha256, createHash('sha256').update(report).digest('hex'))
+  const before = f.calls.length
+  assert.equal((await command.execute([...args, 'missing.md'], f.root, undefined, true)).scheduledAttachmentSha256, undefined)
+  assert.equal((await command.execute([...args, '../outside.md'], f.root, undefined, true)).scheduledAttachmentSha256, undefined)
+  assert.equal(f.calls.length, before + 2)
 })
 
 test('DWS argv cannot select other credentials, launch a shell, or alter client runtime', () => {

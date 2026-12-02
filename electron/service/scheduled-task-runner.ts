@@ -1,5 +1,6 @@
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
+import { scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import type { TaskManager } from '../runtime/task-manager'
 import type { WorkPlanStore } from '../data/work-plan-store'
 import type { TaskMetadataStore } from '../data/task-metadata-store'
@@ -14,12 +15,14 @@ import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
 import type { ScheduledWorkSource } from './scheduled-work-source'
+import { readScheduledContentEvidence } from './scheduled-content-evidence'
 import { checkScheduledOutputPaths, publishScheduledOutputs, ScheduledPublicationUncertainError } from '../data/scheduled-output-directory'
 import { scheduledEffectsAuthorized, scheduledFilePublicationTool, scheduledOperationIssue, trackScheduledFilePublication } from './scheduled-operations'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 
 const log = logger.child('scheduled-runner')
 const outputUncertain: ScheduledIssue = { code: 'SCHEDULED_OUTPUT_UNCERTAIN', action: 'fail', outcomeUncertain: true, message: '文件交付结果无法确认，本次未自动重试。' }
+const verifiedWithWarnings: ScheduledIssue = { code: scheduledVerifiedWithWarnings, action: 'warn', message: '必要成果已核验；辅助操作未执行，请查看执行记录。' }
 const runLogFields = (run: ScheduledOccurrence) => ({
   scheduledTaskId: run.definitionId, occurrenceId: run.id, taskId: run.taskId,
   attemptId: run.attempts.at(-1)?.id ?? null,
@@ -201,9 +204,14 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const checkpoint = await this.options.checkpoints.get(scope, task.id)
     this.guard(scope)
     const records = await this.options.runs.list(scope, task.id)
+    let outcomeBlocked = false
     for (const record of records) {
       const events = await this.options.runs.events.getTimeline(scope, task.id, record.id)
       if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.outcomeUncertain ? { error: actionIssue } : {}) }
+      if (outcomeBlocked) continue
+      try {
+        outcomeBlocked = events.some(scheduledOutcomeHasBlocker)
+      } catch { outcomeBlocked = true /* Optional evidence unavailable; keep ordinary settlement. */ }
     }
     this.guard(scope)
     if (!actionFailure && task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
@@ -258,7 +266,22 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
           return actionFailure ?? { state: 'failed', error: scheduledOutputNotDelivered }
         }
       }
-      return actionFailure ?? { state: 'completed', ...(actionIssue?.action === 'warn' ? { error: actionIssue } : {}) }
+      let contentEvidence: ScheduledOccurrence['contentEvidence']
+      if (fresh && !fresh.stopReason && !run.stopReason && !actionFailure?.error.outcomeUncertain) {
+        try {
+          const nodes = checkpoint.state.nodes.map(node => ({
+            nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [],
+          }))
+          if (task.workDir) contentEvidence = await readScheduledContentEvidence(snapshot, nodes, task.workDir,
+            this.options.runs.getPaths(scope, task.id, run.id).taskDir)
+          if (!outcomeBlocked &&
+              (task.status === 'completed' || (task.status === 'failed' && actionFailure?.state === 'failed')) &&
+              scheduledOutcomesVerified({ ...snapshot, contentEvidence }, { nodes })) {
+            return { state: 'completed', error: verifiedWithWarnings, contentEvidence }
+          }
+        } catch { /* Optional outcome verification must never change the original result on error. */ }
+      }
+      return actionFailure ? { ...actionFailure, contentEvidence } : { state: 'completed', contentEvidence, ...(actionIssue?.action === 'warn' ? { error: actionIssue } : {}) }
     }
     if (actionFailure) return actionFailure
     if (task.status === 'failed') {

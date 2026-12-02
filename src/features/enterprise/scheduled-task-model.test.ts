@@ -5,6 +5,7 @@ import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../
 
 test('completed runs with warnings are shown as partially completed', () => {
   assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'READ', message: 'read diagnostic rejected' } }), { label: '部分完成', tone: 'partial' })
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', message: 'verified' } }), { label: '已完成（有警告）', tone: 'partial' })
   assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null }), { label: '已完成', tone: 'completed' })
   assert.deepEqual(scheduledRunPresentation({ status: 'failed', error: { action: 'fail', code: 'SEND', message: 'send failed' } }), { label: '执行失败', tone: 'failed' })
 })

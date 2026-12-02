@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { access, mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
-import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledManualRetrySchema, scheduledOperationSchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledContentEvidenceSchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { scheduledCreationSchema } from '../../src/shared/scheduled-creation'
 import { scheduledPlanSchema } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
@@ -37,6 +37,7 @@ const occurrence = z.object({
   actionGrant: scheduledActionGrantSchema.optional(),
   actionResults: z.array(scheduledActionResultSchema).max(50).optional(),
   operations: z.array(scheduledOperationSchema).max(256).optional(),
+  contentEvidence: scheduledContentEvidenceSchema,
   connectorRevision: z.string().max(4096).nullable().optional(),
   attempts: z.array(z.object({ id, number: z.number().int().positive(), startedAt: time, finishedAt: time.nullable(), status: z.enum(['preparing', 'admitted', 'failed', 'completed', 'interrupted']), error: issue.nullable() }).strict()),
 }).strict()

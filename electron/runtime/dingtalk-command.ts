@@ -126,7 +126,7 @@ export function describeScheduledDingTalkOperation(args: string[], bindingRevisi
     const withoutVerbose = args.filter((arg, index) => index < 2 || !/^--verbose(?:=|$)/i.test(arg))
     // Classify the rejected diagnostic for reporting only; execution still validates the original flags.
     if (withoutVerbose.length === args.length - 1 && isScheduledDingTalkReadOnly(withoutVerbose)) {
-      return { identity: ['command', args], ...description, readDiagnostic: true }
+      return { identity: ['command', args], ...description, readDiagnostic: true, diagnostic: true }
     }
   }
   const decision = evaluateDingTalkCommand(args)

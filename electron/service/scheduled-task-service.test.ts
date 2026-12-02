@@ -234,12 +234,14 @@ function harness(overrides: Partial<ScheduledRunnerPort> = {}, serviceOverrides:
 }
 
 test('optional assessment items are planned once, carried to the run and never gate completion', async t => {
-  const goal = 'Produce report and send it to a@example.com'
+  const goal = 'Produce report and send it to a@example.com; send a different file to b@example.com'
   const candidates: EmployeeWorkPlan['assessmentItems'] = [
     { kind: 'file', title: 'Report', source: 'Produce report', deliverableId: 'file' },
     { kind: 'file', title: 'Invalid file', source: 'Produce report', deliverableId: 'missing' },
-    { kind: 'external', title: 'Send', source: 'send it to a@example.com', target: 'a@example.com', includesFile: true },
+    { kind: 'external', title: 'Send', source: 'send it to a@example.com', target: 'a@example.com', includesFile: true, attachment: { deliverableId: 'file' } },
     { kind: 'external', title: 'Invented scope', source: 'send it to a@example.com', target: 'b@example.com' },
+    { kind: 'external', title: 'Invalid attachment', source: 'send a different file to b@example.com', target: 'b@example.com',
+      includesFile: true, attachment: { deliverableId: 'missing' } },
   ]
   let planningCalls = 0
   const h = harness({ async inspect() { return { state: 'completed' } } }, {

@@ -1,5 +1,6 @@
 import type { ConnectorCredentials, ConnectorId, ConnectorState } from '../../src/shared/connectors'
 import type { ToolApprovalSummary } from '../../src/shared/tool-approval'
+import type { ScheduledDeliveryReceipt } from '../../src/shared/scheduled-tasks'
 import type { TaskOwnerScope } from '../data/scope-path'
 
 export class ConnectorInputError extends Error {
@@ -10,6 +11,7 @@ export interface ConnectorBinding {
   revision: string
   servers: readonly { name: string; transport: { type: 'streamable-http'; url: string }; enabledTools: string[] }[]
   remoteReadOnlyTools?: Readonly<Record<string, readonly string[]>>
+  remoteDeliveryReceipts?: Readonly<Record<string, Readonly<Record<string, (input: unknown, result: unknown) => ScheduledDeliveryReceipt | undefined>>>>
   fetch: typeof fetch
   commands?: readonly ConnectorCommandBinding[]
 }
@@ -22,7 +24,7 @@ export interface ConnectorCommandBinding {
   evaluateCommand?(args: string[]): ConnectorCommandDecision | undefined
   isScheduledReadOnly?(args: string[]): boolean
   scheduledOperation?(args: string[]): ScheduledExternalOperation | undefined
-  execute(args: string[], workspaceDir: string, signal?: AbortSignal): Promise<ConnectorCommandResult>
+  execute(args: string[], workspaceDir: string, signal?: AbortSignal, scheduled?: true): Promise<ConnectorCommandResult>
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
@@ -30,6 +32,9 @@ export interface ScheduledExternalOperation {
   replayIdentity?: readonly string[]
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
   readDiagnostic?: true
+  // A trusted client adapter may identify a diagnostic rejected before submission.
+  // This is not inferred from tool names, model input, or a generic read-only flag.
+  diagnostic?: true
 }
 export interface ScheduledToolExecution {
   isActive?(signal?: AbortSignal): Promise<boolean>
@@ -44,6 +49,8 @@ export type ConnectorCommandDecision = { kind: 'read' } | { kind: 'approval'; su
 export interface ConnectorCommandResult {
   text: string; isError: boolean; executionUncertain?: true; notExecuted?: true
   scheduledReason?: import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']
+  delivery?: ScheduledDeliveryReceipt
+  scheduledAttachmentSha256?: string
 }
 export interface ConnectorRegistryPort {
   provider(id: ConnectorId): Promise<ConnectorRuntimePort>
