@@ -21,7 +21,8 @@ import { mediaToolFailureFrom } from '../errors/media-tool-error'
 import type { ErrorCode } from '../errors/error-codes'
 import { isMediaSpecError, mediaSpecsEqual } from '../../src/shared/media-spec-contract'
 import { safeMediaUpstreamError, safeMediaUpstreamMessage } from '../common/media-upstream-error'
-import { readApiDiagnostic, transportApiDiagnostic } from '../common/platform/api-diagnostic'
+import { readApiDiagnostic, safeApiDiagnostic, transportApiDiagnostic } from '../common/platform/api-diagnostic'
+import { logger } from '../common/logger'
 import { UploadLimitError } from '../errors/upload-limit-error'
 import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
 import { AuthApiError } from '../common/platform/platform-api'
@@ -29,6 +30,9 @@ import { safeMediaExecutionFields } from '../common/media-execution'
 
 const id = schema.string().regex(/^[a-zA-Z0-9_-]{1,128}$/)
 const JSON_BUDGET = 256 * 1024
+const log = logger.child('sep-video-gateway')
+const diagnosticMimeTypes = new Set(['application/json', 'application/problem+json', 'text/html', 'text/plain', 'application/octet-stream'])
+type JsonResponseFailure = 'unexpected-content-type' | 'missing-body' | 'body-read-failed' | 'response-too-large' | 'length-mismatch' | 'invalid-json' | 'schema-mismatch' | 'mode-mismatch'
 const referenceBytes = Buffer.from(SEP_MEDIA_MOCK_PNG_BASE64, 'base64')
 const videoBytes = Buffer.from(fixture.mediaFixture.base64, 'base64')
 export class SepVideoGatewayError extends VideoRequestError {
@@ -57,6 +61,15 @@ function parse<T>(contract: z.ZodType<T>, value: unknown, code = 'VIDEO_INVALID_
   const result = contract.safeParse(value)
   if (!result.success) throw new SepVideoGatewayError(code)
   return result.data
+}
+
+function requestStage(path: string, method: 'GET' | 'POST'): VideoRequestStage | undefined {
+  if (path.endsWith('/content')) return 'video-save'
+  if (method === 'GET') return 'video-query'
+  if (path === '/quotes') return 'video-quote'
+  if (path === '/requests') return 'video-submit'
+  if (path.startsWith('/video-references?')) return 'video-reference-upload'
+  return undefined
 }
 
 function validateV3Receipt(receipt: VideoReceipt, request?: VideoRequest): VideoReceipt {
@@ -303,6 +316,7 @@ class SepVideoGateway implements VideoGatewayPort {
   }
 
   private async request(path: string, method: 'GET' | 'POST', body: unknown, accept: string, signal: AbortSignal): Promise<{ response: Response; token: string }> {
+    const stage = requestStage(path, method)
     const submissionEvidence: MediaSubmissionEvidence = path === '/requests' && method === 'POST'
       ? { submissionState: 'not_submitted', billingState: 'not_reserved' } : {}
     let token: string
@@ -336,15 +350,14 @@ class SepVideoGateway implements VideoGatewayPort {
         ...(streamed ? { duplex: 'half' } : {}),
       }))
     } catch (error) {
-      throw new SepVideoGatewayError(signal.aborted ? 'VIDEO_ABORTED' : 'VIDEO_NETWORK_ERROR', 0, undefined,
+      throw new SepVideoGatewayError(signal.aborted ? 'VIDEO_ABORTED' : 'VIDEO_NETWORK_ERROR', 0, stage,
         { diagnostic: transportApiDiagnostic(error, 'video-request', [token]) })
     }
     if (response.redirected || response.type === 'opaqueredirect' || response.status >= 300 && response.status < 400) {
       this.discard(response)
-      throw new SepVideoGatewayError('VIDEO_REDIRECT_BLOCKED')
+      throw new SepVideoGatewayError('VIDEO_REDIRECT_BLOCKED', 0, stage)
     }
     if (!response.ok) {
-      const stage = path.endsWith('/content') ? 'video-save' : method === 'POST' ? path === '/quotes' ? 'video-quote' : path === '/requests' ? 'video-submit' : undefined : 'video-query'
       const details = await this.errorDetails(response, signal, token)
       if (method === 'POST' && !this.options.mock && (path === '/references' || path.startsWith('/video-references?'))) {
         const uploadLimit = UploadLimitError.fromDiagnostic(details.diagnostic, path === '/references' ? 'video-reference' : 'video-reference-upload')
@@ -363,13 +376,28 @@ class SepVideoGateway implements VideoGatewayPort {
 
   private async json<T>(path: string, method: 'GET' | 'POST', body: unknown, contract: z.ZodType<T>, signal: AbortSignal): Promise<T> {
     const { response, token } = await this.request(path, method, body, 'application/json', signal)
-    const length = this.length(response, JSON_BUDGET)
-    if (this.mime(response) !== 'application/json') {
+    const stage = requestStage(path, method)
+    const mime = this.mime(response)
+    const failure = (reason: JsonResponseFailure, field?: string) => {
+      const code = reason === 'response-too-large' ? 'VIDEO_RESPONSE_TOO_LARGE' : reason === 'mode-mismatch' ? 'VIDEO_MODE_MISMATCH' : 'VIDEO_INVALID_RESPONSE'
+      const diagnostic = safeApiDiagnostic({ operation: stage, httpStatus: response.status,
+        contentType: diagnosticMimeTypes.has(mime) ? mime : mime ? 'other' : 'missing', readError: reason, field,
+        sepRequestId: response.headers.get('x-request-id') ?? undefined }, [token])
+      const error = new SepVideoGatewayError(code, response.status, stage, { requestId: diagnostic?.sepRequestId, diagnostic })
+      log.warn('video JSON response rejected', { gatewayCode: code, stage, reason, httpStatus: response.status,
+        contentType: diagnostic?.contentType, requestId: error.requestId ?? undefined, field })
+      return error
+    }
+    let length: number | null
+    try { length = this.length(response, JSON_BUDGET) }
+    catch { throw failure('response-too-large') }
+    if (mime !== 'application/json') {
       this.discard(response)
-      throw new SepVideoGatewayError('VIDEO_INVALID_RESPONSE')
+      throw failure('unexpected-content-type')
     }
     const reader = response.body?.getReader()
-    if (!reader) throw new SepVideoGatewayError('VIDEO_INVALID_RESPONSE')
+    if (!reader) throw failure('missing-body')
+    const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
     const chunks: Uint8Array[] = []
     let size = 0
     try {
@@ -378,23 +406,34 @@ class SepVideoGateway implements VideoGatewayPort {
         signal.throwIfAborted()
         if (chunk.done) break
         size += chunk.value.byteLength
-        if (size > JSON_BUDGET) throw new SepVideoGatewayError('VIDEO_RESPONSE_TOO_LARGE')
+        if (size > JSON_BUDGET) throw failure('response-too-large')
         chunks.push(chunk.value)
       }
-      if (length !== null && length !== size) throw new SepVideoGatewayError('VIDEO_INVALID_RESPONSE')
-      const result = parse(contract, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))) as unknown)
-      if (!result || typeof result !== 'object' || !('mock' in result) || result.mock !== this.options.mock) throw new SepVideoGatewayError('VIDEO_MODE_MISMATCH')
+      // Fetch decodes compressed bodies; Content-Length still measures the encoded bytes.
+      if ((!encoding || encoding === 'identity') && length !== null && length !== size) throw failure('length-mismatch')
+      let raw: unknown
+      try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))) as unknown }
+      catch { throw failure('invalid-json') }
+      const parsed = contract.safeParse(raw)
+      if (!parsed.success) {
+        const keys = stage === 'video-reference-upload' ? uploadedVideoReferenceSchema.shape : {}
+        const field = parsed.error.issues.map(issue => issue.path[0]).find(key => typeof key === 'string' && Object.hasOwn(keys, key))
+        throw failure('schema-mismatch', typeof field === 'string' ? field : undefined)
+      }
+      const result = parsed.data
+      if (!result || typeof result !== 'object' || !('mock' in result) || result.mock !== this.options.mock) throw failure('mode-mismatch')
       if ('receiptVersion' in result) {
-        const receipt = videoReceiptSchema.parse(result)
-        return { ...result, ...safeMediaExecutionFields(receipt, [token]),
-          ...(receipt.upstreamError ? { upstreamError: safeMediaUpstreamError(receipt.upstreamError, [token]) } : {}) }
+        const receipt = videoReceiptSchema.safeParse(result)
+        if (!receipt.success) throw failure('schema-mismatch')
+        return { ...result, ...safeMediaExecutionFields(receipt.data, [token]),
+          ...(receipt.data.upstreamError ? { upstreamError: safeMediaUpstreamError(receipt.data.upstreamError, [token]) } : {}) }
       }
       if ('upstreamError' in result && result.upstreamError) return { ...result, upstreamError: safeMediaUpstreamError(result.upstreamError, [token]) }
       return result
     } catch (error) {
       if (signal.aborted) throw new SepVideoGatewayError('VIDEO_ABORTED')
       if (error instanceof SepVideoGatewayError) throw error
-      throw new SepVideoGatewayError('VIDEO_INVALID_RESPONSE')
+      throw failure('body-read-failed')
     } finally {
       void reader.cancel().catch(() => undefined)
       reader.releaseLock()
