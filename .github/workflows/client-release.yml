@@ -34,6 +34,7 @@ concurrency:
 
 env:
   NODE_VERSION: '22'
+  SEP_OPENMOTION_RELEASE_DISABLED: ${{ github.ref == 'refs/tags/v0.5.16' && '1' || '0' }}
   ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
   electron_config_cache: ${{ github.workspace }}/.cache/electron
   ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
@@ -47,6 +48,7 @@ jobs:
         run: exit 1
       - uses: actions/checkout@v4
       - name: Require pinned OpenMotion release inputs
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED != '1'
         shell: bash
         env:
           ASSET_RUN_ID: ${{ vars.SEP_OPENMOTION_ASSET_RUN_ID }}
@@ -182,6 +184,7 @@ jobs:
           FFMPEG_BUILD_JOBS: 3
         run: bash scripts/build-local-media-mac.sh "$TARGET_ARCH"
       - name: Download approved OpenMotion resources for macOS
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED != '1'
         uses: actions/download-artifact@v4
         with:
           name: openmotion-release-mac-${{ matrix.arch }}
@@ -222,6 +225,7 @@ jobs:
           done
           npx --no-install tsx --test electron/runtime/local-media-runtime.test.ts electron/service/local-media-settings-service.test.ts
       - name: Exercise OpenMotion from the macOS app
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED != '1'
         shell: bash
         run: |
           shopt -s nullglob
@@ -230,6 +234,15 @@ jobs:
           test "${#paths[@]}" = 1
           export SEP_OPENMOTION_TEST_RESOURCES="$PWD/${paths[0]}"
           node --import tsx --test --test-concurrency=1 electron/runtime/openmotion-renderer.test.ts electron/runtime/local-motion-workflow.test.ts
+      - name: Verify OpenMotion is omitted from the macOS app
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED == '1'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          product=$(node -p 'require("./package.json").build.productName')
+          paths=(dist/local/stable/mac*/"$product.app"/Contents/Resources)
+          test "${#paths[@]}" = 1
+          test ! -e "${paths[0]}/openmotion"
       - uses: actions/upload-artifact@v4
         with:
           name: sep-client-mac-${{ matrix.arch }}
@@ -313,6 +326,7 @@ jobs:
       - name: Check bundled Bash corresponding sources
         run: node scripts/bash-runtime-packaging.mjs --check-sources
       - name: Download approved OpenMotion resources for Windows
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED != '1'
         uses: actions/download-artifact@v4
         with:
           name: openmotion-release-win-x64
@@ -335,9 +349,17 @@ jobs:
           SEP_TEST_BASH_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
         run: npx --no-install tsx --test electron/pi/sdk/pi-bash-shell.test.ts
       - name: Exercise OpenMotion from the Windows packaged resources
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED != '1'
         env:
           SEP_OPENMOTION_TEST_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
         run: node --import tsx --test --test-concurrency=1 electron/runtime/openmotion-renderer.test.ts electron/runtime/local-motion-workflow.test.ts
+      - name: Verify OpenMotion is omitted from the Windows app
+        if: env.SEP_OPENMOTION_RELEASE_DISABLED == '1'
+        run: |
+          $resources = 'dist/local/stable/win-unpacked/resources'
+          if (!(Test-Path -LiteralPath $resources -PathType Container) -or (Test-Path -LiteralPath "$resources/openmotion")) {
+            throw 'Expected packaged resources without OpenMotion'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: sep-client-win

@@ -219,6 +219,26 @@ test('release workflow uses pinned OpenMotion inputs and smoke tests before uplo
   }
 })
 
+test('only the v0.5.16 release omits OpenMotion and verifies its absence', () => {
+  const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
+  assert.equal(workflow.env.SEP_OPENMOTION_RELEASE_DISABLED,
+    "${{ github.ref == 'refs/tags/v0.5.16' && '1' || '0' }}")
+  const enabled = "env.SEP_OPENMOTION_RELEASE_DISABLED != '1'"
+  const disabled = "env.SEP_OPENMOTION_RELEASE_DISABLED == '1'"
+  const pin = workflow.jobs.validate.steps.find(step => step.name === 'Require pinned OpenMotion release inputs')
+  assert.equal(pin.if, enabled)
+  for (const name of ['build-mac', 'build-win']) {
+    const steps = workflow.jobs[name].steps
+    assert.equal(steps.find(step => step.name?.startsWith('Download approved OpenMotion')).if, enabled)
+    assert.equal(steps.find(step => step.name?.startsWith('Exercise OpenMotion')).if, enabled)
+    assert.equal(steps.find(step => step.run?.startsWith('npm run package:ci:stable:')).if, undefined)
+    const absence = steps.find(step => step.name?.startsWith('Verify OpenMotion is omitted'))
+    assert.equal(absence.if, disabled)
+    assert.match(absence.run, /openmotion/)
+    assert.ok(steps.indexOf(absence) < steps.findIndex(step => step.uses === 'actions/upload-artifact@v4'))
+  }
+})
+
 test('release workflow restores versioned speech caches before unconditional verification on every build platform', () => {
   const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
   for (const job of ['validate', 'build-mac', 'build-win']) {
