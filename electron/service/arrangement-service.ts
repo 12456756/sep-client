@@ -1224,17 +1224,17 @@ export class ArrangementService {
     }
   }
 
-  async confirmDraft(draftId: string, expectedRevision: number, idempotencyKey: string): Promise<{ plan: WorkPlan; execution: null }> {
+  async confirmDraft(draftId: string, expectedRevision: number, idempotencyKey: string, approveConversationFullFileAccess?: true): Promise<{ plan: WorkPlan; execution: null }> {
     const flightKey = `${draftId}:${expectedRevision}`
     const active = this.confirmationFlights.get(flightKey)
     if (active) return active
-    const flight = this.confirmDraftOnce(draftId, expectedRevision, idempotencyKey)
+    const flight = this.confirmDraftOnce(draftId, expectedRevision, idempotencyKey, approveConversationFullFileAccess)
     this.confirmationFlights.set(flightKey, flight)
     try { return await flight }
     finally { if (this.confirmationFlights.get(flightKey) === flight) this.confirmationFlights.delete(flightKey) }
   }
 
-  private async confirmDraftOnce(draftId: string, expectedRevision: number, idempotencyKey: string): Promise<{ plan: WorkPlan; execution: null }> {
+  private async confirmDraftOnce(draftId: string, expectedRevision: number, idempotencyKey: string, approveConversationFullFileAccess?: true): Promise<{ plan: WorkPlan; execution: null }> {
     const scope = requireScope(this.deps.scope)
     const draft = await this.getDraft(draftId)
     if (draft.confirmedWorkPlanId) {
@@ -1244,6 +1244,9 @@ export class ArrangementService {
     if (draft.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
     const preflight = await this.preflightDraft(draftId, expectedRevision)
     if (!preflight.canStart || !preflight.permissionPolicy) throw new AppError('INVALID_STATE', { message: preflight.message ?? undefined })
+    if (approveConversationFullFileAccess && (draft.mode !== 'conversation' || preflight.permissionPolicy.preset !== 'full-local')) {
+      throw new AppError('INVALID_STATE', { message: '此会话未配置完全访问权限。' })
+    }
     const primarySubscription = draft.mode === 'conversation'
       ? draft.conversation?.kind === 'general' ? preflight.subscriptions[0]?.subscriptionId : draft.conversation?.participants[0]?.subscriptionId
       : draft.nodes[0]?.subscriptionId
@@ -1263,7 +1266,7 @@ export class ArrangementService {
       const inputSnapshot = draft.attachmentCandidates?.length && this.deps.attachments
         ? await this.deps.attachments.freezeDraft(draft.id, task.id, draft.attachmentCandidates.map(item => item.attachment))
         : undefined
-      const plan = {
+      const plan: WorkPlan = {
         id: task.id,
         schemaVersion: 1 as const,
         sourceDraftId: draft.id,
@@ -1279,6 +1282,7 @@ export class ArrangementService {
         ...(draft.knowledge ? { knowledge: structuredClone(draft.knowledge) } : {}),
         workspace: { mode: 'shared' as const, path: task.workDir },
         permissions: preflight.permissionPolicy,
+        ...(approveConversationFullFileAccess ? { conversationFullFileAccess: true } : {}),
         confirmedInputs: [...draft.confirmedInputs],
         ...(inputSnapshot ? { inputSnapshot } : {}),
         planHash: `${draft.id}:${draft.revision}:${idempotencyKey}`,
@@ -1309,8 +1313,8 @@ export class ArrangementService {
     }
   }
 
-  async confirmAndStart(draftId: string, expectedRevision: number, idempotencyKey: string, fullFileAccess?: boolean): Promise<{ plan: WorkPlan; execution: { id: string; status: 'queued' | 'running' } }> {
-    const confirmed = await this.confirmDraft(draftId, expectedRevision, idempotencyKey)
+  async confirmAndStart(draftId: string, expectedRevision: number, idempotencyKey: string, fullFileAccess?: boolean, approveConversationFullFileAccess?: true): Promise<{ plan: WorkPlan; execution: { id: string; status: 'queued' | 'running' } }> {
+    const confirmed = await this.confirmDraft(draftId, expectedRevision, idempotencyKey, approveConversationFullFileAccess)
     const task = await this.deps.taskManager.getTask(confirmed.plan.id)
     if (!task) throw new AppError('NOT_FOUND')
     if (task.status === TaskStatus.PENDING && task.activeRunId === null) {

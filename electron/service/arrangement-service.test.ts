@@ -4,7 +4,7 @@ import { ArrangementService } from './arrangement-service'
 import { TaskService, type TaskServiceDependencies } from './task-service'
 import { TaskCreationGate } from './task-creation-gate'
 import { buildArrangementPlannerPrompt, parseArrangementPlannerOutput } from '../domain/arrangement-planner'
-import type { ArrangementDraft } from '../domain/arrangement-plan'
+import type { ArrangementDraft, WorkPlan } from '../domain/arrangement-plan'
 import type {
   ArrangementPlannerPort,
   ArrangementPlanningProgress,
@@ -20,6 +20,23 @@ import type { EmployeeAccessRequest, EmployeeAccessRequestInput } from '../commo
 import type { ArrangementMediaTools } from '../domain/arrangement-media-availability'
 
 const scope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+
+it('persists explicit conversation file consent before scheduling the initial run, but never infers it from the old run grant', async () => {
+  for (const approved of [undefined, true] as const) {
+    let stored = persisted({ ...draft(), mode: 'conversation', nodes: [], permissions: { preset: 'full-local' },
+      conversation: { kind: 'general', modelId: 'model-a', participants: [], activeSubscriptionId: null } })
+    let plan: WorkPlan | undefined
+    const service = new ArrangementService(serviceDeps({
+      drafts: { async get() { return stored }, async update(_scope: unknown, _id: string, _rev: number, patch: ArrangementDraft) { stored = patch; return stored } },
+      employees: { async list() { return [employee()] } },
+      workPlans: { async save(_scope: unknown, saved: WorkPlan) { plan = saved }, async get() { return plan ?? null } },
+      taskManager: { async createTask() { return { id: 'task-a', workDir: null } }, async getTask() { return { id: 'task-a', status: 'pending', activeRunId: null } } },
+      conversationQueue: { scheduleInitial(id: string) { assert.equal(plan?.id, id); assert.equal(plan?.conversationFullFileAccess, approved) } },
+    }))
+    const result = await service.confirmAndStart(stored.id, 1, 'consent', approved ? undefined : true, approved)
+    assert.equal(result.plan.conversationFullFileAccess, approved)
+  }
+})
 
 describe('public arrangement preflight reasons', () => {
   it('distinguishes unavailable authorization from a model mismatch without guessing expiry', async () => {

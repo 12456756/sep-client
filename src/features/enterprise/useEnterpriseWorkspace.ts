@@ -4,7 +4,7 @@ import { needsSkillLibrary } from './skill-load-state';
 import { subscriptionAvailability } from './employee-view-model';
 import { createEmployeePageState, employeeBackgroundRoute, enterEmployeePage, readEmployeeView, saveEmployeeView, type EmployeePageState } from './employee-page-state';
 import { createSkillPageState, enterSkillPage, createSkillLeaveRegistry, type SkillPageState } from './skill-page-state';
-import { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION } from './run-settings';
+import { conversationDocument, defaultConversationRunSettings, CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION } from './run-settings';
 import { hasConversationInput } from './conversation-input';
 import { resolveTaskModel } from '../../shared/model-preferences';
 import { generalAssistant, GENERAL_ASSISTANT_ID } from './general-assistant';
@@ -761,7 +761,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       const permissions = options?.permissions ?? defaultConversationRunSettings(defaultConversationPermission).permissions;
       const fullFileAccess = permissions.preset === 'full-local';
       if (fullFileAccess && defaultConversationPermission !== 'full-local'
-        && !await feedback.confirm({ ...FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' })) return false;
+        && !await feedback.confirm({ ...CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' })) return false;
       if (!notice.isCurrent()) return false;
       const document = { ...conversationDocument(title, prompt, employeeId, modelId, { ...options, permissions }), ...(options?.attachmentRefs?.length ? { attachmentCandidates: options.attachmentRefs.map(attachment => ({ attachment, mustUse: true })), attachmentSessionId: options.attachmentSessionId } : {}) };
       const created = await api.createArrangementDraft(document);
@@ -775,7 +775,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         draft = updated.draft;
       }
       const input = { draftId: draft.id, expectedRevision: draft.revision };
-      const started = await api.confirmAndStartArrangement({ ...input, idempotencyKey: crypto.randomUUID(), ...(fullFileAccess ? { fullFileAccess: true as const } : {}) });
+      const started = await api.confirmAndStartArrangement({ ...input, idempotencyKey: crypto.randomUUID(), ...(fullFileAccess ? { approveConversationFullFileAccess: true as const } : {}) });
       if (!notice.isCurrent()) return false;
       if (!started.success || !started.execution) throw responseError(started, 'start');
       if (started.task) setTasks(current => {
@@ -863,19 +863,48 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     }
   }, [myEmployees, navigate, captureFeedback, defaultModelId]);
 
+  const { plans: conversationPlans } = arrangement;
   const sendMessage = useCallback(async (workId: string, text: string, attachments: AttachmentView[] = [], attachmentSessionId?: string, knowledge?: KnowledgeSelection, messageId: string = crypto.randomUUID(),
     scheduleDraftAction?: import('../../shared/scheduled-creation').ConversationScheduleDraftAction): Promise<boolean> => {
     if (!hasConversationInput(text, attachments, attachmentSessionId)) return false;
     const prompt = text.trim();
     const notice = captureFeedback();
-    try {
-      const result = await window.electronAPI.continueTask({ taskId: workId, messageId, prompt, knowledge, ...(scheduleDraftAction ? { scheduleDraftAction } : {}),
+    const api = window.electronAPI;
+    const send = async (approveConversationFullFileAccess = false): Promise<boolean> => {
+      if (!notice.isCurrent()) return false;
+      const result = await api.continueTask({ taskId: workId, messageId, prompt, knowledge, ...(scheduleDraftAction ? { scheduleDraftAction } : {}),
+        ...(approveConversationFullFileAccess ? { approveConversationFullFileAccess: true as const } : {}),
         ...(attachments.length ? { attachmentSessionId, attachmentRefs: attachments.map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256 })) } : {}) });
       if (!notice.isCurrent()) return false;
       if (!result.success) throw responseError(result, 'workSend');
       return true;
+    };
+    try {
+      if (!scheduleDraftAction) {
+        let plan: (typeof conversationPlans)[string] | undefined = conversationPlans[workId];
+        if (!plan || (plan.permissions.preset === 'full-local' && plan.conversationFullFileAccess !== true)) {
+          const result = await api.getArrangementPlan(workId);
+          if (!notice.isCurrent()) return false;
+          if (!result.success) throw responseError(result, 'workPlan');
+          plan = result.plan ?? undefined;
+        }
+        if (plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' && !plan.scheduledOrigin && plan.conversationFullFileAccess !== true) {
+          return await feedback.confirm({
+            key: `continue-file-access:${JSON.stringify([scopeKey, workId, messageId])}`,
+            title: '此会话的文件访问权限',
+            message: CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION.message + ' 不勾选则按工作区权限发送。',
+            checkboxLabel: '允许此会话完全访问本机文件',
+            actionLabel: '发送', busyLabel: '正在发送',
+            onConfirm: async (_value, checked) => {
+              try { return { success: await send(checked) }; }
+              catch (error) { return { success: false, message: feedbackMessage(error, 'workSend') }; }
+            },
+          });
+        }
+      }
+      return await send();
     } catch (error) { if (notice.isCurrent()) notice.fail(error, 'workSend'); return false; }
-  }, [captureFeedback]);
+  }, [conversationPlans, captureFeedback, feedback, scopeKey]);
 
   const acceptPlan = arrangement.acceptPlan;
   const switchEmployee = useCallback(async (workId: string, employeeId: string) => {

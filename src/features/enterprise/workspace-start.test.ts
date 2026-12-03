@@ -4,18 +4,19 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
-import { responseError } from '../../shared/arrangement-feedback'
+import { feedbackMessage, responseError } from '../../shared/arrangement-feedback'
+import type { FeedbackConfirmation } from '../../shared/feedback-controller'
 import { mergeTaskUpdate } from './task-read-cache'
 import { runtimeKey } from '../../shared/work-activity'
 import { resolveTaskModel } from '../../shared/model-preferences'
-import { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION } from './run-settings'
+import { conversationDocument, defaultConversationRunSettings, CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION } from './run-settings'
 import { hasConversationInput } from './conversation-input'
 import type { AttachmentView } from '../../shared/attachment-contracts'
 import { GENERAL_ASSISTANT_ID } from './general-assistant'
 import type { ElectronAPI } from '../../shared/ipc'
-import type { ArrangementPermissionPreset, TaskReadView } from '../../shared/types'
+import type { ArrangementPermissionPreset, ArrangementPlanSnapshot, TaskReadView } from '../../shared/types'
 
-function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ success: boolean; error?: { message: string } }> = async () => ({ success: true }), api: Partial<ElectronAPI> = {}, defaultModelId = '', permission?: { preset: ArrangementPermissionPreset; confirm?: () => Promise<boolean> }, localStorage?: Pick<Storage, 'getItem' | 'setItem'>) {
+function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ success: boolean; error?: { message: string } }> = async () => ({ success: true }), api: Partial<ElectronAPI> = {}, defaultModelId = '', permission?: { preset: ArrangementPermissionPreset; confirm?: (input: FeedbackConfirmation) => Promise<boolean> }, localStorage?: Pick<Storage, 'getItem' | 'setItem'>) {
   const confirmations: unknown[] = []
   const failures: unknown[] = []
   const notices: Array<{ message: string; tone: string }> = []
@@ -64,12 +65,12 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
       isCurrent: () => true, fail: (error: unknown) => failures.push(error),
       show: (message: string, tone: string) => notices.push({ message, tone }),
     }) }) },
-    '../../components/feedback/FeedbackProvider': { useFeedback: () => ({ confirm: async (input: unknown) => { confirmations.push(input); return permission?.confirm?.() ?? false } }) },
-    '../../shared/arrangement-feedback': { responseError },
+    '../../components/feedback/FeedbackProvider': { useFeedback: () => ({ confirm: async (input: FeedbackConfirmation) => { confirmations.push(input); return permission?.confirm?.(input) ?? false } }) },
+    '../../shared/arrangement-feedback': { feedbackMessage, responseError },
     '../../shared/run-response': { RunResponseBuffer: class { get() {} keys() { return [][Symbol.iterator]() } delete() {} clear() {} } },
     './placeholder': { WORK_TEMPLATES: [] },
     './general-assistant': { GENERAL_ASSISTANT_ID, generalAssistant: () => ({ id: GENERAL_ASSISTANT_ID, allowedModels: ['model-a', 'model-b'] }) },
-    './run-settings': { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION },
+    './run-settings': { conversationDocument, defaultConversationRunSettings, CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION },
     './conversation-input': { hasConversationInput },
     '../../shared/model-preferences': { resolveTaskModel },
     './task-read-cache': { mergeTaskUpdate },
@@ -80,11 +81,40 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
   }
   const module = { exports: {} }
   compileFunction(compiled, ['require', 'module', 'exports', 'window'], { filename })(
-    (id: string) => Reflect.get(imports, id) ?? {}, module, module.exports, { electronAPI: { cancelTask, ...api }, localStorage })
+    (id: string) => Reflect.get(imports, id) ?? {}, module, module.exports, { electronAPI: { cancelTask, getArrangementPlan: async () => ({ success: true, plan: null }), ...api }, localStorage })
   const hook = (module.exports as typeof import('./useEnterpriseWorkspace')).useEnterpriseWorkspace
   const render = () => { cursor = 0; return hook({ userId: 'user', userName: 'User', enterpriseId: 'ent', enterpriseName: 'Enterprise', instances: [], employeeStatuses: [], defaultModelId, defaultConversationPermission: permission?.preset }) }
   return { render, confirmations, failures, notices }
 }
+
+test('legacy conversations prompt once on approval, continue without a flag and never send on dismiss', async () => {
+  const calls: Parameters<ElectronAPI['continueTask']>[0][] = []
+  let plan = { mode: 'conversation', permissions: { preset: 'full-local' } } as ArrangementPlanSnapshot
+  let choice: boolean | null = null
+  const ui = mountWorkspace(undefined, {
+    async getArrangementPlan() { return { success: true, plan } },
+    async continueTask(input) {
+      calls.push(input)
+      if (input.approveConversationFullFileAccess) plan = { ...plan, conversationFullFileAccess: true }
+      return { success: true }
+    },
+  }, '', { preset: 'full-local', async confirm(input) {
+    assert.ok(input.checkboxLabel)
+    assert.notEqual(input.checkboxRequired, true)
+    assert.ok(input.onConfirm)
+    return choice === null ? false : (await input.onConfirm('', choice)).success
+  } })
+  const send = (id: string) => ui.render().sendMessage('chat', 'send file', [], undefined, undefined, id)
+  assert.equal(await send('dismissed'), false)
+  choice = false
+  assert.equal(await send('workspace-only'), true)
+  choice = true
+  assert.equal(await send('allowed'), true)
+  choice = null
+  assert.equal(await send('next'), true)
+  assert.deepEqual(calls.map(call => [call.messageId, call.approveConversationFullFileAccess]), [['workspace-only', undefined], ['allowed', true], ['next', undefined]])
+  assert.equal(ui.confirmations.length, 3)
+})
 
 test('authenticated workspace starts on the personal home and navigation can return to it', () => {
   const { render } = mountWorkspace()
@@ -208,7 +238,7 @@ test('new conversation default is applied unless the draft explicitly overrides 
       return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
     },
     async confirmAndStartArrangement(input) {
-      assert.equal(input.fullFileAccess, undefined)
+      assert.equal(input.approveConversationFullFileAccess, undefined)
       return { success: true, execution: { id: 'work', status: 'queued' } }
     },
   }, '', { preset: 'read-only' })
@@ -218,29 +248,39 @@ test('new conversation default is applied unless the draft explicitly overrides 
   assert.deepEqual(ui.confirmations, [])
 })
 
-test('a saved full access default skips the send prompt but does not override a lower draft permission', async () => {
+test('a confirmed full access default grants each new conversation without a second confirmation', async () => {
   const presets: ArrangementPermissionPreset[] = []
   const grants: Array<true | undefined> = []
+  let plan: ArrangementPlanSnapshot | null = null
   const ui = mountWorkspace(undefined, {
     async createArrangementDraft(document) {
       presets.push(document.permissions.preset)
+      plan = { mode: 'conversation', permissions: document.permissions } as ArrangementPlanSnapshot
       return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
     },
     async confirmAndStartArrangement(input) {
-      grants.push(input.fullFileAccess)
+      grants.push(input.approveConversationFullFileAccess)
+      assert.ok(plan)
+      if (input.approveConversationFullFileAccess) plan = { ...plan, conversationFullFileAccess: true }
       return { success: true, execution: { id: 'work', status: 'queued' } }
+    },
+    async getArrangementPlan() { return { success: true, plan } },
+    async continueTask(input) {
+      assert.equal(input.approveConversationFullFileAccess, undefined)
+      return { success: true }
     },
   }, '', { preset: 'full-local' })
 
   assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '首页使用默认档位'), true)
   assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '对话使用默认档位', { permissions: defaultConversationRunSettings('full-local').permissions }), true)
+  assert.equal(await ui.render().sendMessage('work', '继续读取文件', [], undefined, undefined, 'follow-up'), true)
   assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '本次仅查看', { permissions: defaultConversationRunSettings('read-only').permissions }), true)
   assert.deepEqual(presets, ['full-local', 'full-local', 'read-only'])
   assert.deepEqual(grants, [true, true, undefined])
   assert.deepEqual(ui.confirmations, [])
 })
 
-test('temporary full access requires fresh confirmation before each draft and cannot be double submitted', async () => {
+test('overriding a lower default with full access needs confirmation and cannot be double submitted', async () => {
   let answer!: (accepted: boolean) => void
   let created = 0
   const grants: Array<true | undefined> = []
@@ -251,7 +291,7 @@ test('temporary full access requires fresh confirmation before each draft and ca
       return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
     },
     async confirmAndStartArrangement(input) {
-      grants.push(input.fullFileAccess)
+      grants.push(input.approveConversationFullFileAccess)
       return { success: true, execution: { id: 'work', status: 'queued' } }
     },
   }, '', { preset: 'workspace-edit', confirm: () => new Promise(resolve => { answer = resolve }) })
@@ -260,7 +300,7 @@ test('temporary full access requires fresh confirmation before each draft and ca
   const first = ui.render().startConversation(GENERAL_ASSISTANT_ID, '第一个会话', options)
   assert.equal(created, 0)
   assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '重复点击', options), false)
-  assert.deepEqual(ui.confirmations, [{ ...FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' }])
+  assert.deepEqual(ui.confirmations, [{ ...CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' }])
   answer(true)
   assert.equal(await first, true)
   assert.deepEqual(grants, [true])
@@ -331,6 +371,7 @@ test('accepts a persisted queued message without a success popup and still repor
   const ui = mountWorkspace(undefined, { continueTask: () => new Promise(resolve => { finish = resolve }) })
   const pending = ui.render().sendMessage('task', '追加信息', [], undefined, undefined, 'message')
   assert.deepEqual(ui.notices, [])
+  await Promise.resolve()
   finish({ success: true, queued: true })
   assert.equal(await pending, true)
   assert.deepEqual(ui.notices, [])

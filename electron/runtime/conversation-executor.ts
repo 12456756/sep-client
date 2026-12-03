@@ -280,7 +280,9 @@ export class ConversationExecutor {
       const interactiveConversation = !!queued.conversation && !task.scheduledOrigin
       const allowOneTimeWrite = interactiveConversation && queued.arrangement?.permissions.preset !== 'read-only'
       let toolPolicy = withApprovedSkillReadPaths(runtimeFileToolPolicy(queued.arrangement?.permissions, workspaceDir, {
-        fullFileAccess: wechat ? wechat.fullFileAccess : queued.fullFileAccess,
+        fullFileAccess: wechat ? wechat.fullFileAccess : queued.fullFileAccess ||
+          (interactiveConversation && !queued.scheduleDraftAction && queued.arrangement?.mode === 'conversation' &&
+            !queued.arrangement.scheduledOrigin && queued.arrangement.conversationFullFileAccess === true),
         unattended: !!task.scheduledOrigin, applicationDataRoot: this.options.taskRunStore?.userDataDir,
       }), employee)
       if (wechat && (!interactiveConversation || !toolPolicy)) throw new AppError('INVALID_STATE')

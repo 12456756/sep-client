@@ -294,6 +294,8 @@ export interface ArrangementDraft {
 }
 
 export interface WorkPlan {
+  /** Explicit desktop consent; a full-local preset alone is not a conversation grant. */
+  conversationFullFileAccess?: true
   scheduledOrigin?: import('../../src/shared/scheduled-tasks').ScheduledOrigin & {
     execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null; localOnly?: true
   }

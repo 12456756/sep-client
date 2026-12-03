@@ -326,6 +326,7 @@ export interface ArrangementPermissionSnapshot {
 }
 
 export interface ArrangementPlanSnapshot {
+  conversationFullFileAccess?: true
   inputSnapshot?: import('./attachment-contracts').InputSnapshotRef | null
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin & { execution?: 'general' | 'empty-text' }
   knowledge?: KnowledgeSelection

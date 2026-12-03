@@ -473,6 +473,94 @@ for (const [first, permissionPreset, fullFileAccess] of [
   })
 }
 
+test('desktop file consent survives follow-ups and runtime restart without crossing conversations', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wechat-desktop-full-access-'))
+  const data = join(root, 'app-data')
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data), plans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data)
+  const scope = { currentScope: () => manager.getCurrentUserScope() }
+  const model = { modelId: 'model', subscriptionId: 'employee', gatewayUrl: 'http://unused' }
+  const taskId = randomUUID(), otherTaskId = randomUUID(), restrictedTaskId = randomUUID()
+  const external = join(await realpath(root), 'test.md')
+  const protectedFile = join(await realpath(root), 'app-data', 'private.md')
+  const submitted: string[] = [], fileScopes: (string | undefined)[] = [], settled: string[] = []
+  const createRuntime = () => new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: new WorkPlanStore(data),
+    resolveEmployee: () => model, authorizeModel: async () => model,
+    getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
+    onConversationSettled: async (id, runId) => { await queue.settled(id, runId); settled.push(runId) },
+    wechatFiles: () => ({ fullFileAccess: true, async send(load) {
+      submitted.push((await load(new AbortController().signal)).bytes.toString())
+      return true
+    } }),
+    createWorker: options => ({ async run() {
+      const context = options.context
+      fileScopes.push(context.toolPolicy?.fileAccess)
+      const send = context.sendWechatFile
+      if (context.runId === 'no-send-intent') {
+        assert.equal(managedFilePath(external, context.toolPolicy!), external)
+        assert.equal(send, undefined)
+      } else if (['allowed', 'next', 'restored'].includes(context.runId)) {
+        assert.ok(send)
+        assert.equal(managedFilePath(external, context.toolPolicy!), external)
+        assert.deepEqual(await send({ path: external }), { sent: true, name: 'test.md' })
+        await assert.rejects(send({ path: protectedFile }), /不在本轮微信发送权限内/)
+      } else {
+        assert.ok(send)
+        assert.equal(managedFilePath(external, context.toolPolicy!), null)
+        await assert.rejects(send({ path: external }), /不在本轮微信发送权限内/)
+      }
+      await mkdir(context.sessionDir, { recursive: true })
+      const sessionFile = join(context.sessionDir, 'shared.jsonl')
+      await writeFile(sessionFile, '{}\n')
+      await options.onSessionCreated?.({ sessionId: 'shared', sessionFile })
+      await options.onResponseSettled?.({ text: 'done', stopReason: 'stop' })
+    }, async abort() {}, async dispose() {} }),
+  })
+  const createQueue = (): ConversationQueueService => new ConversationQueueService({ scope, store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id), retry: async () => {},
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+  })
+  let runtime = createRuntime(), queue = createQueue()
+  const deps = { scope, taskManager: manager, taskRunStore: runs, workPlans: plans, taskMetadataStore: metadata,
+    execution: async () => runtime, employees: {} as EmployeeAuthorizer }
+  const tasks = new TaskService(deps)
+  const conversations = () => new ConversationService({ ...deps, tasks, queue })
+  try {
+    await manager.initialize(); await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+    await writeFile(external, 'sample')
+    await writeFile(protectedFile, 'private')
+    for (const [id, preset] of [[taskId, 'full-local'], [otherTaskId, 'full-local'], [restrictedTaskId, 'workspace-edit']] as const) {
+      await tasks.createEmptyConversation(owner, id, model, path => captureWechatWorkspace(path, data, id), () => {}, preset)
+    }
+    const prompt = `把这个文件发送给微信：${external}`
+    await assert.rejects(conversations().continue({ taskId: restrictedTaskId, messageId: 'forged', prompt, approveConversationFullFileAccess: true }), { code: 'INVALID_STATE' })
+    const send = async (id: string, messageId: string, approveConversationFullFileAccess?: true, text = prompt) => {
+      await conversations().continue({ taskId: id, messageId, prompt: text, approveConversationFullFileAccess })
+      await waitFor(() => settled.includes(messageId) && !runtime.hasConversationRun(id))
+      assert.equal((await manager.getTask(id))?.status, 'completed')
+    }
+    await send(taskId, 'first')
+    await send(taskId, 'allowed', true)
+    await send(taskId, 'next')
+    await send(taskId, 'no-send-intent', undefined, 'Read the file again.')
+    queue.stop()
+    await runtime.stopAll()
+    runtime = createRuntime()
+    queue = createQueue()
+    await send(taskId, 'restored')
+    await send(otherTaskId, 'other')
+    assert.equal((await plans.get(owner, taskId))?.conversationFullFileAccess, true)
+    assert.equal((await plans.get(owner, otherTaskId))?.conversationFullFileAccess, undefined)
+    assert.equal(await plans.get({ ...owner, memberId: 'other-member' }, taskId), null)
+    const granted = (await plans.get(owner, taskId))!
+    const scheduledId = randomUUID()
+    await plans.save(owner, { ...granted, id: scheduledId, scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' } })
+    assert.equal((await plans.get(owner, scheduledId))?.conversationFullFileAccess, undefined)
+    assert.deepEqual(fileScopes, ['workspace', 'local', 'local', 'local', 'local', 'workspace'])
+    assert.deepEqual(submitted, ['sample', 'sample', 'sample'])
+  } finally { queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
+})
+
 test('task retry with an empty paused queue drains follow-ups only after the recovered worker is disposed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'conversation-empty-retry-'))
   const manager = new TaskManager(root), runs = new TaskRunStore(root), metadata = new TaskMetadataStore(root)

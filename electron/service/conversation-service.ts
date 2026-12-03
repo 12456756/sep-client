@@ -41,6 +41,7 @@ export interface ContinueConversationInput {
   prompt: string
   recoveryMode?: SessionRecoveryMode | undefined
   confirmRecovery?: boolean | undefined
+  approveConversationFullFileAccess?: true
   attachmentSessionId?: string
   attachmentRefs?: AttachmentRef[]
   knowledge?: KnowledgeSelection
@@ -66,13 +67,27 @@ export class ConversationService {
     if (!prompt && !input.attachmentRefs?.length) throw new AppError('INVALID_ARGUMENT')
     if (input.attachmentRefs?.length && (!input.attachmentSessionId || !this.deps.attachments)) throw new AppError('INVALID_ARGUMENT', { message: '附件需要有效的导入会话。' })
     const task = await this.deps.taskManager.getTask(input.taskId)
-    if (!task || !task.subscriptionId) {
+    if (!task || !task.subscriptionId || task.ownerId !== scope.memberId || task.ownerEnterpriseId !== scope.enterpriseId) {
       throw new AppError('NOT_FOUND', { message: '未找到任务或其硅基员工绑定。' })
     }
     if (task.wechatOrigin) throw new AppError('INVALID_STATE')
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时执行记录不能追加对话，请在定时任务中处理。' })
     const plan = await this.deps.workPlans?.get(scope, input.taskId)
     if (plan && plan.mode !== 'conversation') throw new AppError('INVALID_ARGUMENT')
+    if (input.approveConversationFullFileAccess && (!plan || plan.permissions.preset !== 'full-local' || plan.scheduledOrigin || input.scheduleDraftAction)) {
+      throw new AppError('INVALID_STATE', { message: '此会话未配置完全访问权限。' })
+    }
+    const persistConsent = async () => {
+      if (input.approveConversationFullFileAccess !== true) return
+      const store = this.deps.workPlans
+      const latest = await store?.get(scope, input.taskId)
+      if (!store || latest?.mode !== 'conversation' || latest.permissions.preset !== 'full-local' || latest.scheduledOrigin || input.scheduleDraftAction) {
+        throw new AppError('INVALID_STATE', { message: '此会话未配置完全访问权限。' })
+      }
+      const current = requireScope(this.deps.scope)
+      if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
+      if (latest.conversationFullFileAccess !== true) await store.save(scope, { ...latest, conversationFullFileAccess: true })
+    }
     if (this.deps.queue) {
       if (!input.messageId) throw new AppError('INVALID_ARGUMENT')
       const type = (await this.deps.tasks.get(input.taskId)).workType
@@ -92,6 +107,7 @@ export class ConversationService {
           attachmentNames = (await this.deps.attachments.validateRefs(scope, input.attachmentSessionId, input.attachmentRefs)).map(item => item.displayName)
           attachmentRefs = (await this.deps.attachments.claimTask(input.attachmentSessionId, input.taskId, input.attachmentRefs)).attachments
         }
+        await persistConsent()
         return { attachmentRefs, attachmentNames, knowledge: input.knowledge ?? plan?.knowledge ?? { mode: 'none' as const, knowledgeBaseIds: [] }, mode: input.recoveryMode, confirmed: input.confirmRecovery,
           ...(input.scheduleDraftAction ? { scheduleDraftAction: input.scheduleDraftAction } : {}) }
       })
@@ -107,6 +123,7 @@ export class ConversationService {
       if (!input.attachmentSessionId || !this.deps.attachments) throw new AppError('INVALID_ARGUMENT', { message: '附件需要有效的导入会话。' })
       inputSnapshot = await this.deps.attachments.claimTask(input.attachmentSessionId, input.taskId, input.attachmentRefs)
     }
+    await persistConsent()
     await (await this.deps.execution()).continueConversation(input.taskId, prompt, {
       // 只认三种模式，其余一律按"损坏就先问用户"处理。
       mode: input.recoveryMode === 'strict' || input.recoveryMode === 'auto_rebuild_from_task_history'

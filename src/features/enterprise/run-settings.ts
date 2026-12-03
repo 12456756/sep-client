@@ -26,6 +26,13 @@ export const FULL_FILE_ACCESS_CONFIRMATION: FeedbackConfirmation = {
   checkboxLabel: '我了解风险', checkboxRequired: true, actionLabel: '允许完全访问', busyLabel: '确认中',
 };
 
+export const CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION: FeedbackConfirmation = {
+  ...FULL_FILE_ACCESS_CONFIRMATION,
+  title: '允许此会话完全访问本机文件？',
+  message: '此会话可以读取和修改工作区外的本机文件（含附件原件），修改时不再逐次确认。后续对话和重开客户端后继续有效，不影响其他会话或定时任务。',
+  actionLabel: '允许此会话完全访问',
+};
+
 export function defaultRunSettings(): RunSettings {
   return { workDir: '', modelId: '', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, knowledge: noKnowledgeSelection() };
 }

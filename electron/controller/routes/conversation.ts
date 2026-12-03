@@ -23,6 +23,7 @@ const continueInput = z.object({
   prompt: z.string().trim(),
   recoveryMode: recoveryMode.optional(),
   confirmRecovery: z.boolean().optional(),
+  approveConversationFullFileAccess: z.literal(true).optional(),
   attachmentSessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   attachmentRefs: z.array(attachmentRefSchema).max(attachmentImportLimits.maxFiles).optional(),
   knowledge: knowledgeSelectionSchema.optional(),
@@ -55,13 +56,14 @@ export const conversationRoutes = [
       attachmentRefs: input.attachmentRefs,
       recoveryMode: input.recoveryMode,
       confirmRecovery: input.confirmRecovery === true,
+      ...(input.approveConversationFullFileAccess ? { approveConversationFullFileAccess: true as const } : {}),
       ...(input.scheduleDraftAction ? { scheduleDraftAction: input.scheduleDraftAction } : {}),
       ...(input.knowledge ? { knowledge: input.knowledge } : {}),
       ...(input.attachmentSessionId ? { attachmentSessionId: input.attachmentSessionId } : {}),
       ...(input.attachmentRefs ? { attachmentRefs: input.attachmentRefs } : {}),
     })
     return { success: true, queued: result.queued }
-  }, { invalidMessage: '需要有效的任务与消息内容。' }),
+  }, { trustedMainFrame: true, invalidMessage: '需要有效的任务与消息内容。' }),
 
   route(INVOKE_CHANNELS.CONVERSATION_QUEUE, conversationQueueInputSchema, async (ctx, input) => ({
     success: true, queue: await ctx.conversations.queue(input),

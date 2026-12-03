@@ -60,6 +60,21 @@ test('conversation accepts 128 attachment references and rejects 129', () => {
   assert.equal(route.schema.safeParse({ ...input, attachmentRefs: [...input.attachmentRefs, input.attachmentRefs[0]] }).success, false)
 })
 
+test('conversation accepts an explicit conversation file grant only as literal true and ignores the old per-turn flag', async () => {
+  const input = { taskId: 'chat', messageId: 'turn', prompt: 'send file' }
+  const context = { conversations: { async continue(value: Record<string, unknown>) {
+    assert.equal(value.approveConversationFullFileAccess, true)
+    assert.equal(value.messageId, 'turn')
+    return { queued: false }
+  } } } as unknown as RequestContext
+  await route.handle(context, route.schema.parse({ ...input, approveConversationFullFileAccess: true }) as never)
+  const legacy = route.schema.parse({ ...input, fullFileAccess: true })
+  assert.deepEqual(legacy, input)
+  for (const approveConversationFullFileAccess of [false, 1, 'true', null]) {
+    assert.equal(route.schema.safeParse({ ...input, approveConversationFullFileAccess }).success, false)
+  }
+})
+
 test('conversation accepts only the exact display text and valid version for a draft action', async () => {
   const scheduleDraftAction = { kind: 'review', draft: { id: '11111111-1111-4111-8111-111111111111', revision: 3 }, time: '14:13' } as const
   const input = { taskId: 'chat', prompt: conversationScheduleDraftActionText(scheduleDraftAction), scheduleDraftAction }
