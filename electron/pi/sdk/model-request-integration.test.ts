@@ -195,6 +195,7 @@ describe('real SDK model request awareness', () => {
       const request = f.requests[0]!
       const system = request.messages.find(message => message.role === 'system')!.content
       assert.equal(system.split('【视频口播与音频】').length, 2)
+      assert.match(system, /把已录好的旁白加到已有画面时，应本地合成，不能因提到口播就发起生成或报价/)
       assert.match(system, /requestedSpec\.audio: true 和 parameterSources\.audio: 'user'/)
       assert.match(system, /明确要求成片无声时填 false/)
       assert.match(system, /只要求字幕不等于要求或禁止音频/)
