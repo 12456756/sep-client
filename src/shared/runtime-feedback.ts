@@ -14,6 +14,7 @@ export const RUNTIME_FAILURE_MESSAGES = {
   MODEL_CONCURRENCY_LIMIT: '当前同时运行的模型请求已达上限，请等待其他请求完成后重试。',
   MODEL_QUOTA_EXCEEDED: '模型使用额度不足，请更换模型或联系平台管理员。',
   MODEL_INSUFFICIENT_FUNDS: '模型服务可用余额不足，请联系平台管理员补充余额。',
+  COMPUTE_BILL_OUTSTANDING: '企业算力账务待处理，暂时无法发起新的模型请求。请联系企业管理员核对原账单或余额同步状态；处理完成前不要重新生成。',
   MODEL_PROVIDER_AUTH_FAILED: '模型服务的上游认证未通过，请联系平台管理员检查配置。',
   MODEL_INVALID_COMPLETION: '模型服务未返回可用的回复，请重试；持续失败请联系平台管理员。',
   MODEL_REQUEST_TOO_LARGE: '本次发送给模型的内容超过接收上限。请缩短输入或减少图片附件；如果对话较长，请新建对话后再试。',

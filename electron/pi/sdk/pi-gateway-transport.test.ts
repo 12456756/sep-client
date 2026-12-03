@@ -9,6 +9,8 @@ import type { PiAgentEvent, PiAgentSession } from './pi-agent-runtime'
 import type { ModelTraceEntry } from '../../domain/model-trace'
 import { setLogSink, type LogRecord } from '../../common/logger'
 import { runtimeFeedback } from '../../errors/runtime-feedback'
+import { describeArrangementFailure } from '../../errors/arrangement-diagnostic'
+import { resolveArrangementNodeFailure } from '../../runtime/arrangement-delivery-validation'
 
 it('records the underlying stream failure in console and model traces without changing SDK recovery', { timeout: 15000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'sep-gateway-transport-'))
@@ -73,7 +75,7 @@ it('records the underlying stream failure in console and model traces without ch
   }
 })
 
-for (const scenario of ['sse-error-done', 'sse-failed-eof', 'partial-eof', 'upstream-401', '429-concurrency', '429-quota', '429-balance'] as const) {
+for (const scenario of ['sse-error-done', 'sse-failed-eof', 'partial-eof', 'upstream-401', '429-concurrency', '429-quota', '429-balance', '409-billing', '409-unrelated'] as const) {
   it(`gateway SDK retains failure and partial output (${scenario})`, { timeout: 10000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'sep-gateway-failure-'))
     const logs: LogRecord[] = []
@@ -96,6 +98,13 @@ for (const scenario of ['sse-error-done', 'sse-failed-eof', 'partial-eof', 'upst
             '429-concurrency': 'CONCURRENCY_LIMIT_EXCEEDED', '429-quota': 'INSUFFICIENT_QUOTA', '429-balance': 'INSUFFICIENT_FUNDS',
           }[scenario], message: 'Private provider message transport-secret',
           ...(scenario === '429-concurrency' ? { retryable: false } : {}) } }))
+          return
+        }
+        if (scenario === '409-billing' || scenario === '409-unrelated') {
+          response.writeHead(409, { ...headers, 'Content-Type': 'application/json' })
+          const message = '企业存在未结清费用或尚未处理的余额事件，新增生成暂缓；请补足算力资金并等待原单恢复，不要重新生成原任务'
+          response.end(JSON.stringify({ message, code: scenario === '409-billing' ? 'COMPUTE_BILL_OUTSTANDING' : 'OTHER_CONFLICT',
+            requestId: 'sep-failure', accounting_status: 'pending', retryable: true, error: { message, code: null } }))
           return
         }
         response.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream' })
@@ -124,12 +133,22 @@ for (const scenario of ['sse-error-done', 'sse-failed-eof', 'partial-eof', 'upst
         'sse-error-done': 'MODEL_RESPONSE_INTERRUPTED', 'sse-failed-eof': 'MODEL_INVALID_COMPLETION',
         'partial-eof': 'MODEL_RESPONSE_INTERRUPTED', 'upstream-401': 'MODEL_PROVIDER_AUTH_FAILED',
         '429-concurrency': 'MODEL_CONCURRENCY_LIMIT', '429-quota': 'MODEL_QUOTA_EXCEEDED', '429-balance': 'MODEL_INSUFFICIENT_FUNDS',
+        '409-billing': 'COMPUTE_BILL_OUTSTANDING', '409-unrelated': 'INTERNAL_ERROR',
       }[scenario])
       assert.doesNotMatch(feedback.message, /transport-secret|Private provider message/)
       assert.equal(requests, 1)
       if (scenario.startsWith('sse') || scenario === 'partial-eof') assert.ok(events.some(event => event.type === 'text_delta' && JSON.stringify(event.data).includes('kept partial output')))
       const record = logs.find(record => record.message === 'model gateway response failed')
       assert.ok(record)
+      if (scenario === '409-billing') {
+        assert.match(feedback.message, /企业算力账务待处理.*请联系.*管理员.*原账单或余额同步.*不要.*重新生成/)
+        assert.equal(resolveArrangementNodeFailure(new Error(failure), false, false).message, feedback.message)
+        const diagnostic = describeArrangementFailure(new Error(failure))
+        assert.equal(diagnostic.category, 'COMPUTE_BILL_OUTSTANDING')
+        assert.equal(diagnostic.reason, 'COMPUTE_BILL_OUTSTANDING')
+        assert.equal(diagnostic.summary, feedback.message)
+        assert.match(JSON.stringify(record.fields.diagnostic), /"sepRequestId":"sep-failure"/)
+      }
       assert.match(JSON.stringify(record.fields.diagnostic), /execution-failure/)
       assert.doesNotMatch(JSON.stringify(logs), /transport-secret/)
     } finally {

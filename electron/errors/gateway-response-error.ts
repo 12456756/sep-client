@@ -4,6 +4,7 @@ import { RUNTIME_FAILURE_MESSAGES, type RuntimeFailureCode } from '../../src/sha
 function gatewaySpecificCode(diagnostic: ApiDiagnostic): RuntimeFailureCode | undefined {
   const code = typeof diagnostic.code === 'string' ? diagnostic.code.toUpperCase() : ''
   const reason = diagnostic.message ?? ''
+  if (diagnostic.httpStatus === 409 && code === 'COMPUTE_BILL_OUTSTANDING') return 'COMPUTE_BILL_OUTSTANDING'
   if (code === 'UPSTREAM_INCOMPLETE_STREAM') return 'MODEL_RESPONSE_INTERRUPTED'
   if (code === 'UPSTREAM_INVALID_COMPLETION') return 'MODEL_INVALID_COMPLETION'
   if (diagnostic.source === 'upstream' || diagnostic.httpStatus === 200) {
