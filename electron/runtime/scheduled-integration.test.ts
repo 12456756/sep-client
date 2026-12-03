@@ -11,6 +11,7 @@ import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
 import { ConnectorInputError } from '../domain/connectors'
+import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../domain/arrangement-delivery'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { DocumentPreviewStore } from '../data/document-preview-store'
 import { TaskMetadataStore } from '../data/task-metadata-store'
@@ -531,14 +532,16 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const insideWrite = mode === 'unattended-write-inside'
     const outsideWrite = mode === 'unattended-write-outside'
     const unattendedWrite = insideWrite || outsideWrite
+    const textDelivery = mode === 'text-delivery-id'
     const workspaceRoot = await realpath(root)
-    const dataRoot = unattendedWrite ? join(workspaceRoot, 'userData') : root
+    // Keep the app's private data separate from workspaces created under the selected directory.
+    const dataRoot = join(workspaceRoot, 'userData')
     const runs = new TaskRunStore(dataRoot)
     const tasks = new TaskManager(dataRoot, null, undefined, runs)
     const workPlans = new WorkPlanStore(dataRoot)
@@ -575,7 +578,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let requests = 0
     const eventTypes: string[] = []
     const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied' || outsideWrite
-    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite
+    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
     const reportContent = 'Verified research findings'
     let aliasAdvertised = false
@@ -583,6 +586,8 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let readSkillContent = false
     let sawMissingFile = false
     let sawExpandedDatePath = false
+    let textDeliveryRequests = 0
+    const textDeliveryToolResults: unknown[][] = []
     const queryCalls: string[][] = []
     const readResponses: string[] = []
     let recordedSkillLabel: unknown
@@ -593,7 +598,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let scheduledStarts = 0
     if (unattendedWrite) await writeFile(original, originalBytes, { flag: 'wx' })
     if (usePi) {
-      const outside = mode === 'skill-cache-path-denied' ? join(root, 'runtime', 'skills-v2', 'wrong-cache-id', 'report-research', 'SKILL.md') : join(root, 'not-the-run-workspace.txt')
+      const outside = mode === 'skill-cache-path-denied' ? join(dataRoot, 'runtime', 'skills-v2', 'wrong-cache-id', 'report-research', 'SKILL.md') : join(root, 'not-the-run-workspace.txt')
       if (mode === 'tool-path-denied') await writeFile(outside, 'Outside the run workspace')
       const skillDir = join(root, 'approved-skill')
       const skillEntry = join(skillDir, 'SKILL.md')
@@ -616,6 +621,11 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
         request.on('end', async () => {
           const payload = Buffer.concat(chunks).toString('utf8')
           const round = ++requests
+          if (textDelivery && round === 1 && payload.includes(`"name":"${SCHEDULED_TEXT_DELIVERY_TOOL}"`) && payload.includes('定时文本交付绑定')) textDeliveryRequests++
+          if (textDelivery && round === 2) {
+            const body = JSON.parse(payload) as { messages: { role: string; content: unknown }[] }
+            textDeliveryToolResults.push(body.messages.filter(message => message.role === 'tool').map(message => message.content))
+          }
           if (round === 1) {
             aliasAdvertised = payload.includes('@skill/report-research')
             leakedSkillPath = payload.includes('approved-skill')
@@ -630,7 +640,10 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           }
           const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: dateDirectory ? dateManifest : [{ id: 'report', path: reportPath }] })
           // A write prepared before a denied read must not run in the same Pi tool batch.
-          const toolCalls = unattendedWrite ? round === 1 ? [{ name: 'write', args: { path: outsideWrite ? original : reportPath, content: reportContent } }] : []
+          const toolCalls = textDelivery ? round === 1 ? scheduledStarts === 3
+            ? [{ name: 'write', args: { path: join(workspaceRoot, reportPath), content: 'must not escape' } }]
+            : Array.from({ length: 2 }, () => ({ name: SCHEDULED_TEXT_DELIVERY_TOOL, args: { deliverableId: 'report', content: reportContent } })) : []
+            : unattendedWrite ? round === 1 ? [{ name: 'write', args: { path: outsideWrite ? original : reportPath, content: reportContent } }] : []
             : dateDirectory ? round === 1 ? dateManifest.map(({ path }) => ({ name: 'write', args: { path, content: reportContent } })) : []
             : liveSkill ? round === 1 && mode === 'skill-alias' ? [{ name: 'read', args: { path: '@skill/report-research/../private.txt' } }]
             : round <= 2 ? [{ name: 'read', args: { path: '@skill/report-research' } }]
@@ -762,16 +775,54 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       await writeFile(join(output, reportPath), 'previous report')
     }
     const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : 'Produce a report',
-      ...(mode === 'general-conflict' ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
+      ...(mode === 'general-conflict' || textDelivery ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
       scheduledAt, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input, undefined, async path => path)
     const planned = await service.plan(created.id, created.revision)
     await service.confirm(created.id, planned.revision)
+    if (textDelivery) {
+      await writeFile(join(workspaceRoot, reportPath), 'parent file')
+      await service.resume()
+    }
     now = scheduledAt
     await service.scan()
     let occurrence = (await service.list()).occurrences[0]
+    if (textDelivery) {
+      const finish = async (id: string, expected: 'completed' | 'failed') => {
+        const deadline = Date.now() + 15_000
+        while (Date.now() < deadline) {
+          await service.scan()
+          const recent = (await service.list()).occurrences.find(run => run.id === id)!
+          if (recent.status === 'completed' || recent.status === 'failed') {
+            assert.equal(recent.status, expected, `${recent.error?.message ?? ''} ${JSON.stringify(textDeliveryToolResults)}`)
+            assert.equal((await tasks.getTask(recent.taskId))?.workDir, join(workspaceRoot, `scheduled-${id}`))
+            return recent
+          }
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+        throw new Error(`Timed out waiting for ${expected}`)
+      }
+      const first = await finish(occurrence.id, 'completed')
+      requests = 0
+      const rerun = await finish(await service.rerunScheduledRun(first.id, 'rerun-bound-text'), 'completed')
+      requests = 0
+      const denied = await finish(await service.rerunScheduledRun(first.id, 'rerun-legacy-path'), 'failed')
+      assert.equal(denied.error?.code, 'SCHEDULED_PATH_NOT_ALLOWED')
+      await assert.rejects(readFile(join(workspaceRoot, `scheduled-${denied.id}`, reportPath)), { code: 'ENOENT' })
+      requests = 0
+      const retry = await finish(await service.retryFailedRun(denied.id), 'completed')
+      assert.equal(new Set([first.id, rerun.id, denied.id, retry.id]).size, 4)
+      for (const run of [first, rerun, retry]) {
+        assert.equal(await readFile(join(workspaceRoot, `scheduled-${run.id}`, reportPath), 'utf8'), reportContent)
+      }
+      assert.equal(textDeliveryRequests, 4)
+      assert.deepEqual(textDeliveryToolResults, Array.from({ length: 3 }, () => Array(2).fill(JSON.stringify({ deliverableId: 'report', path: reportPath }))))
+      assert.equal(approvalRequests, 0)
+      assert.equal(await readFile(join(workspaceRoot, reportPath), 'utf8'), 'parent file')
+      return
+    }
     if (mode === 'legacy-path') {
       assert.equal(occurrence.status, 'blocked')
       assert.equal(occurrence.error?.code, 'SCHEDULED_PATH_NOT_ALLOWED')
@@ -956,7 +1007,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     assert.equal((await restarted.list()).occurrences.length, 1)
     assert.equal(executions, 1)
     assert.equal(plannerCalls, 1)
-    const reloaded = new TaskManager(root)
+    const reloaded = new TaskManager(dataRoot)
     await reloaded.initialize(); await reloaded.setCurrentUser(scope.memberId, scope.enterpriseId)
     const receipt = await reloaded.getTask(occurrence.taskId)
     assert.equal(receipt?.scheduledOrigin?.occurrenceId, occurrence.id)

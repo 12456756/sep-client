@@ -86,7 +86,8 @@ import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../../../src/sha
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
-import { managedFileTools } from './pi-managed-file-tools'
+import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
+import { managedFileTools, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
@@ -501,6 +502,7 @@ export function sessionToolOptions(
   scheduleManagementEnabled = false,
   wechatSendEnabled = false,
   wechatOutboundEnabled = false,
+  scheduledTextDelivery = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
@@ -519,6 +521,7 @@ export function sessionToolOptions(
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
     ...(wechatOutboundEnabled ? [WECHAT_SEND_TOOL] : []),
+    ...(scheduledTextDelivery ? [SCHEDULED_TEXT_DELIVERY_TOOL] : []),
     ...(scheduleManagementEnabled ? SCHEDULE_MANAGEMENT_TOOLS.filter(name => toolPolicy?.preset !== 'read-only' || SCHEDULE_READ_TOOLS.has(name)) : []),
     ...(pythonEnabled && pythonToolAllowed({ disableTools }) ? [RUN_PYTHON_TOOL] : []),
   ])] }
@@ -815,7 +818,9 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     const definitions = config.toolPolicy?.fileAccess ? [...managedReadTools(config, scheduledSkills?.resolve), ...managedFileTools(config)] : encodingToolDefinitions(config.workspaceDir, {
       createBashToolDefinition, createGrepToolDefinition, createReadToolDefinition, defineTool, getShellConfig,
     })
-    for (const tool of definitions) if (selected.includes(tool.name)) pi.registerTool(tool)
+    for (const tool of definitions) {
+      if (selected.includes(tool.name) || tool.name === SCHEDULED_TEXT_DELIVERY_TOOL && scheduledTextDeliveryEnabled(config)) pi.registerTool(tool)
+    }
     if (selected.includes(CURRENT_TIME_TOOL_NAME)) pi.registerTool(currentTimeToolDefinition())
     if (conversationAttachmentsEnabled(config) && config.conversationAttachments) pi.registerTool(conversationAttachmentTool(config.conversationAttachments))
     if (!config.disableTools && config.localMedia) pi.registerTool(localMediaTool(config.localMedia))
@@ -897,6 +902,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return { block: true, reason: '当前会话授权已失效，工具未执行。' }
       }
       const toolName = event.toolName ?? 'unknown'
+      if (toolName === SCHEDULED_TEXT_DELIVERY_TOOL) {
+        return scheduledTextDeliveryEnabled(config) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'Scheduled text delivery is not enabled for this node.' }
+      }
       if (toolName === WECHAT_SEND_TOOL) {
         return !config.disableTools && config.sendWechat && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: '本轮没有微信发送授权。' }
@@ -1621,7 +1630,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config)),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

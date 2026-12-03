@@ -1,20 +1,32 @@
 import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createEditToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import { z } from 'zod'
 import { boundOriginal, externalEditCandidate, managedFilePath, managedWriteTarget } from '../../../pi-extension/guard'
+import { isManagedTextPath, managedTextMaxBytes as maxBytes } from '../../common/managed-text-files'
+import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
+import { isSafeDeliveryPath } from '../../domain/arrangement-plan'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 
-const textExtensions = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.xml', '.html', '.css', '.svg', '.yaml', '.yml', '.js', '.ts', '.py'])
-const maxBytes = 128 * 1024
 const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 const committing = new Set<string>()
+const scheduledTextInput = z.object({ deliverableId: z.string().min(1).max(128), content: z.string().max(maxBytes) }).strict()
+
+export function scheduledTextDeliveryEnabled(config: PiAgentSessionConfig): boolean {
+  const policy = config.toolPolicy
+  return !config.disableTools && policy?.unattended === true && policy.fileAccess === 'workspace' &&
+    policy.workspaceDir === config.workspaceDir && policy.allowedTools.includes('write') &&
+    policy.preset !== 'read-only' && !!config.scheduledTextDeliverables?.length
+}
 
 export function managedFileTools(config: PiAgentSessionConfig) {
   const policy = config.toolPolicy!
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const created = new Map<string, { dev: bigint; ino: bigint }>()
+  const pendingCreates = new Map<string, { bytes: Buffer; result: ReturnType<typeof create> }>()
   const safe = (input: string, selected = false) => {
     const path = managedFilePath(input, selected ? { ...policy, fileAccess: 'local' } : policy, true)
     if (!path || policy.preset === 'read-only') throw new Error('File access denied by task policy.')
@@ -35,7 +47,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     } finally { await handle.close() }
   }
   const read = async (path: string) => {
-    if (!textExtensions.has(extname(path).toLowerCase())) throw new Error('Only supported UTF-8 text files can be changed.')
+    if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be changed.')
     const result = await inspect(path)
     if (text.decode(result.bytes).includes('\0')) throw new Error('Only supported UTF-8 text files can be changed.')
     return result
@@ -43,7 +55,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   const select = async (input: string, signal: AbortSignal | undefined) => {
     const external = externalEditCandidate(input, policy)
     if (!external) return false
-    if (!textExtensions.has(extname(external).toLowerCase())) throw new Error('Only supported UTF-8 text files can be changed.')
+    if (!isManagedTextPath(external)) throw new Error('Only supported UTF-8 text files can be changed.')
     signal?.throwIfAborted()
     if (!await config.authorizeTool({ toolName: 'file_select_original', input: { path: external } })) throw new Error('The original file was not selected.')
     signal?.throwIfAborted()
@@ -69,13 +81,15 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     config.isolatedWorkspace?.assertCurrent()
     config.assertToolCurrent?.()
     const handle = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow)
+    let info
     try {
-      const info = await handle.stat({ bigint: true })
+      info = await handle.stat({ bigint: true })
       if (await realpath(path) !== path) throw new Error('Output path changed.')
       await handle.writeFile(bytes)
-      created.set(path, info)
       await register(path, bytes, info)
     } finally { await handle.close() }
+    created.set(path, info)
+    return info
   }
   const textBytes = (value: string) => {
     const bytes = Buffer.from(value, 'utf8')
@@ -91,12 +105,31 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       await config.reportPolicyEvent?.('tool_call_blocked', { reason: 'scheduled-file-exists' })
       throw new Error('同名文件已存在，定时任务未覆盖。')
     }
+    const pending = policy.unattended ? pendingCreates.get(path) : undefined
+    if (pending) {
+      signal?.throwIfAborted()
+      const owned = await pending.result
+      signal?.throwIfAborted()
+      if (selected || expected || !pending.bytes.equals(bytes) || safe(input, selected) !== path) return conflict()
+      const existing = await read(path).catch(() => null)
+      signal?.throwIfAborted()
+      workspace?.assertCurrent()
+      config.assertToolCurrent?.()
+      if (!existing || owned.dev !== existing.info.dev || owned.ino !== existing.info.ino ||
+        owned.birthtimeNs !== existing.info.birthtimeNs || !existing.bytes.equals(bytes) || safe(input, selected) !== path) return conflict()
+      return path
+    }
     // Exclusive creation also catches files appearing after admission.
     if (policy.unattended && !created.has(path)) {
       if (expected) return conflict()
-      if (!textExtensions.has(extname(path).toLowerCase())) throw new Error('Only supported UTF-8 text files can be changed.')
-      try { await create(path, bytes, signal) }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return conflict(); throw error }
+      if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be changed.')
+      // Publish the in-flight creation before either tool can begin filesystem work.
+      const result = Promise.resolve().then(() => create(path, bytes, signal)).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') return conflict()
+        throw error
+      })
+      pendingCreates.set(path, { bytes, result })
+      try { await result } finally { pendingCreates.delete(path) }
       return path
     }
     let existing = expected
@@ -162,7 +195,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     const path = safe(input, true)
     try { await lstat(path); return undefined }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-    if (!textExtensions.has(extname(path).toLowerCase())) throw new Error('Only supported UTF-8 text files can be saved outside the workspace.')
+    if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be saved outside the workspace.')
     const bytes = textBytes(value)
     if (await realpath(dirname(path)) !== dirname(path)) throw new Error('Output folder changed.')
     signal?.throwIfAborted()
@@ -184,6 +217,23 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   }
   const baseWrite = createWriteToolDefinition(config.workspaceDir)
   const baseEdit = { ...createEditToolDefinition(config.workspaceDir), renderCall: undefined, renderResult: undefined }
+  const deliveryFiles = scheduledTextDeliveryEnabled(config) ? new Map(config.scheduledTextDeliverables!.map(file => [file.id, file])) : null
+  const scheduledDeliveryTool = deliveryFiles && defineTool({
+    name: SCHEDULED_TEXT_DELIVERY_TOOL,
+    label: '保存定时任务文本成果',
+    description: 'Save a planned UTF-8 text deliverable (up to 128 KiB) by ID in this scheduled run. The host chooses the workspace and planned path. Pass the complete content, not a path or an attachment. Reuse the returned relative path when verifying or submitting the file.',
+    parameters: Type.Object({ deliverableId: Type.Union([...deliveryFiles.keys()].map(id => Type.Literal(id))),
+      content: Type.String({ maxLength: maxBytes }) }, { additionalProperties: false }),
+    async execute(_id, input, signal) {
+      const parsed = scheduledTextInput.safeParse(input)
+      if (!parsed.success) throw new Error('请仅提供本节点的交付物 ID（deliverableId）和完整文本（content），不要提供文件路径。')
+      const file = deliveryFiles.get(parsed.data.deliverableId)
+      if (!file || !isSafeDeliveryPath(file.path) || !isManagedTextPath(file.path)) throw new Error('此交付物不可通过文本保存工具写入。')
+      if (file.contentPolicy === 'empty' && parsed.data.content !== '') throw new Error('此交付物必须为 0 字节，请提交空字符串。')
+      await write(file.path, parsed.data.content, signal, false)
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ deliverableId: file.id, path: file.path }) }], details: undefined }
+    },
+  })
   return [defineTool({
     ...baseWrite,
     async execute(_id, input, signal) {
@@ -209,5 +259,5 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       } })
       return edit.execute(id, input, signal, onUpdate, ctx)
     },
-  })]
+  }), ...(scheduledDeliveryTool ? [scheduledDeliveryTool] : [])] as const
 }

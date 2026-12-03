@@ -80,6 +80,9 @@ export function deliveryPathKey(path: string): string { return path.replace(/\\/
 
 type PlannedDelivery = NonNullable<ArrangementNode['deliverables']>[number]
 
+export const SCHEDULED_TEXT_DELIVERY_TOOL = 'save_scheduled_text_deliverable'
+export type ScheduledTextDeliverable = Pick<PlannedDelivery, 'id' | 'path' | 'contentPolicy'>
+
 export function usesActualDeliveryFilename(file: PlannedDelivery, scheduled: boolean): boolean {
   return scheduled && file.artifact?.kind !== 'image' && file.artifact?.kind !== 'video'
 }

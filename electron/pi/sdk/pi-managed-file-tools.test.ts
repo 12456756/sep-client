@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -119,6 +119,124 @@ test('unattended writes reject existing files, even identical bytes, and report 
   await save('new.md', 'final')
   assert.equal(await readFile(join(workspaceDir, 'new.md'), 'utf8'), 'final')
 })
+
+test('scheduled text delivery resolves only the current node’s ID to its planned relative path', async t => {
+  const { root, workspaceDir, config } = await fixture(t)
+  const relativePath = 'reports/测试.txt'
+  config.toolPolicy = runtimeFileToolPolicy(undefined, workspaceDir, { unattended: true })
+  config.scheduledTextDeliverables = [{ id: 'report', path: relativePath }]
+  config.authorizeTool = async () => assert.fail('scheduled workspace creation must not ask for approval')
+  const parentPath = join(root, '测试.txt')
+  await writeFile(parentPath, 'parent content')
+  const [, , tool] = managedFileTools(config)
+  assert.ok(tool)
+  const save = (input: unknown, signal?: AbortSignal) => tool.execute('call', input as never, signal, undefined, {} as never)
+  await assert.rejects(save({ deliverableId: 'other-node', content: 'unauthorized' }), /不可通过文本保存工具/)
+  await assert.rejects(save({ deliverableId: 'report', content: 'override', path: parentPath }), /不要提供文件路径/)
+  await assert.rejects(save({ deliverableId: 'report', content: 'cancelled' }, AbortSignal.abort()), { name: 'AbortError' })
+  await assert.rejects(readFile(join(workspaceDir, relativePath)), { code: 'ENOENT' })
+  const result = await save({ deliverableId: 'report', content: '测试' })
+  assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ deliverableId: 'report', path: relativePath }) }])
+  assert.equal(await readFile(join(workspaceDir, relativePath), 'utf8'), '测试')
+  assert.equal(await readFile(parentPath, 'utf8'), 'parent content')
+  for (const policy of [{ ...config.toolPolicy, unattended: false }, { ...config.toolPolicy, preset: 'read-only' as const },
+    { ...config.toolPolicy, allowedTools: ['read'] }, { ...config.toolPolicy, workspaceDir: root }]) {
+    assert.equal(managedFileTools({ ...config, toolPolicy: policy })[2], undefined)
+  }
+  assert.equal(managedFileTools({ ...config, disableTools: true })[2], undefined)
+})
+
+test('scheduled text delivery keeps the existing no-overwrite and content checks', async t => {
+  const { workspaceDir, config } = await fixture(t)
+  config.toolPolicy = runtimeFileToolPolicy(undefined, workspaceDir, { unattended: true })
+  config.scheduledTextDeliverables = [{ id: 'existing', path: 'existing.txt' }, { id: 'empty', path: 'blank.txt', contentPolicy: 'empty' },
+    { id: 'invalid', path: '../escaped.txt' }, { id: 'binary', path: 'report.docx' }]
+  const [, , tool] = managedFileTools(config)
+  assert.ok(tool)
+  const save = (deliverableId: string, content: string) => tool.execute('call', { deliverableId, content }, undefined, undefined, {} as never)
+  await writeFile(join(workspaceDir, 'existing.txt'), 'original')
+  await assert.rejects(save('existing', 'new content'), /同名文件已存在/)
+  assert.equal(await readFile(join(workspaceDir, 'existing.txt'), 'utf8'), 'original')
+  await assert.rejects(save('empty', '\n'), /0 字节/)
+  await save('empty', '')
+  assert.equal((await readFile(join(workspaceDir, 'blank.txt'))).length, 0)
+  await assert.rejects(save('invalid', 'escape'), /不可通过文本保存工具/)
+  await assert.rejects(save('binary', 'wrong format'), /不可通过文本保存工具/)
+})
+
+async function scheduledWriteFixture(t: TestContext) {
+  const { workspaceDir, config } = await fixture(t)
+  const relativePath = 'reports/测试.txt'
+  const path = join(workspaceDir, relativePath)
+  config.toolPolicy = runtimeFileToolPolicy(undefined, workspaceDir, { unattended: true })
+  config.scheduledTextDeliverables = [{ id: 'report', path: relativePath }]
+  config.authorizeTool = async () => assert.fail('unexpected approval')
+  const conflicts: unknown[] = []
+  config.reportPolicyEvent = (type, data) => { conflicts.push({ type, data }) }
+  const [legacy, , planned] = managedFileTools(config)
+  assert.ok(planned)
+  return { config, path, relativePath, conflicts,
+    save: (content: string, signal?: AbortSignal) => planned.execute('planned', { deliverableId: 'report', content }, signal, undefined, {} as never),
+    legacySave: (content: string) => legacy.execute('legacy', { path, content }, undefined, undefined, {} as never),
+  }
+}
+
+test('parallel scheduled and legacy writes of identical bytes save and register once', async t => {
+  const { config, path, relativePath, conflicts, save, legacySave } = await scheduledWriteFixture(t)
+  const registered: string[] = []
+  config.registerWrittenFile = async written => { registered.push(written) }
+  const content = '完整文本\n'
+  const [planned, legacy] = await Promise.all([save(content), legacySave(content)])
+  assert.deepEqual(planned.content, [{ type: 'text', text: JSON.stringify({ deliverableId: 'report', path: relativePath }) }])
+  assert.deepEqual(legacy.content, [{ type: 'text', text: `File saved: ${path}` }])
+  assert.equal(await readFile(path, 'utf8'), content)
+  assert.deepEqual(registered, [path])
+  assert.deepEqual(conflicts, [])
+})
+
+test('parallel writes of different bytes remain a scheduled conflict', async t => {
+  const { config, path, conflicts, save } = await scheduledWriteFixture(t)
+  const registered: string[] = []
+  config.registerWrittenFile = async written => { registered.push(written) }
+  const first = save('first')
+  await Promise.all([first, assert.rejects(save('second'), /同名文件已存在/)])
+  assert.equal(await readFile(path, 'utf8'), 'first')
+  assert.deepEqual(registered, [path])
+  assert.deepEqual(conflicts, [{ type: 'tool_call_blocked', data: { reason: 'scheduled-file-exists' } }])
+})
+
+for (const outcome of ['cancelled', 'registration failed', 'file replaced'] as const) {
+  test(`an in-flight scheduled duplicate cannot reuse a ${outcome} write`, async t => {
+    const { config, path, conflicts, save } = await scheduledWriteFixture(t)
+    let started!: () => void
+    let release!: () => void
+    const registering = new Promise<void>(resolve => { started = resolve })
+    const finishRegistration = new Promise<void>(resolve => { release = resolve })
+    const failure = new Error('registration failed')
+    config.registerWrittenFile = async () => {
+      started()
+      await finishRegistration
+      if (outcome === 'registration failed') throw failure
+    }
+    const first = save('same')
+    const firstSettled = outcome === 'registration failed' ? assert.rejects(first, failure) : first
+    await Promise.race([registering, first])
+    const controller = new AbortController()
+    const duplicate = save('same', controller.signal)
+    const duplicateRejected = assert.rejects(duplicate, outcome === 'registration failed' ? failure
+      : outcome === 'cancelled' ? { name: 'AbortError' } : /同名文件已存在/)
+    try {
+      if (outcome === 'cancelled') controller.abort()
+      if (outcome === 'file replaced') {
+        await rename(path, path + '.old')
+        await writeFile(path, 'same')
+      }
+    } finally { release() }
+    await Promise.all([firstSettled, duplicateRejected])
+    if (outcome === 'registration failed') await assert.rejects(save('same'), /同名文件已存在/)
+    assert.deepEqual(conflicts, outcome === 'cancelled' ? [] : [{ type: 'tool_call_blocked', data: { reason: 'scheduled-file-exists' } }])
+  })
+}
 
 test('a new file can be created and revised in the same run without approving a pre-existing file', async t => {
   const { workspaceDir, config } = await fixture(t)

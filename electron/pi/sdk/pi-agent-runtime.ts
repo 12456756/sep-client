@@ -90,6 +90,8 @@ export interface PiAgentSessionConfig {
   scheduledTools?: import('../../domain/connectors').ScheduledToolExecution
   /** 任务级策略；缺省表示兼容旧的普通任务审批行为。 */
   toolPolicy?: import('../../../pi-extension/guard').ToolPolicy
+  /** Host-owned, resolved delivery paths for this scheduled node only. */
+  scheduledTextDeliverables?: readonly import('../../domain/arrangement-delivery').ScheduledTextDeliverable[]
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
   /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
   isolatedTextOnly?: boolean

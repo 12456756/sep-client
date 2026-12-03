@@ -52,6 +52,7 @@ export interface PiTaskWorkerContext {
   fixedSystemPrompt?: string
   arrangementNodeId?: string
   toolPolicy?: PiAgentSessionConfig['toolPolicy']
+  scheduledTextDeliverables?: PiAgentSessionConfig['scheduledTextDeliverables']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
   disableTools?: boolean
   disablePython?: boolean
@@ -205,6 +206,7 @@ export class PiTaskWorker {
           return progress
         } : undefined,
         toolPolicy: this.context.toolPolicy,
+        scheduledTextDeliverables: this.context.scheduledTextDeliverables,
         registerWrittenFile: this.context.registerWrittenFile,
         disableTools: this.context.disableTools,
         isolatedTextOnly: this.context.isolatedTextOnly,
