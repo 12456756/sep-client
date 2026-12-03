@@ -1,7 +1,9 @@
 /* global document, window, innerWidth */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -13,6 +15,7 @@ const directory = await realpath(await mkdtemp(join(tmpdir(), 'sep-result-electr
 const screenshotDirectory = process.env.SEP_RESULT_TEST_OUTPUT || join(directory, 'screenshots')
 let electron
 let server
+let listener
 const errors = []
 const loadFailures = []
 let reactUrl = ''
@@ -44,8 +47,14 @@ async function assertImageCopy(image, copy) {
 try {
   await build({ entryPoints: ['scripts/fixtures/result-files-main.ts'], bundle: true, platform: 'node', format: 'cjs',
     external: ['electron'], outfile: join(directory, 'main.cjs'), logLevel: 'silent' })
+  // Vite 5 treats port 0 as its default port. Let Node allocate a loopback port instead.
+  listener = createHttpServer()
+  listener.listen(0, '127.0.0.1')
+  await once(listener, 'listening')
+  const address = listener.address()
+  assert.ok(address && typeof address === 'object')
   server = await createServer({ configFile: 'vite.preview.config.ts', logLevel: 'error', cacheDir: join(directory, 'vite-cache'),
-    server: { port: 0, strictPort: false },
+    server: { middlewareMode: { server: listener }, hmr: { server: listener, port: address.port } },
     plugins: [{ name: 'result-test-page', configureServer(vite) {
       vite.middlewares.use('/__result-test', (_request, response) => {
         response.setHeader('content-type', 'text/html')
@@ -59,9 +68,7 @@ try {
       })
     } }],
   })
-  await server.listen()
-  const address = server.httpServer.address()
-  assert.ok(address && typeof address === 'object')
+  listener.on('request', server.middlewares)
   const origin = `http://127.0.0.1:${address.port}`
   const main = await (await fetch(`${origin}/main.tsx`)).text()
   reactUrl = main.match(/from "([^"]*react\.js[^"]*)"/)[1]
@@ -406,5 +413,6 @@ try {
 } finally {
   await electron?.close()
   await server?.close()
+  if (listener?.listening) await new Promise((done, reject) => listener.close(error => error ? reject(error) : done()))
   await rm(directory, { recursive: true, force: true })
 }
