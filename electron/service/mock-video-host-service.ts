@@ -211,7 +211,7 @@ export class MockVideoHostService {
     const current = await this.task(taskId, signal)
     if (JSON.stringify(current.scope) !== JSON.stringify(scope)) throw new AppError('AUTH_REQUIRED')
     const policy = this.options.policy ? await abortableVideo(this.options.policy(taskId), signal) : undefined
-    if (policy && (policy.preset === 'read-only' || policy.preset !== 'full-local' && !policy.allowedTools.includes(toolName))) throw new AppError('PERMISSION_DENIED')
+    if (policy && (policy.preset === 'read-only' || policy.preset !== 'full-local' && !policy.allowedTools.includes(toolName))) throw new AppError('PERMISSION_DENIED', { details: { stage: 'video-tool-policy' } })
     // Invoke synchronously in the dispatch continuation, not before resolving
     // this promise: even its final await can otherwise invalidate the lease.
     return () => {
@@ -720,7 +720,7 @@ export class MockVideoHostService {
           const currentPolicy = this.options.policy ? await abortableVideo(this.options.policy(taskId), signal) : undefined
           this.assert(scope, epoch, signal)
           if (revision !== this.options.authorizationRevision()) throw new AppError('AUTH_REQUIRED')
-          if (currentPolicy && (currentPolicy.preset === 'read-only' || currentPolicy.preset !== 'full-local' && !currentPolicy.allowedTools.includes(toolName))) throw new AppError('PERMISSION_DENIED')
+          if (currentPolicy && (currentPolicy.preset === 'read-only' || currentPolicy.preset !== 'full-local' && !currentPolicy.allowedTools.includes(toolName))) throw new AppError('PERMISSION_DENIED', { details: { stage: 'video-tool-policy' } })
         }
         await validatePolicy()
         if (run?.assertConversationSubmission && input.parameters.durationSeconds === undefined) throw new AppError('MISSING_SPEC', { details: { field: 'durationSeconds', source: 'client' } })
