@@ -138,7 +138,10 @@ export function VideoJobList({ jobs, busy, onAction, onPreview, onExport, compac
       : mediaJobGenerationLabel(job)
     const generated = ['SUCCEEDED', 'PARTIAL_SUCCEEDED'].includes(job.generationStatus)
     const acceptance = generated ? (job.acceptance ?? (job.error === 'OUTPUT_SPEC_MISMATCH' ? 'mismatched' : undefined)) : undefined
-    const acceptanceLabel = acceptance && { matched: '规格匹配', mismatched: '实际产物与约定规格不一致', unknown: '规格验收尚未确认' }[acceptance]
+    const missingAudio = generated && job.outputs.length > 0 &&
+      (job.requestedSpec?.audio ?? job.parameters.audio) === true && job.actualSpec?.audio === false
+    const acceptanceLabel = missingAudio ? '要求生成音频，但成片没有音轨'
+      : acceptance && { matched: '规格匹配', mismatched: '实际产物与约定规格不一致', unknown: '规格验收尚未确认' }[acceptance]
     const unfinished = ['SUBMITTING', 'QUEUED', 'RUNNING', 'SUBMISSION_UNKNOWN'].includes(job.generationStatus)
     const downloadable = videoJobCanRetrySave(job)
     const retry = generated && downloadable && ['SAVE_FAILED', 'MISSING'].includes(job.saveStatus)

@@ -164,6 +164,12 @@ describe('arrangement planner prompt separation', () => {
     assert.doesNotMatch(ARRANGEMENT_PLANNER_RULES, /上一份输出可能不是合法 JSON|应以程序提供的实际原始输出和错误信息为依据/)
   })
 
+  it('plans voiceover as a user requirement per segment without treating subtitles as audio', () => {
+    assert.match(ARRANGEMENT_PLANNER_RULES, /每个需要口播的生成片段分别设置 requiredSpec\.audio: true 和 parameterSources\.audio: 'user'/)
+    assert.match(ARRANGEMENT_PLANNER_RULES, /明确要求片段无声时填 false.*仅有字幕要求不决定音频规格/)
+    assert.match(ARRANGEMENT_PLANNER_RULES, /逐字稿、屏幕字幕和时间点分开保留.*从该段 00:00 起算/)
+  })
+
   it('keeps the fixed rules synchronized with the approved document', async () => {
     const document = await readFile(new URL('../../prompts/arrangement-planner-prompts.md', import.meta.url), 'utf8')
     const rules = document.slice(document.indexOf('# 硅基员工自动编排规划 Agent')).trim()

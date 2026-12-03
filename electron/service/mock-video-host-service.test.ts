@@ -1300,6 +1300,65 @@ test('V3 tool preserves partial model specifications outside advisory capability
   await host.stopAll()
 })
 
+for (const scenario of [
+  { name: 'defaults omitted audio in a text video tool call', operation: 'text-to-video', modes: [false, true], expected: true, modesOnRetry: [false] },
+  { name: 'defaults omitted audio in a direct image video request', operation: 'image-to-video', modes: [false, true], expected: true },
+  { name: 'preserves explicit silence on an audio-capable profile', operation: 'text-to-video', modes: [false, true], audio: false, expected: false },
+  { name: 'preserves an omitted field when only silent video is advertised', operation: 'text-to-video', modes: [false], expected: undefined, modesOnRetry: [false, true] },
+  { name: 'does not enable audio for an operation without declared support', operation: 'image-to-video', modes: [false, true], textOnly: true, expected: undefined },
+] as const) test(`V3 ${scenario.name}`, async t => {
+  const f = await realSetup()
+  const wire = sepRuntimeV3Fixture('video')
+  const configureAudio = (modes: readonly boolean[]) => {
+    const profile = wire.profiles[0]!
+    const { parameters } = profile
+    assert.ok('audio' in parameters && parameters.audio)
+    const audio = { ...parameters.audio, values: [...modes], operations: 'textOnly' in scenario ? ['text-to-video'] : parameters.audio.operations }
+    f.state.runtime = videoRuntimeSchema.parse({ ...wire, profiles: [{ ...profile, parameters: { ...parameters, audio } }] })
+  }
+  configureAudio(scenario.modes)
+  const quoted: Array<Omit<VideoRequest, 'quoteId' | 'clientRequestId'>> = [], submitted: VideoRequest[] = []
+  const host = new MockVideoHostService({ ...f.options, gateway: () => ({ ...f.options.gateway(scope),
+    quote: async request => {
+      quoted.push(request)
+      return { protocolVersion: 3, specRevision: 1, effectiveSpec: request.requestedSpec, quoteId: 'audio-quote',
+        requestHash: 'a'.repeat(64), expiresAt: Date.now() + 60_000, status: 'quoted', amount: '0.900000', currency: 'CNY' }
+    },
+    submit: async request => {
+      submitted.push(request)
+      return videoReceiptSchema.parse({ ...fixture.receipt, mock: false, protocolVersion: 3, specRevision: 1, effectiveSpec: request.requestedSpec,
+        billingStatus: 'RESERVED', receiptId: 'audio-receipt', clientRequestId: request.clientRequestId,
+        profileId: request.profileId, configVersion: request.configVersion, operation: request.operation })
+    },
+  }) })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const requestedSpec = { durationSeconds: 4, resolution: '720p', ...('audio' in scenario ? { audio: scenario.audio } : {}) }
+  const request = { creativeBrief: 'Product narration', protocolVersion: 3 as const, specRevision: 1,
+    parameterSources: { durationSeconds: 'user' as const, ...('audio' in scenario ? { audio: 'user' as const } : {}) }, requestedSpec }
+  const run = { runId: 'audio-run' }
+  const generate = () => scenario.operation === 'image-to-video'
+    ? host.generate('task-a', { ...request, profileId: 'video_example', operation: scenario.operation, localAssetIds: ['asset-a'], parameters: requestedSpec }, undefined, run)
+    : host.generateTool('task-a', 'video_generate', request, undefined, run)
+  const job = await generate()
+  const expectedSpec = { durationSeconds: 4, resolution: '720p', ...(scenario.expected === undefined ? {} : { audio: scenario.expected }) }
+  assert.deepEqual(job.requestedSpec, expectedSpec)
+  assert.deepEqual(job.effectiveSpec, expectedSpec)
+  const stored = await f.store.getJob(scope, 'task-a', job.jobId)
+  for (const stage of [quoted[0], submitted[0], stored?.request]) {
+    assert.deepEqual(stage?.requestedSpec, expectedSpec)
+    assert.deepEqual(stage?.parameters, expectedSpec)
+    const source = stage?.parameterSources?.audio
+    if (scenario.expected === true) assert.equal(typeof source === 'object' && source.source, 'model')
+    else assert.equal(source, scenario.expected === false ? 'user' : undefined)
+  }
+  if (scenario.modesOnRetry) {
+    configureAudio(scenario.modesOnRetry)
+    assert.equal((await generate()).jobId, job.jobId)
+  }
+  assert.equal(quoted.length, 1)
+  assert.equal(submitted.length, 1)
+})
+
 test('legacy video tools require complete explicit specifications and reject V3 negotiation', async () => {
   const f = await setup()
   const raw = { creativeBrief: 'make a video', localAssetIds: ['asset-a'] }

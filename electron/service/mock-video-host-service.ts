@@ -50,6 +50,20 @@ function videoBriefWithMode(operation: VideoGenerationInput['operation'], brief:
   return brief.startsWith(prefix) ? brief : prefix + brief
 }
 
+const defaultAudioDecision = 'Client default: enable audio when supported'
+
+function withDefaultVideoAudio(input: VideoGenerationInput, runtime: VideoRuntime): VideoGenerationInput {
+  if (input.protocolVersion !== 3 || runtime.protocolVersion !== 3 || !input.requestedSpec ||
+    input.requestedSpec.audio !== undefined || input.parameterSources?.audio !== undefined) return input
+  const profile = runtime.profiles.find(candidate => candidate.profileId === input.profileId && candidate.operations.includes(input.operation))
+  if (!profile || !videoAllowedAudioModes(runtime, profile).includes(true)) return input
+  const audio = profile.parameters?.audio
+  if (audio && (audio.support !== 'supported' || !audio.operations.includes(input.operation))) return input
+  const spec = { ...input.requestedSpec, audio: true }
+  return { ...input, parameters: spec, requestedSpec: spec,
+    parameterSources: { ...input.parameterSources, audio: { source: 'model', decisionRef: defaultAudioDecision } } }
+}
+
 export interface MockVideoHostGateway extends VideoGatewayPort {
   uploadReference(bytes: Uint8Array, signal: AbortSignal): Promise<z.infer<typeof videoReferenceSchema>>
   uploadVideoReference?(input: { file: Blob; sha256: string; profileId: string; configVersion: string }, signal: AbortSignal, onProgress?: (percent: number) => void): Promise<UploadedVideoReference>
@@ -652,7 +666,8 @@ export class MockVideoHostService {
       const referenceKeys: string[] = []
       try {
         const { scope, epoch, runtime, context } = await this.binding(taskId, signal)
-        const input = videoGenerationInputSchema.parse(resolve(runtime))
+        const original = videoGenerationInputSchema.parse(resolve(runtime))
+        const input = withDefaultVideoAudio(original, runtime)
         const localReferences = input.operation === 'video-to-video' ? input.localVideoAssetIds! : input.localAssetIds
         for (const id of input.localVideoAssetIds ?? []) {
           const key = this.referenceLockKey(scope, taskId, id)
@@ -666,9 +681,17 @@ export class MockVideoHostService {
         const runId = run?.runId ?? randomUUID()
         // Tool retries in one run must observe the original durable job. This
         // avoids a second quote/submit after a successful response was lost.
+        const sameParameters = (request: LocalVideoJob['request']) => {
+          if (mediaSpecsEqual(request.parameters, input.parameters) || mediaSpecsEqual(request.parameters, original.parameters)) return true
+          const source = request.parameterSources?.audio
+          // A previously applied default remains replayable even if capability hints change.
+          return original.protocolVersion === 3 && original.parameters.audio === undefined && request.parameters.audio === true &&
+            typeof source === 'object' && source.source === 'model' && source.decisionRef === defaultAudioDecision &&
+            mediaSpecsEqual({ ...request.parameters, audio: undefined }, original.parameters)
+        }
         const sameRequest = (job: LocalVideoJob) => job.request.operation === input.operation && job.request.profileId === input.profileId &&
           briefForRequest(job.request.creativeBrief) === creativeBrief && job.request.specRevision === input.specRevision &&
-          mediaSpecsEqual(job.request.parameters, input.parameters) &&
+          sameParameters(job.request) &&
           (job.localReferenceIds ? job.localReferenceIds.length === localReferences.length && job.localReferenceIds.every((id, index) => id === localReferences[index])
             : job.request.referenceIds.length === localReferences.length && input.operation !== 'video-to-video')
         const duplicate = jobs.find(job => job.taskId === taskId && job.runId === runId && !videoSubmissionRejected(job) &&

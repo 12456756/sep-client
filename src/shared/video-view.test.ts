@@ -311,6 +311,30 @@ test('definitive business rejection shows its cause without recovery or regenera
   assert.doesNotMatch(html, /生成失败|恢复跟踪|重新保存|重新生成|提交结果不明|Video job reported/)
 })
 
+test('only confirmed missing audio on a requested result gets a specific acceptance label', () => {
+  const missing = /要求生成音频，但成片没有音轨/
+  const base = job({ generationStatus: 'SUCCEEDED', trackingStatus: 'STOPPED', saveStatus: 'SAVED',
+    outputs: [output], savedOutputIds: [output.outputId], protocolVersion: 3, specRevision: 1,
+    parameters: { audio: true }, requestedSpec: { audio: true }, acceptance: 'mismatched', actualSpec: { audio: false } })
+  for (const presentation of ['full', 'results'] as const) {
+    const renderJob = (patch: Partial<VideoJobView> = {}) => panel({ presentation, view: { mock: true, runtime, jobs: [{ ...base, ...patch }] } })
+    assert.match(renderJob(), missing)
+    const partial = renderJob({ generationStatus: 'PARTIAL_SUCCEEDED' })
+    assert.match(partial, missing)
+    assert.match(partial, /预览|导出/)
+    for (const patch of [
+      { actualSpec: { audio: true } },
+      { actualSpec: {}, acceptance: 'unknown' as const },
+      { requestedSpec: { audio: false }, parameters: { audio: false } },
+      { requestedSpec: {}, parameters: {} },
+      { outputs: [] },
+      { generationStatus: 'RUNNING' as const },
+    ]) assert.doesNotMatch(renderJob(patch), missing)
+    assert.match(renderJob({ actualSpec: {}, acceptance: 'unknown' }), /规格验收尚未确认/)
+    assert.match(renderJob({ actualSpec: { audio: true } }), /实际产物与约定规格不一致/)
+  }
+})
+
 function realJobs(patch: Partial<VideoJobView>): string {
   return panel({ view: { mock: false, runtime: { ...runtime, executionMode: 'real' }, jobs: [job({
     billingStatus: 'NOT_RESERVED', ...patch,
