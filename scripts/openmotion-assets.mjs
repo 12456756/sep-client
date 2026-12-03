@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
-const targets = ['win-x64', 'mac-x64', 'mac-arm64']
+export const openMotionTargets = Object.freeze(['win-x64', 'mac-x64', 'mac-arm64'])
 const hex = /^[0-9a-f]{64}$/
 const maxFiles = 20_000
 const maxBytes = 1024 ** 3
@@ -20,7 +20,7 @@ const exec = promisify(execFile)
 function targetFor({ electronPlatformName, arch }) {
   const cpu = typeof arch === 'string' ? arch : { 1: 'x64', 3: 'arm64' }[arch]
   const target = `${electronPlatformName === 'darwin' ? 'mac' : electronPlatformName === 'win32' ? 'win' : 'unsupported'}-${cpu}`
-  return targets.includes(target) ? target : undefined
+  return openMotionTargets.includes(target) ? target : undefined
 }
 
 function executablePaths(target) {
@@ -55,7 +55,7 @@ function validPath(path) {
     !/[<>:"|?*\\]|[. ]$|^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/iu.test(part))
 }
 
-async function sha256(path) {
+export async function sha256(path) {
   const hash = createHash('sha256')
   for await (const chunk of createReadStream(path)) hash.update(chunk)
   return hash.digest('hex')
@@ -102,7 +102,7 @@ async function validateContents(root, target, entries) {
 }
 
 export async function recordOpenMotionBundle(directory, target) {
-  if (!isAbsolute(directory) || !targets.includes(target)) throw new Error('Use an absolute OpenMotion bundle path and a supported target')
+  if (!isAbsolute(directory) || !openMotionTargets.includes(target)) throw new Error('Use an absolute OpenMotion bundle path and a supported target')
   const root = await realpath(directory)
   const entries = await scan(root, false)
   await validateContents(root, target, entries)
@@ -116,7 +116,8 @@ async function verify(root, target, digest, staged = false) {
   const info = await lstat(path)
   if (!info.isFile() || info.nlink !== 1 || info.size > 4 * 1024 ** 2) throw new Error('Invalid OpenMotion manifest file')
   const bytes = await readFile(path)
-  if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error(`OpenMotion manifest SHA-256 mismatch: ${target}`)
+  const actualDigest = createHash('sha256').update(bytes).digest('hex')
+  if (digest !== undefined && actualDigest !== digest) throw new Error(`OpenMotion manifest SHA-256 mismatch: ${target}`)
   const receipt = JSON.parse(bytes)
   if (receipt?.schema !== 1 || receipt.target !== target || !Array.isArray(receipt.files) || receipt.files.length > maxFiles) {
     throw new Error(`Invalid OpenMotion manifest or architecture: ${target}`)
@@ -133,7 +134,12 @@ async function verify(root, target, digest, staged = false) {
   await validateContents(root, target, entries)
   if (staged && (!(await lstat(join(root, guard))).isFile() ||
     await sha256(join(root, guard)) !== await sha256(guardSource))) throw new Error('OpenMotion renderer guard mismatch')
-  return entries
+  return { entries, digest: actualDigest }
+}
+
+export async function verifyOpenMotionReleaseBundle(root, target) {
+  if (!openMotionTargets.includes(target) || !isAbsolute(root)) throw new Error('Use an absolute OpenMotion bundle path and a supported target')
+  return (await verify(root, target)).digest
 }
 
 async function bundle(context, env, fullCheck) {
@@ -145,7 +151,7 @@ async function bundle(context, env, fullCheck) {
   const path = join(await realpath(source), target)
   const root = await realpath(path)
   if (path !== root) throw new Error('An OpenMotion bundle must not redirect outside the build inputs')
-  const entries = await verify(root, target, digest)
+  const { entries } = await verify(root, target, digest)
   return fullCheck ? { target, digest, root, entries } : undefined
 }
 
