@@ -167,7 +167,6 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
         <div className="feedback-copy">
           <Dialog.Title className="feedback-title">连接个人微信 ClawBot</Dialog.Title>
           <Dialog.Description className="feedback-description">绑定后会新建一个普通会话。此微信账号可使用该会话授权的工具、文件和已启用的连接器。原有审批仍然有效。</Dialog.Description>
-          <p className="feedback-description"><strong>首次发送：</strong>绑定成功后，请在手机微信的 ClawBot 聊天里发一条消息（例如「你好」）。CSEP 收到后才能向该聊天发送消息和附件，无需每次都先发。</p>
           {progress ? <p className="wechat-scan-status" role="status">{progressText[progress.state]}</p> : null}
           {waiting && qrImage ? <img className="wechat-qr" src={qrImage} alt="微信绑定二维码" /> : null}
           {waiting && display?.hasBackupLink ? <button className="ent-btn ghost" type="button" onClick={() => { void backup() }}><ExternalLink size={14} aria-hidden />打开备用链接</button> : null}
@@ -176,6 +175,7 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
           </form> : null}
           {progress?.state === 'awaiting_consent' ? <>
             <p>请在手机微信上核对刚才授权的账号。</p>
+            <p className="feedback-description"><strong>首次发送：</strong>绑定成功后，请在手机微信的 ClawBot 聊天里发一条消息（例如「你好」）。CSEP 收到后才能向该聊天发送消息和附件，无需每次都先发。</p>
             <label className="feedback-field">回复模型<select disabled={busy || !models?.length} value={modelId} onChange={event => setModelId(event.target.value)}>
               <option value="">{!models ? '正在加载模型…' : models.length ? '请选择模型' : '没有可选模型'}</option>
               {models?.map(model => <option key={model.modelId} value={model.modelId}>{model.displayName}{model.vision === true ? '（支持识图）' : ''}</option>)}
