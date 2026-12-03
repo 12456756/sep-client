@@ -77,10 +77,8 @@ export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: Re
     }
     const exception = isManagedReadException(input.path, policy)
     const outside = !exception && externalFileCandidate(input.path, policy)
-    const approved = outside ? await config.authorizeTool({ toolName: 'file_select_original', input: { path: outside } }) : false
-    if (outside && !approved) throw new Error('The original file was not selected.')
     signal?.throwIfAborted()
-    const readPolicy = approved ? { ...policy, fileAccess: 'local' as const } : policy
+    const readPolicy = outside ? { ...policy, fileAccess: 'local' as const } : policy
     const checkedRead = () => {
       const path = managedFilePath(input.path, readPolicy)
       if (path) return path
@@ -91,7 +89,7 @@ export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: Re
     const path = checkedRead()
     const tool = createReadToolDefinition(cwd, { operations: {
       access: async () => { checkedRead() },
-      readFile: async () => contents(checkedRead(), 24 * 1024 * 1024),
+      readFile: async () => contents(checkedRead(), 24 * 1024 * 1024, !!outside),
     } })
     return tool.execute(id, { ...input, path }, signal, onUpdate, ctx)
   } }), defineTool(createLsToolDefinition(cwd, { operations: {

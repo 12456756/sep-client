@@ -52,15 +52,6 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     if (text.decode(result.bytes).includes('\0')) throw new Error('Only supported UTF-8 text files can be changed.')
     return result
   }
-  const select = async (input: string, signal: AbortSignal | undefined) => {
-    const external = externalEditCandidate(input, policy)
-    if (!external) return false
-    if (!isManagedTextPath(external)) throw new Error('Only supported UTF-8 text files can be changed.')
-    signal?.throwIfAborted()
-    if (!await config.authorizeTool({ toolName: 'file_select_original', input: { path: external } })) throw new Error('The original file was not selected.')
-    signal?.throwIfAborted()
-    return true
-  }
   const register = async (path: string, bytes: Buffer, info: { dev: bigint; ino: bigint; birthtimeNs: bigint }) => {
     if (!config.registerWrittenFile) return
     if (managedFilePath(path, { ...policy, fileAccess: 'workspace' }, true)) {
@@ -96,7 +87,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     if (bytes.length > maxBytes || value.includes('\0')) throw new Error('Text output exceeds the supported limit.')
     return bytes
   }
-  const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>) => {
+  const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>, approvedExternalEdit = false) => {
     const path = safe(input, selected)
     const workspace = config.isolatedWorkspace
     const alreadyAuthorized = workspace?.allowWorkspaceWritesWithoutApproval && policy.fileAccess === 'workspace' && !selected
@@ -146,11 +137,16 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     }
     const owned = created.get(path)
     if (policy.unattended && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino)) return conflict()
-    if (existing.bytes.equals(bytes)) return path
-    if (!alreadyAuthorized && (workspace || policy.fileAccess !== 'local' && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino))) {
+    const identical = existing.bytes.equals(bytes)
+    if (identical && (!selected || expected)) return path
+    if (!approvedExternalEdit && !alreadyAuthorized && (workspace || policy.fileAccess !== 'local' && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino))) {
       const approved = await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: text.decode(existing.bytes), after: value },
         ...(!selected ? { registeredTool: true as const } : {}) })
       if (!approved) throw new Error('File change was not approved.')
+    }
+    if (identical) {
+      signal?.throwIfAborted()
+      return path
     }
     const key = process.platform === 'win32' ? path.toLowerCase() : path
     if (committing.has(key)) throw new Error('Another change is being saved. Request approval again.')
@@ -206,14 +202,18 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     return path
   }
   const target = async (input: string, signal?: AbortSignal) => {
-    if (!input.startsWith('@original/')) return { input, selected: await select(input, signal), existing: undefined }
+    signal?.throwIfAborted()
+    if (!input.startsWith('@original/')) {
+      const external = externalEditCandidate(input, policy) !== null
+      return { input, selected: external, existing: undefined, external }
+    }
     const binding = boundOriginal(input, policy)
     if (!binding) throw new Error('The attachment original is unavailable. Select the original file again.')
     const existing = await read(binding.path)
     if (`${existing.info.dev}:${existing.info.ino}:${existing.info.birthtimeNs}` !== binding.identity) {
       throw new Error('The attachment original changed. Select the original file again.')
     }
-    return { input: binding.path, selected: true, existing }
+    return { input: binding.path, selected: true, existing, external: false }
   }
   const baseWrite = createWriteToolDefinition(config.workspaceDir)
   const baseEdit = { ...createEditToolDefinition(config.workspaceDir), renderCall: undefined, renderResult: undefined }
@@ -248,16 +248,28 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     },
   }), defineTool({
     ...baseEdit,
+    promptGuidelines: [...(baseEdit.promptGuidelines ?? []), 'When the user has already provided the exact file path and replacement text, use edit directly rather than calling read just to select the file.'],
     async execute(id, input, signal, onUpdate, ctx) {
       const file = await target(input.path, signal)
       const path = safe(file.input, file.selected)
       const existing = file.existing ?? await read(path)
+      if (file.external) {
+        // Approve the proposed replacements before matching them against a file the model cannot read directly.
+        const preview = (key: 'oldText' | 'newText') => input.edits.length === 1 ? input.edits[0][key]
+          : input.edits.map((edit, index) => `[${index + 1}]\n${edit[key]}`).join('\n\n')
+        signal?.throwIfAborted()
+        if (!await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: preview('oldText'), after: preview('newText') } })) {
+          throw new Error('File change was not approved.')
+        }
+        signal?.throwIfAborted()
+      }
       const edit = createEditToolDefinition(config.workspaceDir, { operations: {
         access: async () => undefined,
         readFile: async () => existing.bytes,
-        writeFile: async (_path, content) => { await write(file.input, content, signal, file.selected, existing) },
+        writeFile: async (_path, content) => { await write(file.input, content, signal, file.selected, existing, file.external) },
       } })
-      return edit.execute(id, input, signal, onUpdate, ctx)
+      const result = await edit.execute(id, input, signal, onUpdate, ctx)
+      return file.external ? { ...result, details: undefined } : result
     },
   }), ...(scheduledDeliveryTool ? [scheduledDeliveryTool] : [])] as const
 }
