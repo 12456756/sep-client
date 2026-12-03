@@ -17,7 +17,8 @@ export function ResultFilesHarness() {
   const search = new URLSearchParams(window.location.search)
   const replay = search.get('replay')
   const empty = search.has('empty')
-  const conversation = search.has('conversation') || replay !== null || empty
+  const localMotion = search.has('local-motion')
+  const conversation = search.has('conversation') || replay !== null || empty || localMotion
   const work: WorkItem = {
     id: 'results-test', title: '商品主图与展示视频', goal: '制作商品主图与展示视频', kind: 'flow',
     workType: { state: 'resolved', kind: 'arrangement' }, status: 'completed', progress: 100,
@@ -27,9 +28,15 @@ export function ResultFilesHarness() {
     stopReason: null, workDir: null,
     arrangementExecution: { activeRunId: null, status: 'completed', updatedAt: 2, nodes: [] },
   }
-  const item: WorkItem = conversation ? { ...work, id: replay ? `conversation-replay-${replay}` : empty ? 'conversation-empty' : 'conversation-test', kind: 'conversation',
+  const item: WorkItem = conversation ? { ...work, id: replay ? `conversation-replay-${replay}` : empty ? 'conversation-empty' : localMotion ? 'conversation-motion-test' : 'conversation-test', kind: 'conversation',
     ...(replay ? { status: 'failed', stopReason: '工作运行失败，请重试' } as const : {}),
-    workType: { state: 'resolved', kind: 'conversation' }, deliverables: [], arrangementExecution: undefined } : work
+    workType: { state: 'resolved', kind: 'conversation' }, deliverables: [], arrangementExecution: undefined,
+    ...(localMotion ? {
+      deliverables: [{ id: 'conversation-motion-test-file-0', name: 'motion-preview.mp4', format: 'mp4', path: 'motion-preview.mp4', note: '' }],
+      messages: [{ id: 'motion-reply', role: 'employee', runId: 'motion-run', content: '样片已保存。', createdAt: 2 }],
+      conversationFileDeliveries: [{ runId: 'motion-run', callId: 'motion-call', fileIndexes: [0] }],
+    } : {}),
+  } : work
   const workspace = { works: [item], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'result-test' } as unknown as EnterpriseWorkspace
   return <FeedbackProvider><main className={`ent-shell${search.has('dark') ? ' dark' : ''}`} style={{ height: '100dvh' }}><div className="ent-work-hub" style={{ flex: 1, minWidth: 0 }}>
     <WorkDetailPage workspace={workspace} workId={item.id} />

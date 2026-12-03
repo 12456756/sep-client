@@ -21,7 +21,7 @@ import { requireScope, type ScopeSource } from './scope-guard'
 export interface ConversationMediaServiceOptions {
   scope: ScopeSource
   images: Pick<MediaStorePort, 'listAssets' | 'getAsset'> & Partial<Pick<MediaStore, 'importReference'>>
-  videos?: Pick<VideoStore, 'verifiedAssetPath'>
+  videos?: Pick<VideoStore, 'getAsset' | 'verifiedAssetPath'>
   videoReferences?: Pick<VideoReferenceStore, 'importBound'> & Pick<VideoReferencePort, 'bindAttachment'>
   assets: Pick<ArrangementMediaAssetsPort, 'attachmentReference' | 'reference'>
   media: Pick<MediaRunPort, 'waitForRun'>
@@ -80,12 +80,13 @@ export class ConversationMediaService implements ConversationMediaPort {
       }
     }
     const generated = new Map<string, MediaReferenceSource>()
+    const originals = new Map([...(input.historicalAttachments ?? []), ...input.attachments].map(item => [item.attachmentId, item]))
     const subscriptionId = input.subscriptionId ?? task.subscriptionId
     const videoScope = subscriptionId ? { ...scope, subscriptionId } : undefined
     const reference = async (id: string, signal: AbortSignal): Promise<string> => {
       signal.throwIfAborted()
       await check()
-      if (id.startsWith('path_')) {
+      if (id.startsWith('path_') || (id.startsWith('local_') && input.localMedia)) {
         const local = await input.localMedia?.resolveInput(id, signal)
         if (!local?.readPath || !this.options.images.importReference) throw new AppError('NOT_FOUND')
         if (!['image/png', 'image/jpeg', 'image/webp'].includes(local.mediaType) || local.byteLength > MAX_REFERENCE_IMAGE_UPLOAD_BYTES) throw new AppError('INVALID_ARGUMENT')
@@ -180,7 +181,8 @@ export class ConversationMediaService implements ConversationMediaPort {
       const sources: Array<{ path: string; name: string; sha256: string }> = []
       for (const id of ids) {
         if (id.startsWith('vref_')) continue
-        let item = await input.localMedia?.resolveInput(id, signal)
+        const original = originals.get(id)
+        let item = await input.localMedia?.resolveInput(id, signal) ?? (original && await input.resolveAttachment?.(original))
         const saved = !item && history.find(asset => asset.source.attachmentId === id)
         if (saved && store) item = { ...saved.source, readPath: await store.verifiedAssetPath(videoScope, input.taskId, saved.jobId, saved.outputId) }
         await check()
@@ -193,6 +195,28 @@ export class ConversationMediaService implements ConversationMediaPort {
       await check()
       let ordinal = 0
       return { ...parsed, profileId: profile.profileId, localVideoAssetIds: ids.map(id => id.startsWith('vref_') ? id : imported[ordinal++]!.localAssetId) }
+    }
+    const registerVideoOutputs = async (result: unknown, signal: AbortSignal): Promise<unknown> => {
+      const local = input.localMedia
+      if (!local || !videoScope || !store) return result
+      const job = z.object({ jobId: z.string(), taskId: z.string(), savedOutputIds: z.array(z.string()).max(4) }).passthrough().safeParse(result)
+      if (!job.success || job.data.taskId !== input.taskId) return result
+      const { jobId, savedOutputIds } = job.data
+      const chainAssetIds: string[] = []
+      for (const outputId of savedOutputIds) {
+        const read = async (bounded: AbortSignal): Promise<ResolvedAttachmentInput | undefined> => {
+          bounded.throwIfAborted(); await check()
+          const asset = await store.getAsset(videoScope, input.taskId, jobId, outputId)
+          const output = asset?.status === 'SAVED' && videoOutputInput(jobId, asset.output)
+          if (!output) return undefined
+          const readPath = await store.verifiedAssetPath(videoScope, input.taskId, jobId, outputId)
+          bounded.throwIfAborted(); await check()
+          return { ...output, readPath }
+        }
+        const saved = await read(signal)
+        if (saved) { local.addSavedInput(saved, read); chainAssetIds.push(saved.attachmentId) }
+      }
+      return { ...job.data, chainAssetIds }
     }
     return {
       media: media ? { names: media.names, execute: async (name, raw, parent) => {
@@ -259,7 +283,7 @@ export class ConversationMediaService implements ConversationMediaPort {
         const result = await video.execute(name, args, signal)
         signal.throwIfAborted()
         await check()
-        if (!query || query.jobId) return result
+        if (!query || query.jobId) return registerVideoOutputs(result, signal)
         const view = z.object({ referenceAssets: z.array(z.object({ localAssetId: z.string(), status: z.string() }).passthrough()).optional(),
           referenceVideos: z.array(videoReferenceViewSchema).optional() }).passthrough().parse(result)
         const available = new Set(view.referenceAssets?.filter(asset => asset.status === 'SAVED').map(asset => asset.localAssetId))

@@ -46,6 +46,18 @@ jobs:
         if: inputs.rebuild && (inputs.publish != true || inputs.transfer != 'server-pull')
         run: exit 1
       - uses: actions/checkout@v4
+      - name: Require pinned OpenMotion release inputs
+        shell: bash
+        env:
+          ASSET_RUN_ID: ${{ vars.SEP_OPENMOTION_ASSET_RUN_ID }}
+          WIN_X64: ${{ vars.SEP_OPENMOTION_WIN_X64_SHA256 }}
+          MAC_ARM64: ${{ vars.SEP_OPENMOTION_MAC_ARM64_SHA256 }}
+          MAC_X64: ${{ vars.SEP_OPENMOTION_MAC_X64_SHA256 }}
+        run: |
+          [[ "$ASSET_RUN_ID" =~ ^[1-9][0-9]*$ && "$WIN_X64" =~ ^[0-9a-f]{64}$ && "$MAC_ARM64" =~ ^[0-9a-f]{64}$ && "$MAC_X64" =~ ^[0-9a-f]{64}$ ]] || {
+            echo 'Configure the approved OpenMotion artifact run and three manifest digests before releasing.' >&2
+            exit 1
+          }
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -111,6 +123,9 @@ jobs:
 
   build-mac:
     name: Build macOS (${{ matrix.arch }})
+    permissions:
+      contents: read
+      actions: read
     needs: [validate, preflight]
     if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
@@ -166,7 +181,18 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           FFMPEG_BUILD_JOBS: 3
         run: bash scripts/build-local-media-mac.sh "$TARGET_ARCH"
+      - name: Download approved OpenMotion resources for macOS
+        uses: actions/download-artifact@v4
+        with:
+          name: openmotion-release-mac-${{ matrix.arch }}
+          run-id: ${{ vars.SEP_OPENMOTION_ASSET_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sep-openmotion/mac-${{ matrix.arch }}
       - run: npm run package:ci:stable:mac -- dmg zip --${{ matrix.arch }}
+        env:
+          SEP_OPENMOTION_RELEASE_DIR: ${{ runner.temp }}/sep-openmotion
+          SEP_OPENMOTION_MAC_ARM64_SHA256: ${{ vars.SEP_OPENMOTION_MAC_ARM64_SHA256 }}
+          SEP_OPENMOTION_MAC_X64_SHA256: ${{ vars.SEP_OPENMOTION_MAC_X64_SHA256 }}
       - name: Exercise signed bundled Python (macOS)
         shell: bash
         run: |
@@ -195,6 +221,15 @@ jobs:
             codesign --verify --strict "$SEP_LOCAL_MEDIA_DEV_DIR/$tool"
           done
           npx --no-install tsx --test electron/runtime/local-media-runtime.test.ts electron/service/local-media-settings-service.test.ts
+      - name: Exercise OpenMotion from the macOS app
+        shell: bash
+        run: |
+          shopt -s nullglob
+          product=$(node -p 'require("./package.json").build.productName')
+          paths=(dist/local/stable/mac*/"$product.app"/Contents/Resources)
+          test "${#paths[@]}" = 1
+          export SEP_OPENMOTION_TEST_RESOURCES="$PWD/${paths[0]}"
+          node --import tsx --test --test-concurrency=1 electron/runtime/openmotion-renderer.test.ts electron/runtime/local-motion-workflow.test.ts
       - uses: actions/upload-artifact@v4
         with:
           name: sep-client-mac-${{ matrix.arch }}
@@ -209,6 +244,9 @@ jobs:
           retention-days: 14
 
   build-win:
+    permissions:
+      contents: read
+      actions: read
     needs: [validate, preflight]
     if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
     runs-on: windows-2022
@@ -274,7 +312,17 @@ jobs:
         run: npx --no-install tsx --test electron/runtime/local-media-runtime.test.ts
       - name: Check bundled Bash corresponding sources
         run: node scripts/bash-runtime-packaging.mjs --check-sources
+      - name: Download approved OpenMotion resources for Windows
+        uses: actions/download-artifact@v4
+        with:
+          name: openmotion-release-win-x64
+          run-id: ${{ vars.SEP_OPENMOTION_ASSET_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/sep-openmotion/win-x64
       - run: npm run package:ci:stable:win
+        env:
+          SEP_OPENMOTION_RELEASE_DIR: ${{ runner.temp }}/sep-openmotion
+          SEP_OPENMOTION_WIN_X64_SHA256: ${{ vars.SEP_OPENMOTION_WIN_X64_SHA256 }}
       - name: Exercise bundled Python (Windows)
         env:
           SEP_PYTHON_DEV_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
@@ -286,6 +334,10 @@ jobs:
         env:
           SEP_TEST_BASH_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
         run: npx --no-install tsx --test electron/pi/sdk/pi-bash-shell.test.ts
+      - name: Exercise OpenMotion from the Windows packaged resources
+        env:
+          SEP_OPENMOTION_TEST_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
+        run: node --import tsx --test --test-concurrency=1 electron/runtime/openmotion-renderer.test.ts electron/runtime/local-motion-workflow.test.ts
       - uses: actions/upload-artifact@v4
         with:
           name: sep-client-win

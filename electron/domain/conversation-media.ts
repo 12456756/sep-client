@@ -15,5 +15,6 @@ export interface ConversationMediaPort {
     media?: MediaHostTools
     video?: VideoHostTools
     localMedia?: BoundLocalMedia
+    resolveAttachment?: (input: ResolvedAttachmentInput) => Promise<ResolvedAttachmentInput | undefined>
   }): Promise<{ media?: MediaHostTools; video?: VideoHostTools }>
 }

@@ -5,10 +5,9 @@ import { readFile, mkdir, mkdtemp, cp, rm, readdir, writeFile } from 'node:fs/pr
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { officeManifest, verifyOfficeAssets, afterOfficePack } from './office-assets.mjs'
+import { officeManifest, verifyOfficeAssets, afterOfficePack, afterOfficeSign } from './office-assets.mjs'
 import { createBuilderConfig } from './generate-builder-config.mjs'
 import signAdhoc from './mac-adhoc-sign.cjs'
-import afterSign from './office-after-sign.cjs'
 
 test('Office packaging keeps only the target executable and includes the common skill and licenses', async () => {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
@@ -88,11 +87,11 @@ for (const arch of ['arm64', 'x64']) {
     await signAdhoc({ app, platform: 'darwin', ignore: file => config.mac.signIgnore.some(pattern => new RegExp(pattern).test(file)) })
     const verification = spawnSync('codesign', ['--verify', '--deep', '--strict', app], { encoding: 'utf8' })
     assert.equal(verification.status, 0, verification.stderr)
-    await afterSign(context)
+    await afterOfficeSign(context)
     const executable = join(resources, 'office', asset.file)
     assert.deepEqual(await readFile(executable), await readFile(join('resources/office', asset.file)))
     await writeFile(executable, 'substituted')
-    await assert.rejects(afterSign(context), /checksum/)
+    await assert.rejects(afterOfficeSign(context), /checksum/)
     assert.notEqual(spawnSync('codesign', ['--verify', '--deep', '--strict', app]).status, 0)
   })
 }

@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as videoFixture from '../../src/shared/fixtures/media-video-v1.json'
@@ -15,9 +15,11 @@ import { ArrangementMediaAssets } from '../data/arrangement-media-assets'
 import { MediaStore } from '../data/media-store'
 import { MockMediaGateway, MOCK_MEDIA_CAPABILITIES, MOCK_MEDIA_PNG } from '../data/mock-media-gateway'
 import { MOCK_VIDEO_BYTES, MockVideoMediaGateway } from '../data/mock-video-media-gateway'
+import { ConversationArtifactStore } from '../data/conversation-artifact-store'
 import { LocalMediaRuntime } from '../runtime/local-media-runtime'
 import { bindConversationMediaPath } from '../runtime/conversation-media-path'
 import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
+import { localMediaTarget } from '../domain/local-media-platform'
 import { VideoStore } from '../data/video-store'
 import { VideoReferenceStore } from '../data/video-reference-store'
 import { createVideoScopeAdapter } from '../data/video-scope-adapter'
@@ -248,6 +250,95 @@ test('conversation uploads its actual image attachment and saves the generated v
   assert.equal(result.saveStatus, 'SAVED')
   assert.deepEqual(Buffer.from(f.uploaded[0]!), png)
   assert.equal(f.gateway.calls.submit, 1)
+})
+
+const ffmpegBin = process.env.SEP_LOCAL_MEDIA_DEV_DIR
+test('native conversation can push in locally or trim, extract a frame, generate and assemble verified vertical video',
+  { skip: !ffmpegBin || !localMediaTarget(process.platform, process.arch) }, async () => {
+    const f = await fixture()
+    const photo = await f.attach(png, 'photo.png')
+    const clip = await f.attach(MOCK_VIDEO_BYTES, 'product.mp4')
+    const workspace = join(f.root, 'workspace')
+    await mkdir(workspace, { recursive: true })
+    const artifacts = new ConversationArtifactStore()
+    const directory = await artifacts.prepare(workspace, f.task.id)
+    assert.equal(directory.status, 'ready')
+    const signal = new AbortController().signal
+    const makeBinding = (attachments = [...clip.resolved.attachments, ...photo.resolved.attachments]) => new LocalMediaRuntime(ffmpegBin!, async () => f.root).bind({
+      attachments, resolveAttachment: async ({ attachmentId, sha256 }) => (await f.attachments.resolveTaskInputs(owner, f.task.id, [{ attachmentId, sha256 }])).attachments[0],
+      assertActive: bounded => bounded?.throwIfAborted(), runSignal: signal,
+      artifactPath: join(workspace, directory.relativePath), artifactRelativePath: directory.relativePath,
+      checkArtifact: async () => (await artifacts.prepare(workspace, f.task.id)).status === 'ready', authorize: async () => true,
+    })
+    const local = makeBinding(), otherRun = makeBinding()
+    cleanup.push(() => local.dispose(), () => otherRun.dispose())
+    const pushIn = await local.execute({ operation: 'compose', clips: [{ kind: 'image', attachmentId: photo.item.attachmentId, duration: 5, motion: 'zoom-in' }],
+      aspect: '9:16' }) as { file: string; durationSeconds: number }
+    assert.ok(pushIn.file.endsWith('.mp4'))
+    assert.equal(pushIn.durationSeconds, 5)
+    assert.equal(f.uploaded.length, 0)
+    assert.equal(f.gateway.calls.submit, 0)
+    const trim = await local.execute({ operation: 'trim', attachmentId: clip.item.attachmentId, start: 0, end: 1, intermediate: true }) as { assetId: string; file?: string }
+    assert.equal(trim.file, undefined)
+    assert.equal(await otherRun.resolveInput(trim.assetId, signal), undefined)
+    const frame = await local.execute({ operation: 'frame', attachmentId: trim.assetId, at: 0.6, intermediate: true }) as { assetId: string; file?: string }
+    assert.equal(frame.file, undefined)
+    assert.deepEqual(await artifacts.scan(workspace, f.task.id), [pushIn.file])
+    const frameInput = (await local.resolveInput(frame.assetId, signal))!
+    const frameBytes = await readFile(frameInput.readPath!)
+    const tools = await f.tools({ subscriptionId: f.employee.subscriptionId, attachments: clip.resolved.attachments, localMedia: local, signal })
+    await assert.rejects(tools.execute('video_from_image', videoInput('local_' + 'b'.repeat(32))), { code: 'NOT_FOUND' })
+    const corrupt = Buffer.from(frameBytes)
+    corrupt[corrupt.length - 1] ^= 1
+    await writeFile(frameInput.readPath!, corrupt)
+    await assert.rejects(tools.execute('video_from_image', videoInput(frame.assetId)), { code: 'NOT_FOUND' })
+    assert.equal(f.uploaded.length, 0)
+    await writeFile(frameInput.readPath!, frameBytes)
+    const job = await tools.execute('video_from_image', videoInput(frame.assetId)) as { saveStatus: string; chainAssetIds: string[] }
+    assert.equal(job.saveStatus, 'SAVED')
+    assert.equal(job.chainAssetIds.length, 1)
+    assert.deepEqual(f.uploaded.map(bytes => Buffer.from(bytes)), [frameBytes])
+    assert.equal(f.gateway.calls.submit, 1)
+    const generatedId = job.chainAssetIds[0]!
+    assert.equal(await otherRun.resolveInput(generatedId, signal), undefined)
+    const final = await local.execute({ operation: 'compose', clips: [{ kind: 'video', attachmentId: trim.assetId },
+      { kind: 'video', attachmentId: generatedId, start: 0, end: 1 }], aspect: '9:16' }) as { file: string; durationSeconds: number }
+    assert.ok(final.file.endsWith('.mp4'))
+    assert.equal(final.durationSeconds, 2)
+    assert.deepEqual((await artifacts.scan(workspace, f.task.id)).sort(), [pushIn.file, final.file].sort())
+    await local.dispose()
+    await assert.rejects(local.resolveInput(frame.assetId, signal), /运行已结束/)
+    await assert.rejects(readFile(frameInput.readPath!), { code: 'ENOENT' })
+  })
+
+test('video-to-video binds verified extensionless attachment snapshots by content and rejects foreign IDs', async () => {
+  const f = await fixture()
+  const { item, resolved } = await f.attach(MOCK_VIDEO_BYTES, 'product.mp4')
+  const runtime = videoRuntimeSchema.parse(sepVideoToVideoRuntimeFixture())
+  const videoReferences = new VideoReferenceStore(f.root)
+  const dispatched: unknown[] = []
+  const subscriptionId = f.employee.subscriptionId
+  const { video } = await new ConversationMediaService({ ...f.options, videoReferences }).prepareRun({
+    taskId: f.task.id, runId: f.runInput.runId, subscriptionId, attachments: resolved.attachments,
+    resolveAttachment: async ({ attachmentId, sha256 }) => (await f.attachments.resolveTaskInputs(owner, f.task.id, [{ attachmentId, sha256 }])).attachments[0],
+    signal: new AbortController().signal,
+    video: { names: ['video_from_video', 'video_get_job'], async execute(name, input) {
+      if (name === 'video_get_job') return { runtime }
+      dispatched.push(input)
+      return { ok: true }
+    } },
+  })
+  const request = { creativeBrief: 'Change only the backdrop', protocolVersion: 3, specRevision: 1,
+    requestedSpec: { durationSeconds: 5, audio: false }, parameterSources: { durationSeconds: 'user', audio: 'user' } }
+  await assert.rejects(video!.execute('video_from_video', { ...request, localVideoAssetIds: ['foreign-attachment'] }), { code: 'INVALID_ARGUMENT' })
+  assert.deepEqual(dispatched, [])
+  await video!.execute('video_from_video', { ...request, localVideoAssetIds: [item.attachmentId] })
+  await video!.execute('video_from_video', { ...request, localVideoAssetIds: [item.attachmentId] })
+  const assets = await videoReferences.list({ ...owner, subscriptionId }, f.task.id)
+  assert.equal(assets.length, 1)
+  assert.equal(assets[0]!.sha256, item.sha256)
+  assert.equal(assets[0]!.name, 'product.mp4')
+  assert.deepEqual(dispatched, Array(2).fill({ ...request, profileId: runtime.defaultProfileId, localAssetIds: [], localVideoAssetIds: [assets[0]!.localAssetId] }))
 })
 
 test('explicit path images and videos reuse the same conversation reference pipeline without an extra approval', async () => {

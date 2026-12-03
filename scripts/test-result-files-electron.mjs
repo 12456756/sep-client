@@ -1,6 +1,7 @@
 /* global document, window, innerWidth */
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -225,6 +226,31 @@ try {
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
   const currentSource = await page.locator('video').getAttribute('src')
   assert.notEqual(currentSource, source)
+  await page.goto(`${origin}/__result-test?local-motion=1`)
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const localCard = page.locator('.ent-conversation-results article').filter({ hasText: 'motion-preview.mp4' })
+  const localVideo = localCard.locator('video')
+  await page.waitForFunction(() => document.querySelector('.ent-conversation-results video')?.readyState >= 2)
+  const localSource = await localVideo.getAttribute('src')
+  assert.match(localSource, /^sep-result:\/\/preview\//)
+  if (process.env.SEP_RESULT_TEST_MOTION_VIDEO) {
+    const expected = createHash('sha256').update(await readFile(process.env.SEP_RESULT_TEST_MOTION_VIDEO)).digest('hex')
+    const actual = await page.evaluate(async url => {
+      const bytes = await (await fetch(url)).arrayBuffer()
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    }, localSource)
+    assert.equal(actual, expected, 'the conversation card must serve the actual rendered MP4')
+  }
+  await localVideo.evaluate(async video => { video.muted = true; await video.play() })
+  await page.waitForFunction(() => document.querySelector('.ent-conversation-results video')?.currentTime > 0.2)
+  await localVideo.evaluate(video => { video.pause(); video.currentTime = 1.2 })
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.ent-conversation-results video')
+    return video && !video.seeking && Math.abs(video.currentTime - 1.2) < 0.1
+  })
+  await localCard.screenshot({ path: join(screenshotDirectory, 'conversation-local-motion.png') })
+  console.log('PASS Electron local motion result: conversation delivery, verified MP4 preview and playback')
   await page.goto(`${origin}/__result-test?conversation=1`)
   await page.setViewportSize({ width: 1280, height: 900 })
   const inlineResults = page.locator('.ent-conversation-results')

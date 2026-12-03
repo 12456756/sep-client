@@ -19,6 +19,7 @@ interface Props {
 }
 
 const mediaSeconds = z.number().min(0).max(86400)
+const motionApproval = z.object({ operation: z.literal('motion_confirm_preview'), previewFile: z.string().regex(/^motion-preview-[a-f0-9]{8}-[a-f0-9]{3}\.mp4$/) })
 const mediaOverlay = { name: z.string().max(400), position: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right']), size: z.number().min(0.1).max(0.5) }
 const mediaPlan = z.object({
   aspect: z.enum(['16:9', '9:16', '1:1']), resolution: z.literal([720, 1080]), durationSeconds: mediaSeconds,
@@ -28,6 +29,8 @@ const mediaPlan = z.object({
     speed: z.number().min(0.5).max(2).optional(), freeze: mediaSeconds.optional() })).min(1).max(8),
   transitions: z.array(mediaSeconds).max(7), fadeIn: mediaSeconds, fadeOut: mediaSeconds,
   music: z.object({ name: z.string().max(400), volume: z.number().min(0).max(1) }).optional(),
+  narration: z.object({ name: z.string().max(400), atMs: z.number().int().min(0).max(3_600_000),
+    durationSeconds: mediaSeconds, volume: z.number().min(0).max(1) }).optional(),
   watermark: z.object({ ...mediaOverlay, opacity: z.number().min(0.1).max(1) }).optional(),
   pip: z.object({ ...mediaOverlay, at: mediaSeconds, start: mediaSeconds, end: mediaSeconds }).optional(),
   audio: z.object({ denoise: z.boolean(), normalize: z.boolean(), duckMusic: z.boolean() }).optional(),
@@ -35,7 +38,7 @@ const mediaPlan = z.object({
 function compositionApproval(input: unknown): string | undefined {
   const parsed = mediaPlan.safeParse(input)
   if (!parsed.success) return undefined
-  const { aspect, resolution, durationSeconds, clips, transitions, fadeIn, fadeOut, music, watermark, pip, audio } = parsed.data
+  const { aspect, resolution, durationSeconds, clips, transitions, fadeIn, fadeOut, music, narration, watermark, pip, audio } = parsed.data
   const seconds = (n: number) => String(Number(n.toFixed(3)))
   const motion = { still: '静止', 'zoom-in': '推近', 'pan-left': '向左横移', 'pan-right': '向右横移' }
   const position = { 'top-left': '左上', 'top-right': '右上', 'bottom-left': '左下', 'bottom-right': '右下' }
@@ -48,10 +51,11 @@ function compositionApproval(input: unknown): string | undefined {
   })
   if (fadeIn || fadeOut) lines.push(`整片淡入 ${seconds(fadeIn)} 秒，淡出 ${seconds(fadeOut)} 秒`)
   if (music) lines.push(`配乐：${music.name.slice(0, 100)}（音量 ${Math.round(music.volume * 100)}%）`)
+  if (narration) lines.push(`旁白：${narration.name.slice(0, 100)}（成片第 ${seconds(narration.atMs / 1000)} 秒开始，时长 ${seconds(narration.durationSeconds)} 秒，音量 ${Math.round(narration.volume * 100)}%）`)
   if (watermark) lines.push(`水印：${watermark.name.slice(0, 100)}（${position[watermark.position]}，尺寸上限 ${Math.round(watermark.size * 100)}%，不透明度 ${Math.round(watermark.opacity * 100)}%）`)
   if (pip) lines.push(`画中画：${pip.name.slice(0, 100)}（源片 ${seconds(pip.start)}–${seconds(pip.end)} 秒，成片第 ${seconds(pip.at)} 秒开始，${position[pip.position]}，尺寸上限 ${Math.round(pip.size * 100)}%，无原声）`)
   if (audio) {
-    const effects = [audio.denoise && '原声降噪', audio.normalize && '响度统一（目标 −16 LUFS）', audio.duckMusic && '原声活动时自动压低配乐'].filter(Boolean)
+    const effects = [audio.denoise && '原声降噪', audio.normalize && '响度统一（目标 −16 LUFS）', audio.duckMusic && (narration ? '原声或旁白活动时自动压低配乐' : '原声活动时自动压低配乐')].filter(Boolean)
     if (effects.length) lines.push(`声音：${effects.join('、')}`)
   }
   return `在本机合成并保存 MP4？${aspect}，${resolution}p，预计 ${seconds(durationSeconds)} 秒。原素材不会被覆盖。\n\n${lines.join('\n')}`
@@ -235,7 +239,11 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         batch_transcode: '批量转码', frame: '提取视频帧', thumbnail_grid: '生成缩略图网格', gif: '导出 GIF', subtitle: '识别字幕' }
       const operation = z.custom<keyof typeof labels>(value => typeof value === 'string' && Object.hasOwn(labels, value)).safeParse(input.data.operation)
       const files = z.array(z.string()).max(8).safeParse(input.data.files)
-      if (operation.success && operation.data === 'compose') {
+      const motion = motionApproval.safeParse(input.data)
+      if (motion.success) {
+        message = `确认已经查看样片「${motion.data.previewFile}」并同意以它的模板作为批量出片依据？此操作不会开始渲染。`
+      } else if (typeof input.data.operation === 'string' && input.data.operation.startsWith('motion_')) { settle(false); return }
+      else if (operation.success && operation.data === 'compose') {
         const summary = compositionApproval(input.data.plan)
         if (!summary) { settle(false); return }
         message = summary

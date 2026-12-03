@@ -375,6 +375,16 @@ test('local composition asks before saving and shows the resolved plan in order'
   } finally { ui.cleanup() }
 })
 
+test('motion approval shows preview acceptance but not obsolete render requests', () => {
+  const approvedPreview = mount('local_media_process', { operation: 'motion_confirm_preview', previewFile: 'motion-preview-abcdef01-abc.mp4' })
+  const batch = mount('local_media_process', { operation: 'motion_render_variants', labels: ['A', 'B', 'C'], durationSeconds: 3 })
+  try {
+    assert.match(approvedPreview.feedback.getSnapshot()!.message, /已经查看样片.*不会开始渲染/)
+    assert.equal(batch.feedback.getSnapshot(), null)
+    assert.deepEqual(batch.decisions, [false])
+  } finally { approvedPreview.cleanup(); batch.cleanup() }
+})
+
 test('local batch approval names the files and displays the individual byte limit', () => {
   const ui = mount('local_media_process', { operation: 'batch_transcode', files: ['甲.mp4', '乙.mp4'], maxBytes: 250_000 })
   try {
@@ -389,7 +399,8 @@ test('local enhanced composition approval shows timing, overlays and audio proce
     clips: [{ name: '片头.png', role: 'intro', crops: false, durationSeconds: 0.5 },
       { name: '正文.mp4', crops: false, start: 0, end: 4, speed: 2, freeze: 0.5, durationSeconds: 2.5 },
       { name: '片尾.png', role: 'outro', crops: false, durationSeconds: 0.5 }],
-    music: { name: '配乐.wav', volume: 0.4 }, watermark: { name: '标志.png', position: 'top-left', size: 0.2, opacity: 0.8 },
+    music: { name: '配乐.wav', volume: 0.4 }, narration: { name: '讲解.wav', atMs: 1200, durationSeconds: 1, volume: 0.5 },
+    watermark: { name: '标志.png', position: 'top-left', size: 0.2, opacity: 0.8 },
     pip: { name: '小窗.mp4', position: 'bottom-right', size: 0.3, at: 0.8, start: 0, end: 0.5 },
     audio: { denoise: true, normalize: true, duckMusic: true },
   } })
@@ -398,6 +409,7 @@ test('local enhanced composition approval shows timing, overlays and audio proce
     assert.match(message, /片头：片头\.png[\s\S]*2 倍速，静音定格 0\.5 秒[\s\S]*片尾：片尾\.png/)
     assert.match(message, /水印：标志\.png（左上，尺寸上限 20%，不透明度 80%）/)
     assert.match(message, /画中画：小窗\.mp4.*成片第 0\.8 秒开始.*无原声/)
+    assert.match(message, /旁白：讲解\.wav（成片第 1\.2 秒开始，时长 1 秒，音量 50%）/)
     assert.match(message, /原声降噪、响度统一.*自动压低配乐/)
     assert.deepEqual(ui.decisions, [])
   } finally { ui.cleanup() }

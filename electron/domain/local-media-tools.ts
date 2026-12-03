@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import type { ResolvedAttachmentInput } from './attachment-input'
 import type { LocalMediaProgress } from '../../src/shared/local-media-progress'
+import type { ResolvedAttachmentInput } from './attachment-input'
+import { localMotionLayers } from './local-motion-layers'
 
 export { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -21,6 +22,20 @@ export const localMediaSpeed = { min: 0.5, max: 2 }
 export const localMediaFreezeMax = 15
 export const localMediaOverlaySize = { min: 0.1, max: 0.5 }
 export const localMediaAnalysisModes = ['silence', 'scenes', 'both'] as const
+export const brandMotionTemplate = 'brand-title-v1'
+export const brandMotionPlacements = ['intro', 'outro'] as const
+export const brandMotionTitleLimit = 36
+export const brandMotionAccentPattern = '^#[0-9a-fA-F]{6}$'
+export const brandMotionSlots = z.object({
+  template: z.literal(brandMotionTemplate), placement: z.enum(brandMotionPlacements),
+  title: z.string().trim().min(1).max(brandMotionTitleLimit).regex(/[^\s\p{C}]/u).refine(value => !/[\p{C}\p{Zl}\p{Zp}]/u.test(value)),
+  accent: z.string().length(7).regex(new RegExp(brandMotionAccentPattern)),
+  logoAttachmentId: id.optional(), aspect: z.enum(localMediaCanvases).optional(),
+}).strict()
+export type BrandMotionSlots = z.infer<typeof brandMotionSlots>
+export const brandMotionOperation = z.object({ operation: z.literal('brand_motion'), brandMotion: brandMotionSlots,
+  intermediate: z.boolean().optional(),
+}).strict()
 export const localMediaPathLimit = 4096
 export const localMediaImportPathOperation = z.object({ operation: z.literal('import_path'),
   path: z.string().min(1).max(localMediaPathLimit),
@@ -30,6 +45,9 @@ const transcodeOptions = {
   maxDimension: z.literal(localMediaExportDimensions).optional(),
 }
 const gain = z.number().min(0).max(1)
+export const localMediaNarration = z.object({ attachmentId: id, atMs: z.number().int().min(0).max(3_600_000).optional(),
+  volume: gain.optional(),
+}).strict()
 const fadeSeconds = z.number().min(0.1).max(5)
 const framing = { fit: z.enum(localMediaFits).optional(), rotation: z.literal(localMediaRotations).optional() }
 const overlay = { attachmentId: id, position: z.enum(localMediaCorners).optional(),
@@ -51,11 +69,14 @@ const composeOperation = z.object({ operation: z.literal('compose'), clips: z.ar
   transitions: z.array(z.union([z.literal('cut'), fadeSeconds])).max(localMediaMaxClips - 1).optional(),
   fadeIn: fadeSeconds.optional(), fadeOut: fadeSeconds.optional(),
   music: z.object({ attachmentId: id, volume: gain.optional() }).strict().optional(),
+  narration: localMediaNarration.optional(),
   intro: timelineClip.optional(), outro: timelineClip.optional(),
   watermark: z.object({ ...overlay, opacity: z.number().min(0.1).max(1).optional() }).strict().optional(),
   pip: z.object({ ...overlay, at: timestamp.optional(), start: timestamp.optional(), end: timestamp.optional() }).strict().optional(),
   audio: z.object({ denoise: z.boolean().optional(), normalize: z.boolean().optional(), duckMusic: z.boolean().optional() }).strict().optional(),
+  motionLayers: localMotionLayers.optional(),
   dryRun: z.boolean().optional(),
+  intermediate: z.boolean().optional(),
 }).strict()
 export type LocalMediaCompose = z.infer<typeof composeOperation>
 
@@ -68,25 +89,29 @@ export const localMediaOperation = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('probe'), attachmentId: id }).strict(),
   z.object({ operation: z.literal('analyze'), attachmentId: id, mode: z.enum(localMediaAnalysisModes).optional() }).strict(),
   z.object({ operation: z.literal('subtitle'), attachmentId: id }).strict(),
-  z.object({ operation: z.literal('trim'), attachmentId: id, start: timestamp, end: timestamp }).strict(),
+  z.object({ operation: z.literal('trim'), attachmentId: id, start: timestamp, end: timestamp, intermediate: z.boolean().optional() }).strict(),
   z.object({ operation: z.literal('join'), attachmentIds: z.array(id).min(2).max(localMediaMaxClips) }).strict(),
   composeOperation,
   z.object({ operation: z.literal('extract_audio'), attachmentId: id, format: z.enum(localMediaAudioFormats).optional() }).strict(),
   z.object({ operation: z.literal('transcode'), attachmentId: id, ...transcodeOptions }).strict(),
   z.object({ operation: z.literal('batch_transcode'), attachmentIds: z.array(id).min(1).max(localMediaMaxClips), ...transcodeOptions }).strict(),
-  z.object({ operation: z.literal('frame'), attachmentId: id, at: timestamp.optional() }).strict(),
+  z.object({ operation: z.literal('frame'), attachmentId: id, at: timestamp.optional(), intermediate: z.boolean().optional() }).strict(),
   z.object({ operation: z.literal('thumbnail_grid'), attachmentId: id }).strict(),
   z.object({ operation: z.literal('gif'), attachmentId: id, start: timestamp, end: timestamp }).strict(),
 ])
 export type LocalMediaOperation = z.infer<typeof localMediaOperation>
 
 export interface LocalMediaTool {
+  readonly brandMotion?: true
+  readonly motionLayers?: true
+  readonly motionWorkflow?: true
   readonly pathImport?: true
   execute(input: unknown, signal?: AbortSignal, onProgress?: (progress: LocalMediaProgress) => void): Promise<unknown>
 }
 
-/** Main-process only. Tool callers see IDs, never snapshot paths. */
+/** Main-process only. Tool callers see IDs, never these paths or verifiers. */
 export interface BoundLocalMedia extends LocalMediaTool {
   resolveInput(id: string, signal: AbortSignal): Promise<ResolvedAttachmentInput | undefined>
+  addSavedInput(input: ResolvedAttachmentInput, verify: (signal: AbortSignal) => Promise<ResolvedAttachmentInput | undefined>): void
   dispose(): Promise<void>
 }

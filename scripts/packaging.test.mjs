@@ -199,6 +199,26 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   assert.equal(upload.with.name, 'sep-client-mac-${{ matrix.arch }}')
 })
 
+test('release workflow uses pinned OpenMotion inputs and smoke tests before uploading each package', () => {
+  const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
+  const pin = workflow.jobs.validate.steps.find(step => step.name === 'Require pinned OpenMotion release inputs')
+  assert.match(pin.env.ASSET_RUN_ID, /vars\.SEP_OPENMOTION_ASSET_RUN_ID/)
+  for (const [job, target, digests] of [
+    ['build-mac', 'mac-${{ matrix.arch }}', ['MAC_ARM64', 'MAC_X64']], ['build-win', 'win-x64', ['WIN_X64']],
+  ]) {
+    const steps = workflow.jobs[job].steps
+    const fetch = steps.find(step => step.with?.name === `openmotion-release-${target}`)
+    const pack = steps.find(step => step.run?.startsWith('npm run package:ci:stable:'))
+    const smoke = steps.find(step => step.run?.includes('electron/runtime/local-motion-workflow.test.ts'))
+    const upload = steps.find(step => step.uses === 'actions/upload-artifact@v4')
+    assert.equal(fetch.with['run-id'], pin.env.ASSET_RUN_ID)
+    assert.equal(fetch.with.path, `${pack.env.SEP_OPENMOTION_RELEASE_DIR}/${target}`)
+    for (const digest of digests) assert.equal(pack.env[`SEP_OPENMOTION_${digest}_SHA256`], pin.env[digest])
+    assert.match(smoke.run, /openmotion-renderer\.test\.ts/)
+    assert.ok(steps.indexOf(fetch) < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(smoke) && steps.indexOf(smoke) < steps.indexOf(upload))
+  }
+})
+
 test('release workflow restores versioned speech caches before unconditional verification on every build platform', () => {
   const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
   for (const job of ['validate', 'build-mac', 'build-win']) {
