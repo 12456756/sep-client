@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { mediaGenerationState } from '../../src/shared/media-execution'
 import { z } from 'zod'
@@ -11,6 +12,10 @@ import { mediaRetryGateSchema } from './media-retry-gate'
 import { mediaSpecMetadataSchema, mediaSpecsEqual, videoRequestedSpecSchema, type VideoActualSpec } from '../../src/shared/media-spec-contract'
 
 export const videoLocalIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+export function videoOutputAssetId(jobId: string, outputId: string): string {
+  videoLocalIdSchema.parse(jobId); videoLocalIdSchema.parse(outputId)
+  return `vout_${createHash('sha256').update(JSON.stringify([jobId, outputId])).digest('hex')}`
+}
 const scopeSegment = z.string().min(1).max(256).refine(value => !/[\\/]/.test(value) && value !== '.' && value !== '..')
 export const videoScopeSchema = z.object({ enterpriseId: scopeSegment, memberId: scopeSegment, subscriptionId: scopeSegment }).strict()
 export type VideoScope = z.infer<typeof videoScopeSchema>

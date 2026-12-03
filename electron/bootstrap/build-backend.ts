@@ -431,7 +431,7 @@ class BackendRuntime {
       } },
     ])
     const mediaAssets = new ArrangementMediaAssets(userDataDir, mediaStore, videoStore, this.attachments)
-    this.conversationMedia = new ConversationMediaService({ scope: this, images: mediaStore, assets: mediaAssets, media: this.media, videoReferences: videoReferenceStore,
+    this.conversationMedia = new ConversationMediaService({ scope: this, images: mediaStore, videos: videoStore, videoReferences: videoReferenceStore, assets: mediaAssets, media: this.media,
       getTask: taskId => this.taskManager.getTask(taskId) })
     this.arrangementMedia = new ArrangementMediaService({
       scope: this, plans: this.workPlans, checkpoints: this.arrangementCheckpoints, runs: this.taskRunStore,

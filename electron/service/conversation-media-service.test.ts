@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import * as videoFixture from '../../src/shared/fixtures/media-video-v1.json'
 import { videoRuntimeSchema } from '../../src/shared/video-media'
+import { sepVideoToVideoRuntimeFixture } from '../../src/shared/fixtures/sep-media-runtime-v3'
 import type { VideoReferenceSource } from '../../src/shared/video-host'
 import type { MediaAssetView } from '../../src/shared/media'
 import { SEP_MEDIA_MOCK_PNG_BASE64 } from '../common/platform/sep-media-gateway-contract'
@@ -13,7 +14,10 @@ import { AttachmentStore } from '../data/attachment-store'
 import { ArrangementMediaAssets } from '../data/arrangement-media-assets'
 import { MediaStore } from '../data/media-store'
 import { MockMediaGateway, MOCK_MEDIA_CAPABILITIES, MOCK_MEDIA_PNG } from '../data/mock-media-gateway'
-import { MockVideoMediaGateway } from '../data/mock-video-media-gateway'
+import { MOCK_VIDEO_BYTES, MockVideoMediaGateway } from '../data/mock-video-media-gateway'
+import { LocalMediaRuntime } from '../runtime/local-media-runtime'
+import { bindConversationMediaPath } from '../runtime/conversation-media-path'
+import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { VideoStore } from '../data/video-store'
 import { VideoReferenceStore } from '../data/video-reference-store'
 import { createVideoScopeAdapter } from '../data/video-scope-adapter'
@@ -72,7 +76,7 @@ async function fixture() {
   const media = new MediaService({ scope, store: images, gateway: mediaGateway, getTask: id => manager.getTask(id),
     authorize: async () => employee, requestApproval: async () => true, pollFloorMs: 1, maxAttempts: 4 })
   cleanup.push(() => media.stopAll(), () => video.stopAll())
-  const options = { scope, images, assets, media, getTask: (id: string) => manager.getTask(id) }
+  const options = { scope, images, videos, assets, media, getTask: (id: string) => manager.getTask(id) }
   const service = new ConversationMediaService(options)
   const runInput = { taskId: task.id, runId: 'run-a', subscriptionId: employee.subscriptionId, employee, requestApproval: async () => true }
   async function attach(bytes = png, displayName = 'product.png') {
@@ -244,6 +248,97 @@ test('conversation uploads its actual image attachment and saves the generated v
   assert.equal(result.saveStatus, 'SAVED')
   assert.deepEqual(Buffer.from(f.uploaded[0]!), png)
   assert.equal(f.gateway.calls.submit, 1)
+})
+
+test('explicit path images and videos reuse the same conversation reference pipeline without an extra approval', async () => {
+  const f = await fixture()
+  const clip = join(f.root, '第一段 原片.mp4'), image = join(f.root, '商品 图.png'), unrelated = join(f.root, 'other.mp4')
+  await Promise.all([writeFile(clip, MOCK_VIDEO_BYTES), writeFile(image, png), writeFile(unrelated, MOCK_VIDEO_BYTES)])
+  const videoReferences = new VideoReferenceStore(f.root)
+  const runtime = videoRuntimeSchema.parse(sepVideoToVideoRuntimeFixture())
+  const signal = new AbortController().signal
+  const policy = runtimeFileToolPolicy(effectivePermissionPolicy({ preset: 'full-local' }), f.root, { fullFileAccess: true })
+  const opts = { attachments: [], resolveAttachment: async () => undefined, assertActive: (bounded?: AbortSignal) => bounded?.throwIfAborted(),
+    checkArtifact: async () => true, runSignal: signal, artifactPath: f.root, artifactRelativePath: '.',
+    authorize: async () => assert.fail('reference registration must not request approval'),
+    readPathSource: bindConversationMediaPath(`参考“${clip}”续拍；也可以参考“${image}”。`, policy) }
+  const localRuntime = new LocalMediaRuntime(join(f.root, 'no-ffmpeg'), async () => f.root)
+  const local = localRuntime.bind({ ...opts, allowPathReferences: true })
+  cleanup.push(() => local.dispose())
+  const registered = async (path: string) => (await local.execute({ operation: 'import_path', path }) as { attachmentId: string }).attachmentId
+  await assert.rejects(registered(unrelated), /本轮消息中明确给出/)
+  const clipId = await registered(clip), imageId = await registered(image)
+  const calls: Array<{ name: string; ids: string[] }> = []
+  const service = new ConversationMediaService({ ...f.options, videoReferences })
+  const args: Parameters<ConversationMediaPort['prepareRun']>[0] = { ...f.runInput, attachments: [], signal, localMedia: local,
+    video: { names: ['video_from_video', 'video_from_image', 'video_get_job'], async execute(name, input) {
+      if (name === 'video_get_job') return { runtime }
+      const value = input as { localVideoAssetIds?: string[]; localAssetIds: string[] }
+      calls.push({ name, ids: value.localVideoAssetIds ?? value.localAssetIds })
+      return { ok: true }
+    } } }
+  const input = { creativeBrief: 'Continue the clip', protocolVersion: 3, specRevision: 1,
+    requestedSpec: { durationSeconds: 5 }, parameterSources: { durationSeconds: 'user' } }
+  const { video } = await service.prepareRun(args)
+  await assert.rejects(video!.execute('video_from_video', { ...input, localVideoAssetIds: [clip] }))
+  await assert.rejects(video!.execute('video_from_video', { ...input, localVideoAssetIds: [imageId] }), { code: 'INVALID_ARGUMENT' })
+  await assert.rejects(video!.execute('video_from_image', { ...input, localAssetIds: [clipId] }), { code: 'INVALID_ARGUMENT' })
+  const localOnly = localRuntime.bind(opts)
+  cleanup.push(() => localOnly.dispose())
+  const { attachmentId: localOnlyId } = await localOnly.execute({ operation: 'import_path', path: clip }) as { attachmentId: string }
+  const blocked = (await service.prepareRun({ ...args, localMedia: localOnly })).video!
+  await assert.rejects(blocked.execute('video_from_video', { ...input, localVideoAssetIds: [localOnlyId] }), { code: 'INVALID_ARGUMENT' })
+  await assert.rejects(blocked.execute('video_from_video', { ...input, localVideoAssetIds: [clipId] }), { code: 'INVALID_ARGUMENT' })
+  assert.deepEqual(calls, [])
+  await video!.execute('video_from_video', { ...input, localVideoAssetIds: [clipId] })
+  await video!.execute('video_from_image', { ...input, localAssetIds: [imageId] })
+  const scope = { ...owner, subscriptionId: f.employee.subscriptionId }
+  const [videoRef] = await videoReferences.list(scope, f.task.id)
+  const [imageRef] = await f.images.listAssets(owner, f.task.id)
+  assert.deepEqual(calls, [{ name: 'video_from_video', ids: [videoRef!.localAssetId] }, { name: 'video_from_image', ids: [imageRef!.localAssetId] }])
+  assert.deepEqual(Buffer.from(await (await videoReferences.open(scope, f.task.id, videoRef!.localAssetId)).file.arrayBuffer()), MOCK_VIDEO_BYTES)
+  assert.deepEqual(await f.images.readAsset(owner, f.task.id, imageRef!.localAssetId), png)
+})
+
+test('conversation history exposes verified prior outputs and attachments and rechecks selected bytes', async () => {
+  const f = await fixture()
+  const original = await f.attach(MOCK_VIDEO_BYTES, 'history.mp4')
+  const still = await f.attach()
+  const firstTurn = await f.tools({ attachments: still.resolved.attachments })
+  const { referenceSources } = await firstTurn.execute('video_get_job', {}) as ReferenceView
+  const old = await firstTurn.execute('video_from_image', videoInput(referenceSources[0]!.localAssetId)) as { jobId: string; savedOutputIds: string[] }
+  await f.video.finishRun(f.task.id, f.runInput.runId)
+  const nextRun = { ...f.runInput, runId: 'run-history' }
+  const host = (await f.video.prepareRun(nextRun))!
+  const scope = { ...owner, subscriptionId: f.employee.subscriptionId }
+  const [outputId] = old.savedOutputIds
+  const output = (await f.videos.getAsset(scope, f.task.id, old.jobId, outputId!))!
+  const runtime = videoRuntimeSchema.parse(sepVideoToVideoRuntimeFixture())
+  const snapshot = await host.execute('video_get_job', {}) as { jobs: Array<Record<string, unknown>> }
+  const videoReferences = new VideoReferenceStore(f.root)
+  const calls: string[][] = []
+  const { video } = await new ConversationMediaService({ ...f.options, videoReferences }).prepareRun({ ...nextRun,
+    attachments: [], historicalAttachments: original.resolved.attachments, signal: new AbortController().signal,
+    video: { names: ['video_get_job', 'video_from_video'], async execute(name, input) {
+      if (name === 'video_get_job') return { runtime, jobs: [...snapshot.jobs, { ...snapshot.jobs[0], jobId: 'other-job', taskId: 'other-task' }] }
+      calls.push((input as { localVideoAssetIds: string[] }).localVideoAssetIds)
+      return { ok: true }
+    } } })
+  const view = await video!.execute('video_get_job', {}) as { referenceVideos: Array<{ localAssetId: string; name: string; sourceJobId?: string; sourceOutputId?: string }> }
+  assert.deepEqual(view.referenceVideos.map(ref => [ref.sourceJobId, ref.sourceOutputId]), [[undefined, undefined], [old.jobId, outputId]])
+  assert.equal(view.referenceVideos[0]!.name, 'history.mp4')
+  assert.equal(view.referenceVideos[1]!.localAssetId, output.localAssetId)
+  const request = { creativeBrief: 'Continue previous clip', protocolVersion: 3, specRevision: 1,
+    requestedSpec: { durationSeconds: 5 }, parameterSources: { durationSeconds: 'user' } }
+  await assert.rejects(video!.execute('video_from_video', { ...request, localVideoAssetIds: ['vout_' + 'a'.repeat(64)] }), { code: 'INVALID_ARGUMENT' })
+  await video!.execute('video_from_video', { ...request, localVideoAssetIds: [output.localAssetId] })
+  await video!.execute('video_from_video', { ...request, localVideoAssetIds: [view.referenceVideos[0]!.localAssetId] })
+  assert.equal(calls.length, 2)
+  const previous = await videoReferences.open(scope, f.task.id, calls[0]![0]!)
+  assert.equal(previous.asset.sha256, output.output.sha256)
+  await rm(await f.videos.verifiedAssetPath(scope, f.task.id, old.jobId, outputId!))
+  await assert.rejects(video!.execute('video_from_video', { ...request, localVideoAssetIds: [output.localAssetId] }))
+  assert.equal(calls.length, 2)
 })
 
 test('each queued turn identifies its own named attachments and retry reuses the same saved reference', async () => {

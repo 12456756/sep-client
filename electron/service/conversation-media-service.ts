@@ -4,22 +4,33 @@ import { videoToolGenerationInputSchema, videoToolJobInputSchema } from '../../s
 import { MAX_VIDEO_REFERENCE_BYTES, videoReferenceMimeSchema, videoReferenceViewSchema } from '../../src/shared/video-references'
 import { MAX_REFERENCE_IMAGE_UPLOAD_BYTES } from '../../src/shared/media-references'
 import { videoAttachmentAssetId, type VideoReferencePort } from '../domain/video-references'
+import { videoOutputExtension, videoOutputSchema, videoRuntimeSchema, type VideoOutput } from '../../src/shared/video-media'
+import { videoLocalIdSchema, videoOutputAssetId } from '../domain/video-media'
 import { mediaToolGenerationInputSchema, mediaUnconfirmedJobsSchema, type MediaReferenceSource } from '../../src/shared/media-host'
 import type { ConversationMediaPort } from '../domain/conversation-media'
 import type { ArrangementMediaAssetsPort } from '../domain/arrangement-media-runtime'
 import type { MediaStorePort } from '../domain/media'
 import type { MediaRunPort } from '../domain/media-tools'
+import type { ResolvedAttachmentInput } from '../domain/attachment-input'
+import type { VideoStore } from '../data/video-store'
+import type { VideoReferenceStore } from '../data/video-reference-store'
+import type { MediaStore } from '../data/media-store'
 import { AppError } from '../errors/app-error'
 import { requireScope, type ScopeSource } from './scope-guard'
 
 export interface ConversationMediaServiceOptions {
   scope: ScopeSource
-  images: Pick<MediaStorePort, 'listAssets' | 'getAsset'>
+  images: Pick<MediaStorePort, 'listAssets' | 'getAsset'> & Partial<Pick<MediaStore, 'importReference'>>
+  videos?: Pick<VideoStore, 'verifiedAssetPath'>
+  videoReferences?: Pick<VideoReferenceStore, 'importBound'> & Pick<VideoReferencePort, 'bindAttachment'>
   assets: Pick<ArrangementMediaAssetsPort, 'attachmentReference' | 'reference'>
-  videoReferences?: Pick<VideoReferencePort, 'bindAttachment'>
   media: Pick<MediaRunPort, 'waitForRun'>
   getTask(taskId: string): Promise<{ subscriptionId?: string | null } | null>
 }
+
+const videoHistorySchema = z.object({ jobs: z.array(z.object({ jobId: videoLocalIdSchema, taskId: videoLocalIdSchema,
+  savedOutputIds: z.array(videoLocalIdSchema).max(4).optional(), outputs: z.array(videoOutputSchema).max(4),
+  createdAt: z.number().nonnegative() })).optional() })
 
 /** Reference conversion is local; authorization, uploads and billing stay host-owned. */
 export class ConversationMediaService implements ConversationMediaPort {
@@ -69,9 +80,20 @@ export class ConversationMediaService implements ConversationMediaPort {
       }
     }
     const generated = new Map<string, MediaReferenceSource>()
+    const subscriptionId = input.subscriptionId ?? task.subscriptionId
+    const videoScope = subscriptionId ? { ...scope, subscriptionId } : undefined
     const reference = async (id: string, signal: AbortSignal): Promise<string> => {
       signal.throwIfAborted()
       await check()
+      if (id.startsWith('path_')) {
+        const local = await input.localMedia?.resolveInput(id, signal)
+        if (!local?.readPath || !this.options.images.importReference) throw new AppError('NOT_FOUND')
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(local.mediaType) || local.byteLength > MAX_REFERENCE_IMAGE_UPLOAD_BYTES) throw new AppError('INVALID_ARGUMENT')
+        const converted = await this.options.images.importReference(scope, input.taskId, local.readPath, signal, validate)
+        await check()
+        if (converted.sha256 !== local.sha256) throw new AppError('INVALID_STATE')
+        return converted.localAssetId
+      }
       const asset = await this.options.images.getAsset(scope, input.taskId, id)
       signal.throwIfAborted()
       await check()
@@ -102,7 +124,7 @@ export class ConversationMediaService implements ConversationMediaPort {
     const media = input.media
     const video = input.video
     const videoAttachments = new Map<string, (typeof input.attachments)[number]>()
-    if (video && this.options.videoReferences && task.subscriptionId) {
+    if (video && this.options.videoReferences && videoScope) {
       for (const attachment of [...input.attachments, ...(input.historicalAttachments ?? [])]) {
         if (!videoReferenceMimeSchema.safeParse(attachment.mediaType).success ||
           attachment.byteLength <= 0 || attachment.byteLength > MAX_VIDEO_REFERENCE_BYTES) continue
@@ -110,7 +132,68 @@ export class ConversationMediaService implements ConversationMediaPort {
         if (!videoAttachments.has(id)) videoAttachments.set(id, attachment)
       }
     }
-    const videoScope = task.subscriptionId ? { ...scope, subscriptionId: task.subscriptionId } : undefined
+    const store = this.options.videos
+    const videoOutputInput = (jobId: string, output: VideoOutput): ResolvedAttachmentInput | undefined => {
+      const extension = videoOutputExtension(output.mimeType)
+      if (extension !== 'mp4' && extension !== 'webm') return
+      const id = videoOutputAssetId(jobId, output.outputId)
+      return { attachmentId: id, sha256: output.sha256.toLowerCase(), displayName: `生成片段-${id.slice(-8)}.${extension}`,
+        mediaType: output.mimeType, byteLength: output.byteLength, extractionStatus: 'not-required' }
+    }
+    const savedVideos = (view: unknown) => {
+      if (!videoScope || !store || !video?.names.includes('video_from_video')) return []
+      // The host's task-scoped snapshot already verified which outputs still exist.
+      return (videoHistorySchema.parse(view).jobs ?? []).filter(job => job.taskId === input.taskId)
+        .sort((a, b) => b.createdAt - a.createdAt).flatMap(job => job.outputs.flatMap(output => {
+          if (!job.savedOutputIds?.includes(output.outputId) || !videoReferenceMimeSchema.safeParse(output.mimeType).success ||
+            output.byteLength > MAX_VIDEO_REFERENCE_BYTES) return []
+          const source = videoOutputInput(job.jobId, output)
+          return source ? [{ source, jobId: job.jobId, outputId: output.outputId }] : []
+        }))
+    }
+    const bindVideoSources = async (raw: unknown, signal: AbortSignal) => {
+      const parsed = videoToolGenerationInputSchema.parse(raw)
+      if (parsed.protocolVersion !== 3 || parsed.localAssetIds.length || !parsed.localVideoAssetIds?.length ||
+        (parsed.operation !== undefined && parsed.operation !== 'video-to-video')) throw new AppError('INVALID_ARGUMENT')
+      const ids = parsed.localVideoAssetIds ?? []
+      if (videoScope && this.options.videoReferences) {
+        for (const id of ids) {
+          const attachment = videoAttachments.get(id)
+          if (!attachment) continue
+          await check()
+          await this.options.videoReferences.bindAttachment(videoScope, input.taskId, attachment, signal, validate)
+        }
+      }
+      if (!ids.some(id => !id.startsWith('vref_'))) return parsed
+      if (!videoScope || !this.options.videoReferences || !video?.names.includes('video_get_job')) throw new AppError('SERVICE_UNAVAILABLE')
+      const snapshot = await video.execute('video_get_job', {}, signal)
+      await check()
+      const view = z.object({ runtime: videoRuntimeSchema }).parse(snapshot)
+      const profiles = view.runtime.profiles.filter(item => item.operations.includes('video-to-video') && item.videoReferenceSupport)
+      const profile = parsed.profileId ? profiles.find(item => item.profileId === parsed.profileId)
+        : profiles.find(item => item.profileId === view.runtime.defaultProfileId) ?? profiles[0]
+      const support = profile?.videoReferenceSupport
+      if (!profile || !support) throw new AppError('PERMISSION_DENIED')
+      if (ids.length > support.maxCount) throw new AppError('INVALID_ARGUMENT')
+      const supported = (item: ResolvedAttachmentInput) => support.mimeTypes.some(mime => mime === item.mediaType) && item.byteLength <= support.maxInputBytes
+      const history = ids.some(id => id.startsWith('vout_')) ? savedVideos(snapshot) : []
+      const sources: Array<{ path: string; name: string; sha256: string }> = []
+      for (const id of ids) {
+        if (id.startsWith('vref_')) continue
+        let item = await input.localMedia?.resolveInput(id, signal)
+        const saved = !item && history.find(asset => asset.source.attachmentId === id)
+        if (saved && store) item = { ...saved.source, readPath: await store.verifiedAssetPath(videoScope, input.taskId, saved.jobId, saved.outputId) }
+        await check()
+        if (!item?.readPath || !supported(item)) {
+          throw new AppError('INVALID_ARGUMENT', { message: '参考视频不可用或不符合当前模型的格式、大小限制。' })
+        }
+        sources.push({ path: item.readPath, name: item.displayName, sha256: item.sha256 })
+      }
+      const imported = await this.options.videoReferences.importBound(videoScope, input.taskId, sources, support, signal, validate)
+      await check()
+      let ordinal = 0
+      return { ...parsed, profileId: profile.profileId, localVideoAssetIds: ids.map(id => id.startsWith('vref_') ? id : imported[ordinal++]!.localAssetId) }
+    }
     return {
       media: media ? { names: media.names, execute: async (name, raw, parent) => {
         const signal = parent ? AbortSignal.any([input.signal, parent]) : input.signal
@@ -170,20 +253,7 @@ export class ConversationMediaService implements ConversationMediaPort {
           const ids: string[] = []
           for (const id of parsed.localAssetIds) ids.push(await reference(id, signal))
           args = { ...parsed, localAssetIds: ids }
-        } else if (name === 'video_from_video') {
-          const parsed = videoToolGenerationInputSchema.parse(raw)
-          if (parsed.protocolVersion !== 3 || parsed.localAssetIds.length || !parsed.localVideoAssetIds?.length ||
-            (parsed.operation !== undefined && parsed.operation !== 'video-to-video')) throw new AppError('INVALID_ARGUMENT')
-          if (videoScope && this.options.videoReferences) {
-            for (const id of parsed.localVideoAssetIds) {
-              const attachment = videoAttachments.get(id)
-              if (!attachment) continue
-              await check()
-              await this.options.videoReferences.bindAttachment(videoScope, input.taskId, attachment, signal, validate)
-            }
-          }
-          args = parsed
-        }
+        } else if (name === 'video_from_video') args = await bindVideoSources(raw, signal)
         signal.throwIfAborted()
         await check()
         const result = await video.execute(name, args, signal)
@@ -193,10 +263,15 @@ export class ConversationMediaService implements ConversationMediaPort {
         const view = z.object({ referenceAssets: z.array(z.object({ localAssetId: z.string(), status: z.string() }).passthrough()).optional(),
           referenceVideos: z.array(videoReferenceViewSchema).optional() }).passthrough().parse(result)
         const available = new Set(view.referenceAssets?.filter(asset => asset.status === 'SAVED').map(asset => asset.localAssetId))
-        const referenceVideos = [...videoAttachments].map(([localAssetId, attachment]) => ({
+        const referenceVideos: Array<{ localAssetId: string; taskId: string; name: string; mime: string; size: number; status: string;
+          sourceJobId?: string; sourceOutputId?: string }> = [...videoAttachments].map(([localAssetId, attachment]) => ({
           localAssetId, taskId: input.taskId, name: attachment.displayName.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 256) || 'video',
           mime: attachment.mediaType, size: attachment.byteLength, status: 'SAVED',
         }))
+        for (const { source, jobId, outputId } of savedVideos(result)) {
+          referenceVideos.push({ localAssetId: source.attachmentId, taskId: input.taskId, name: source.displayName,
+            mime: source.mediaType, size: source.byteLength, status: 'SAVED', sourceJobId: jobId, sourceOutputId: outputId })
+        }
         return { ...view, referenceSources: [...sources.values(), ...generated.values()].filter(source => available.has(source.localAssetId)),
           referenceVideos: [...referenceVideos, ...(view.referenceVideos ?? []).filter(asset => !videoAttachments.has(asset.localAssetId))].slice(0, 100) }
       } } : undefined,

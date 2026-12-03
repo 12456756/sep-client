@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ResolvedAttachmentInput } from './attachment-input'
 import type { LocalMediaProgress } from '../../src/shared/local-media-progress'
 
 export { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
@@ -82,4 +83,10 @@ export type LocalMediaOperation = z.infer<typeof localMediaOperation>
 export interface LocalMediaTool {
   readonly pathImport?: true
   execute(input: unknown, signal?: AbortSignal, onProgress?: (progress: LocalMediaProgress) => void): Promise<unknown>
+}
+
+/** Main-process only. Tool callers see IDs, never snapshot paths. */
+export interface BoundLocalMedia extends LocalMediaTool {
+  resolveInput(id: string, signal: AbortSignal): Promise<ResolvedAttachmentInput | undefined>
+  dispose(): Promise<void>
 }

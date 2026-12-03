@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, parse } from 'node:path'
 import { z } from 'zod'
 import type { ResolvedAttachmentInput } from '../domain/attachment-input'
 import { localMediaExecutable, localMediaH264Args } from '../domain/local-media-platform'
-import { localMediaImportPathOperation, localMediaOperation, type LocalMediaOperation, type LocalMediaTool } from '../domain/local-media-tools'
+import { localMediaImportPathOperation, localMediaOperation, type BoundLocalMedia, type LocalMediaOperation, type LocalMediaTool } from '../domain/local-media-tools'
 import { compositionFilters, compositionFps, compositionInputLimits, compositionInputs, compositionLoudness, resolveComposition } from './local-media-composition'
 import { localMediaCandidates, measuredLoudness } from './local-media-analysis'
 import { exportPlan, lowerVideoBitrate, verifyExport } from './local-media-export'
@@ -89,6 +89,7 @@ async function sameMediaVolume(temp: string, output: string): Promise<boolean> {
 interface BindOptions {
   attachments: readonly ResolvedAttachmentInput[]
   readPathSource?: ReturnType<typeof bindConversationMediaPath>
+  allowPathReferences?: boolean
   resolveAttachment: (input: ResolvedAttachmentInput, signal: AbortSignal) => Promise<ResolvedAttachmentInput | undefined>
   assertActive: (signal?: AbortSignal) => void
   runSignal: AbortSignal
@@ -127,7 +128,7 @@ export class LocalMediaRuntime {
   constructor(private readonly binDir: string, private readonly prepareTemp: () => Promise<string>,
     private readonly createSubtitleRecognizer?: () => Promise<SubtitleRecognizer>) {}
 
-  bind(options: BindOptions): LocalMediaTool & { dispose(): Promise<void> } {
+  bind(options: BindOptions): BoundLocalMedia {
     const enabled = new Map(options.attachments.filter(localMediaInput).map(input => [input.attachmentId, input]))
     const imported = new Map<string, { directory: string; input: ResolvedAttachmentInput & { readPath: string } }>()
     let disposed = false
@@ -172,6 +173,14 @@ export class LocalMediaRuntime {
     } }
     return {
       ...(importPath && { pathImport: true as const }),
+      resolveInput: async (id, signal) => {
+        assertActive(signal)
+        const snapshot = options.allowPathReferences ? imported.get(id) : undefined
+        if (!snapshot) return undefined
+        const resolved = await ctx.resolveAttachment(snapshot.input, signal)
+        assertActive(signal)
+        return resolved
+      },
       execute: (input, signal, onProgress) => this.execute(input, signal, ctx, enabled, onProgress),
       async dispose() {
         disposed = true
@@ -199,8 +208,6 @@ export class LocalMediaRuntime {
       const request = localMediaImportPathOperation.safeParse(input)
       if (!request.success) throw new Error('路径素材参数不正确。')
       if (!ctx.importPath) throw new Error('当前会话不允许从路径导入素材。')
-      if (!await this.hasExecutables()) throw new Error(missingComponentMessage)
-      ctx.assertActive(signal)
       return ctx.importPath(request.data.path, signal)
     }
     const parsed = localMediaOperation.safeParse(input)

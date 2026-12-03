@@ -48,11 +48,21 @@ export class VideoReferenceStore implements VideoReferencePort {
     return assets.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.localAssetId.localeCompare(b.localAssetId))
   }
   async import(scope: VideoScope, taskId: string, paths: readonly string[], support: VideoReferenceSupport, signal: AbortSignal, validate: () => void): Promise<LocalVideoReference[]> {
-    if (!paths.length || paths.length > Math.min(10, support.maxCount)) throw new AppError('INVALID_ARGUMENT', { message: `每次最多导入 ${Math.min(10, support.maxCount)} 个参考视频。` })
-    if ((await this.list(scope, taskId)).length + paths.length > 100) throw new AppError('INVALID_ARGUMENT', { message: '本对话参考视频已达上限，请移除不再需要的视频后导入。' })
+    return this.importSources(scope, taskId, paths.map(path => ({ path, name: basename(path) })), support, signal, validate)
+  }
+  /** Task-owned snapshots may use extensionless storage paths; verify their original digest before publishing. */
+  async importBound(scope: VideoScope, taskId: string, sources: readonly { path: string; name: string; sha256: string }[], support: VideoReferenceSupport, signal: AbortSignal, validate: () => void) {
+    return this.importSources(scope, taskId, sources, support, signal, validate)
+  }
+  private async importSources(scope: VideoScope, taskId: string, sources: readonly { path: string; name: string; sha256?: string }[],
+    support: VideoReferenceSupport, signal: AbortSignal, validate: () => void): Promise<LocalVideoReference[]> {
+    if (!sources.length || sources.length > Math.min(10, support.maxCount)) throw new AppError('INVALID_ARGUMENT', { message: `每次最多导入 ${Math.min(10, support.maxCount)} 个参考视频。` })
+    const known = await this.list(scope, taskId)
     const assets: LocalVideoReference[] = []
-    for (const source of paths) {
-      assets.push(await this.importFile(scope, taskId, resolve(source), basename(source), support, signal, validate))
+    for (const source of sources) {
+      const asset = await this.importFile(scope, taskId, resolve(source.path), source.name, support, signal, validate, undefined, source.sha256, known)
+      if (!known.some(item => item.localAssetId === asset.localAssetId)) known.push(asset)
+      assets.push(asset)
     }
     return assets
   }
@@ -79,7 +89,8 @@ export class VideoReferenceStore implements VideoReferencePort {
   }
 
   private async importFile(scope: VideoScope, taskId: string, path: string, name: string, support: VideoReferenceSupport,
-    signal: AbortSignal, validate: () => void, binding?: { id: string; sha256: string; byteLength: number }): Promise<LocalVideoReference> {
+    signal: AbortSignal, validate: () => void, binding?: { id: string; sha256: string; byteLength: number },
+    sourceSha256?: string, known?: readonly LocalVideoReference[]): Promise<LocalVideoReference> {
       signal.throwIfAborted(); validate()
       const stat = await lstat(path)
       if (binding && stat.size !== binding.byteLength) throw new AppError('INVALID_STATE')
@@ -112,9 +123,13 @@ export class VideoReferenceStore implements VideoReferencePort {
         const hash = createHash('sha256')
         if (!binding) for await (const chunk of chunks()) hash.update(chunk)
         const sha256 = binding?.sha256 ?? hash.digest('hex')
-        const asset: LocalVideoReference = { localAssetId: id, taskId, name: name.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 256) || 'video', mime, size: stat.size, status: 'SAVED', sha256, createdAt: Date.now() }
+        if (sourceSha256 && sourceSha256 !== sha256) throw new AppError('INVALID_ARGUMENT', { message: '参考片段与已登记的素材不一致。' })
+        const asset: LocalVideoReference = { localAssetId: id, taskId, name: basename(name).replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 256) || 'video', mime, size: stat.size, status: 'SAVED', sha256, createdAt: Date.now() }
         const problem = videoReferenceProblem([asset], support)
         if (problem) throw new AppError('INVALID_ARGUMENT', { message: problem })
+        const prior = sourceSha256 && known?.find(ref => ref.sha256 === sha256 && ref.mime === mime && ref.size === stat.size && ref.status === 'SAVED')
+        if (prior) return prior
+        if (known && known.length >= 100) throw new AppError('INVALID_ARGUMENT', { message: '本对话参考视频已达上限，请移除不再需要的视频后导入。' })
         await this.files.stream(part, chunks(), { byteLength: stat.size, sha256 }, signal)
         signal.throwIfAborted(); validate()
         await this.files.publish(part, target)
