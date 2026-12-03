@@ -304,6 +304,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     updatedAt: task.completedAt ?? task.lastRunEndedAt ?? task.currentRunStartedAt ?? task.queuedAt ?? task.startedAt ?? task.createdAt,
     participants: task.wechatOrigin ? [] : currentEmployeeId === GENERAL_ASSISTANT_ID ? [GENERAL_ASSISTANT_ID] : meta?.participants.length ? meta.participants : [currentEmployeeId].filter(Boolean),
     deliverables,
+    ...(kind === 'conversation' && task.conversationFileDeliveries ? { conversationFileDeliveries: task.conversationFileDeliveries } : {}),
     arrangementExecution: kind === 'flow' ? effectiveExecution : undefined,
     timeline: buildTimeline(task, kind, currentEmployeeName),
     messages: buildMessages(task, taskGoal, messages, streamingText, currentEmployeeId, currentEmployeeName, streamingRunId),

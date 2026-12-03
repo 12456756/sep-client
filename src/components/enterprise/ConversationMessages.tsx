@@ -116,7 +116,9 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
       <MessageTime createdAt={first?.createdAt ?? item.createdAt} today={today} />
     </div>
-  })}<ConversationResultCards taskId={work.id} results={results.get('unassigned')} />
+  })}{results.get('unassigned')?.length && work.conversationFileDeliveries?.some(row => row.callId !== undefined)
+    ? <p className="ent-conversation-status">其他任务文件</p> : null}
+    <ConversationResultCards taskId={work.id} results={results.get('unassigned')} />
     {menu}
   </>
 }

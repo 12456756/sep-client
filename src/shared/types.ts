@@ -99,6 +99,16 @@ export interface ClientTaskLog {
   level?: ClientTaskLogLevel
 }
 
+/** Host-confirmed positions in the task's append-only file list. */
+export interface ConversationFileDelivery {
+  runId: string
+  /** Absent for existing managed writes; present even for a native call with no installed files. */
+  callId?: string
+  fileIndexes: number[]
+  /** Host publication binding. Absent on legacy/live-only delivery rows. */
+  publication?: { planDigest: string; receiptDigest?: string }
+}
+
 /** Serialized task shape returned by Electron main. */
 export interface ClientTask {
   id: string
@@ -115,6 +125,7 @@ export interface ClientTask {
   completedAt: number | null
   error: string | null
   files: string[]
+  conversationFileDeliveries?: ConversationFileDelivery[]
   externalFileReceipts?: Record<string, import('./result-files').ExternalResultReceipt>
   fileSaveIntents?: Record<string, ResultSaveIntent>
   logs: ClientTaskLog[]
