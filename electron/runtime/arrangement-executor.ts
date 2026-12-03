@@ -872,7 +872,7 @@ export class ArrangementExecutor {
             useNativeSystemPrompt: true,
             modelRequestAwareness: false,
             transformSystemPrompt: translatePiNativeSystemPrompt,
-            fixedSystemPrompt: buildArrangementNodeSystemPrompt(plan, executionNode, dependencies, employee, knowledgeContext) + scheduledTextDeliveryPrompt +
+             fixedSystemPrompt: buildArrangementNodeSystemPrompt(plan, executionNode, dependencies, employee, knowledgeContext) + scheduledTextDeliveryPrompt +
               (mediaSession ? `\n【已授权媒体输入与原任务】\n${mediaSession.inputPrompt}\n媒体最终文件由主进程根据 mediaDeliverables 自动保存，勿自行写入或覆盖计划中的媒体路径。不要等待或轮询媒体任务；恢复时使用原任务，不重新生成。` : ''),
           } : { systemPrompt: employee.systemPrompt }),
           mediaTools: mediaEvidence ? mediaEvidence.wrap(mediaTools) : mediaTools,
