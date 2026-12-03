@@ -55,7 +55,8 @@ test('conversation handoff validates employee and general targets and returns th
 })
 
 test('conversation accepts 128 attachment references and rejects 129', () => {
-  const input = { taskId: 'task', prompt: 'Inspect attachments', attachmentRefs: Array.from({ length: 128 }, (_, index) => ({ attachmentId: `attachment-${index}`, sha256: 'a'.repeat(64) })) }
+  const input = { taskId: 'task', prompt: 'Inspect attachments', attachmentSessionId: 'import-session',
+    attachmentRefs: Array.from({ length: 128 }, (_, index) => ({ attachmentId: `attachment-${index}`, sha256: 'a'.repeat(64) })) }
   assert.equal(route.schema.safeParse(input).success, true)
   assert.equal(route.schema.safeParse({ ...input, attachmentRefs: [...input.attachmentRefs, input.attachmentRefs[0]] }).success, false)
 })

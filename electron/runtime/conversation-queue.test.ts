@@ -263,7 +263,8 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
           sequence: 1, occurredAt: 1, data: { text: '已发送 report.md' } })
       } else if (prompt.startsWith('exercise tool approvals')) {
         const request = { taskId: task.id, runId: options.context.runId, subscriptionId: 'employee' }
-        video.assertConversationSubmission!(new AbortController().signal)
+        const signal = new AbortController().signal
+        video.assertConversationSubmission!(signal)
         assert.equal(await media.requestApproval({ ...request, toolName: 'media_cancel_job', input: { jobId: 'image-job', cancelUpstream: true } }), true)
         assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
@@ -336,7 +337,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     assert.deepEqual(await read({ ...key('a'), runId: 'desktop-next' }), { state: 'pending' })
     await conversation.enqueueTextOnly(key('e'), 'exercise tool approvals', controller.signal, undefined, workspace.revision)
     await waitFor(async () => (await runs.get(owner, task.id, key('e').runId))?.outcome === 'completed')
-    assert.equal(approvals.length, 3, 'video submission does not ask for approval in WeChat')
+    assert.equal(approvals.length, 3)
     assert.deepEqual(desktopToolApprovals, [browserMode], 'browser handoff still goes to the desktop')
     desktopToolApprovals.length = 0
     await queue.enqueue(task.id, { id: 'desktop-approvals', prompt: 'exercise tool approvals' }, async () => ({}))
