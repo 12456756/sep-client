@@ -146,6 +146,19 @@ export interface ConversationExecutorOptions {
   selectScheduledOutputDirectory?: ScheduleManagementServices['selectOutputDirectory']
 }
 
+interface ConversationContinuation {
+  mode?: SessionRecoveryMode
+  confirmed?: boolean
+  attachmentRefs?: AttachmentRef[]
+  knowledge?: KnowledgeSelection
+  runId?: string
+  signal?: AbortSignal
+  messageId?: string
+  messageReceivedAt?: number
+  scheduleDraftAction?: ConversationScheduleDraftAction
+  wechatTurn?: QueuedRun['wechatTurn']
+}
+
 export class ConversationExecutor {
   private readonly conversationStores = new Map<string, ConversationContextStore>()
   private readonly conversationAdapters = new Map<string, SharedPiSession>()
@@ -161,7 +174,7 @@ export class ConversationExecutor {
   async continue(
     taskId: string,
     prompt: string,
-    recovery: { mode?: SessionRecoveryMode; confirmed?: boolean; attachmentRefs?: AttachmentRef[]; knowledge?: KnowledgeSelection; runId?: string; signal?: AbortSignal; messageId?: string; messageReceivedAt?: number; scheduleDraftAction?: ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn'] } = {},
+    recovery: ConversationContinuation = {},
   ): Promise<void> {
     await this.continueAs(taskId, prompt, undefined, recovery)
   }
@@ -969,7 +982,7 @@ export class ConversationExecutor {
     taskId: string,
     prompt: string,
     employeeOverride: string | undefined,
-    recovery: { mode?: SessionRecoveryMode; confirmed?: boolean; attachmentRefs?: AttachmentRef[]; knowledge?: KnowledgeSelection; runId?: string; signal?: AbortSignal; messageId?: string; messageReceivedAt?: number; scheduleDraftAction?: ConversationScheduleDraftAction; wechatTurn?: QueuedRun['wechatTurn'] },
+    recovery: ConversationContinuation,
   ): Promise<void> {
     recovery.signal?.throwIfAborted()
     const scope = this.options.taskManager.getCurrentUserScope()
