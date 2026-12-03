@@ -4,6 +4,7 @@ const VIDEO_ERROR_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   VIDEO_BUDGET_EXCEEDED: '已超过企业视频预算。',
   MEDIA_FORBIDDEN: '当前账号没有视频生成权限。',
   QUOTE_EXPIRED: '本次视频报价已过期。',
+  PAYMENT_FUNDING_CHANGED: '个人钱包需承担的金额已增加，未提交生成。请重新发起生成。',
   VIDEO_CONCURRENCY_LIMIT: '视频任务数已达到并发上限，请稍后重试。',
   INVALID_VIDEO_REFERENCE_UPLOAD: '参考视频上传内容无效，请重新选择文件。',
   INVALID_VIDEO_REFERENCE: '参考视频无效，请重新导入。',

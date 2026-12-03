@@ -260,6 +260,23 @@ test('V3 receipt preserves SEP measured delivery evidence and rejects incomplete
   }
 })
 
+test('V3 quote and receipt accept explicit width and height as billing resolution', async () => {
+  const requestedSpec = { durationSeconds: 4, width: 1280, height: 720 }
+  const request = videoRequestWithIdentitySchema.parse({ ...fixture.request, protocolVersion: 3, specRevision: 2,
+    parameterSources: { width: 'user', height: 'user' }, parameters: requestedSpec, requestedSpec })
+  const billingDimensions = { ...billingDimensionsV3, durationSeconds: 4, resolution: '1280x720' }
+  const quoteResponse = { ...quoteV3, effectiveSpec: requestedSpec, billingDimensions }
+  const receiptResponse = { ...receipt, protocolVersion: 3, semanticHashVersion: 3, specRevision: 2,
+    effectiveSpec: requestedSpec, billingDimensions, deliveryStatus: 'matched',
+    actualSpec: { durationSeconds: 4, width: 1280, height: 720, frameRate: 24, mimeType: 'video/mp4', hasAudio: false, source: 'measured' } }
+  const { clientRequestId: _id, quoteId: _quote, ...quoteRequest } = request
+  assert.deepEqual((await gateway(async () => json(quoteResponse)).quote(quoteRequest, signal)).effectiveSpec, requestedSpec)
+  assert.deepEqual((await gateway(async () => json(receiptResponse)).submit(request, signal)).effectiveSpec, requestedSpec)
+  const mismatched = { ...billingDimensions, resolution: '720x1280' }
+  await assert.rejects(gateway(async () => json({ ...quoteResponse, billingDimensions: mismatched })).quote(quoteRequest, signal), { code: 'SPEC_CONFLICT' })
+  await assert.rejects(gateway(async () => json({ ...receiptResponse, billingDimensions: mismatched })).submit(request, signal), { gatewayCode: 'VIDEO_RECEIPT_MISMATCH' })
+})
+
 test('real adapter uses only SEP video-real paths and preserves actual quote metadata', async () => {
   const urls: string[] = []
   const adapter = gateway(async (url, init) => {

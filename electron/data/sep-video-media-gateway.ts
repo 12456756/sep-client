@@ -72,6 +72,13 @@ function requestStage(path: string, method: 'GET' | 'POST'): VideoRequestStage |
   return undefined
 }
 
+function videoBillingDimensionsMatch(request: Pick<VideoRequest, 'requestedSpec' | 'operation'>, billing: NonNullable<VideoReceipt['billingDimensions']>): boolean {
+  const spec = request.requestedSpec
+  if (!spec) return false
+  const resolution = spec.resolution ?? (spec.width !== undefined && spec.height !== undefined ? `${spec.width}x${spec.height}` : undefined)
+  return billing.operation === request.operation && billing.durationSeconds === spec.durationSeconds && billing.resolution === resolution
+}
+
 function validateV3Receipt(receipt: VideoReceipt, request?: VideoRequest): VideoReceipt {
   if (receipt.protocolVersion !== 3) {
     if (request?.protocolVersion === 3) throw new SepVideoGatewayError('VIDEO_RECEIPT_MISMATCH')
@@ -83,7 +90,7 @@ function validateV3Receipt(receipt: VideoReceipt, request?: VideoRequest): Video
     (receipt.status === 'SUCCEEDED' || receipt.status === 'PARTIAL_SUCCEEDED') && !measured ||
     receipt.deliveryStatus === 'matched' && !measured ||
     request && (receipt.specRevision !== request.specRevision || !mediaSpecsEqual(request.requestedSpec!, receipt.effectiveSpec) ||
-      receipt.billingDimensions.operation !== request.operation || receipt.billingDimensions.durationSeconds !== request.requestedSpec!.durationSeconds || receipt.billingDimensions.resolution !== request.requestedSpec!.resolution)) {
+      !videoBillingDimensionsMatch(request, receipt.billingDimensions))) {
     throw new SepVideoGatewayError('VIDEO_RECEIPT_MISMATCH')
   }
   return receipt
@@ -148,7 +155,7 @@ class SepVideoGateway implements VideoGatewayPort {
     if (request.protocolVersion === 3 && this.options.mock) throw new AppError('UPGRADE_REQUIRED')
     const { parameters: _parameters, ...versioned } = request
     const value = await this.json('/quotes', 'POST', request.protocolVersion === 3 ? versioned : request, videoQuoteResponseSchema, signal)
-    if (request.protocolVersion === 3 && (value.mock || value.protocolVersion !== 3 || value.semanticHashVersion !== 3 || value.specRevision !== request.specRevision || !value.effectiveSpec || !mediaSpecsEqual(request.requestedSpec!, value.effectiveSpec) || !value.billingDimensions || value.billingDimensions.operation !== request.operation || value.billingDimensions.durationSeconds !== request.requestedSpec!.durationSeconds || value.billingDimensions.resolution !== request.requestedSpec!.resolution)) {
+    if (request.protocolVersion === 3 && (value.mock || value.protocolVersion !== 3 || value.semanticHashVersion !== 3 || value.specRevision !== request.specRevision || !value.effectiveSpec || !mediaSpecsEqual(request.requestedSpec!, value.effectiveSpec) || !value.billingDimensions || !videoBillingDimensionsMatch(request, value.billingDimensions))) {
       throw new AppError('SPEC_CONFLICT', { details: { field: 'effectiveSpec', source: 'platform', stage: 'video-quote' } })
     }
     return { quoteId: value.quoteId, requestHash: value.semanticSha256.toLowerCase(), expiresAt: Date.parse(value.expiresAt), status: value.pricingStatus, amount: value.amountCny, currency: value.mock ? 'MOCK' : 'CNY',

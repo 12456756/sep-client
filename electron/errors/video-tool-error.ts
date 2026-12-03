@@ -16,7 +16,7 @@ export interface VideoToolFailureDiagnostic {
 
 const SAFE_EXCEPTION_TYPES = new Set(['Error', 'TypeError', 'AuthApiError', 'AppError', 'ZodError', 'SepVideoGatewayError'])
 const SAFE_RESOURCES = new Set(['skills', 'subscriptions', 'employment-token', 'video'])
-const SAFE_STAGES = new Set(['skill-preparation', 'video-authorization', 'video-reference-upload', 'video-quote', 'video-submit', 'video-query'])
+const SAFE_STAGES = new Set(['skill-preparation', 'media-quote-approval', 'video-tool-policy', 'video-authorization', 'video-reference-upload', 'video-quote', 'video-submit', 'video-query'])
 
 function safeExceptionType(value: unknown): string {
   return typeof value === 'string' && SAFE_EXCEPTION_TYPES.has(value) ? value : 'Error'
@@ -67,6 +67,10 @@ export function videoToolFailureFrom(error: unknown): MediaToolFailure {
   if (error instanceof AuthApiError) return authFailure(error).failure
   if (!(error instanceof AppError)) return mediaToolFailure('INTERNAL_ERROR', '视频操作失败，尚未取得具体原因，请联系平台管理员；勿推断模型缺失或自动重新生成。')
   const meta = mediaToolFailureFrom(error).error
+  if (error.details?.stage === 'media-quote-approval') return mediaToolFailure(error.code, meta.message, meta)
+  if (error.code === 'PERMISSION_DENIED' && error.details?.stage === 'video-tool-policy') {
+    return mediaToolFailure(error.code, '当前工作的工具权限不允许生成视频，未提交生成。', meta)
+  }
   if (error.details?.stage === 'video-reference-upload') {
     const reason = meta.gatewayCode === 'VIDEO_INVALID_RESPONSE' ? '上传接口返回的数据不符合约定。' : ''
     return mediaToolFailure(error.code, `参考视频上传失败，未提交视频生成请求。${reason}`, meta)

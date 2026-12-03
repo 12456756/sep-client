@@ -1,12 +1,33 @@
-import { describe, it } from 'node:test'
+import { describe, it, test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { AppError } from './app-error'
 import { mediaToolFailureFrom } from './media-tool-error'
-import { videoToolFailureFrom } from './video-tool-error'
+import { videoToolFailureDiagnostic, videoToolFailureFrom } from './video-tool-error'
+import { ERROR_CODES } from './error-codes'
+import { videoErrorMessage } from '../../src/shared/video-errors'
 import { mediaJobFailure } from './media-job-error'
 import { VideoRequestError } from './video-request-error'
 
+test('video distinguishes quote refusal, quote timeout and tool policy denial', () => {
+  for (const code of ['MEDIA_QUOTE_DECLINED', 'MEDIA_QUOTE_APPROVAL_TIMEOUT', 'MEDIA_QUOTE_APPROVAL_UNAVAILABLE'] as const) {
+    const error = new AppError(code, { details: { stage: 'media-quote-approval', submissionState: 'not_submitted', billingState: 'not_reserved' } })
+    assert.deepEqual(videoToolFailureFrom(error).error, { code, message: ERROR_CODES[code].message,
+      stage: 'media-quote-approval', submissionState: 'not_submitted', billingState: 'not_reserved' })
+    assert.equal(videoToolFailureDiagnostic(error).stage, 'media-quote-approval')
+  }
+  const policy = new AppError('PERMISSION_DENIED', { details: { stage: 'video-tool-policy' } })
+  assert.match(videoToolFailureFrom(policy).error.message, /工具权限/)
+  assert.equal(videoToolFailureDiagnostic(policy).stage, 'video-tool-policy')
+})
 describe('media tool error projection', () => {
+  it('tells users to start a new generation when the personal wallet share increases', () => {
+    const code = 'PAYMENT_FUNDING_CHANGED'
+    const message = '个人钱包需承担的金额已增加，未提交生成。请重新发起生成。'
+    assert.equal(new AppError(code).message, message)
+    assert.equal(videoErrorMessage(code), message)
+    assert.equal(videoToolFailureFrom(new AppError(code)).error.message, message)
+  })
+
   it('preserves safe request diagnostics for jobs and tools while rejecting malformed fields', () => {
     const error = new VideoRequestError({ gatewayCode: 'VIDEO_HTTP_ERROR', statusCode: 503, stage: 'video-submit',
       businessCode: 'UPSTREAM_TIMEOUT', source: 'upstream', requestId: 'req-diagnostic' })

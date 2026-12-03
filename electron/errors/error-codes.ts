@@ -52,6 +52,10 @@ export const ERROR_CODES = {
   VIDEO_BUDGET_EXCEEDED: { status: 402, retryable: false, level: 'warn', message: '已超过企业视频预算。' },
   MEDIA_FORBIDDEN: { status: 403, retryable: false, level: 'warn', message: '当前账号没有视频生成权限。' },
   QUOTE_EXPIRED: { status: 409, retryable: false, level: 'warn', message: '本次视频报价已过期。' },
+  MEDIA_QUOTE_DECLINED: { status: 409, retryable: false, level: 'warn', message: '已取消本次生成，未提交。' },
+  MEDIA_QUOTE_APPROVAL_TIMEOUT: { status: 409, retryable: false, level: 'warn', message: '报价确认已超时，未提交生成。' },
+  MEDIA_QUOTE_APPROVAL_UNAVAILABLE: { status: 409, retryable: false, level: 'warn', message: '无法完成报价确认，未提交生成。' },
+  PAYMENT_FUNDING_CHANGED: { status: 409, retryable: false, level: 'warn', message: '个人钱包需承担的金额已增加，未提交生成。请重新发起生成。' },
   VIDEO_CONCURRENCY_LIMIT: { status: 409, retryable: false, level: 'warn', message: '视频任务数已达到并发上限，请稍后重试。' },
   INTERNAL_ERROR: { status: 500, retryable: false, level: 'error', message: '操作未能完成。' },
 } as const

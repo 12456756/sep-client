@@ -28,6 +28,7 @@ const names: readonly VideoToolName[] = ['video_from_image', 'video_from_video',
 const TERMINAL_FAILURE_CODES = new Set([
   'PERMISSION_DENIED', 'AUTH_REQUIRED', 'INSUFFICIENT_FUNDS', 'VIDEO_BUDGET_EXCEEDED',
   'MEDIA_FORBIDDEN', 'QUOTE_EXPIRED', 'VIDEO_CONCURRENCY_LIMIT',
+  'MEDIA_QUOTE_DECLINED', 'MEDIA_QUOTE_APPROVAL_TIMEOUT', 'MEDIA_QUOTE_APPROVAL_UNAVAILABLE', 'PAYMENT_FUNDING_CHANGED',
 ])
 
 function terminalVideoFailure(error: unknown): boolean {
@@ -127,7 +128,7 @@ export class VideoRunService implements VideoRunPort {
       return pending.finally(() => run.pending.delete(pending))
     }
     return { names: allowed, execute: (name, raw, parent) => activity(async () => {
-      if (!allowed.includes(name)) throw new AppError('PERMISSION_DENIED')
+      if (!allowed.includes(name)) throw new AppError('PERMISSION_DENIED', { details: { stage: 'video-tool-policy' } })
       const signal = AbortSignal.any([controller.signal, ...(parent ? [parent] : [])])
       signal.throwIfAborted()
       if (name === 'video_get_job') {
