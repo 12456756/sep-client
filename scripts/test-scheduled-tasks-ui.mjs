@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const creationNavigationOnly = process.argv.includes('--creation-navigation')
+const wechatPreviewOnly = process.argv.includes('--wechat-preview')
 const creationDeletionOnly = process.argv.includes('--creation-deletion')
 const historyLabelsOnly = process.argv.includes('--history-labels')
 const groupingOnly = process.argv.includes('--task-grouping')
@@ -488,7 +489,7 @@ try {
       assert.ok(Math.max(...centers) - Math.min(...centers) < 2, JSON.stringify(centers))
       assert.ok(await page.locator('.ent-sch-main-pane').evaluate(element => element.scrollWidth <= element.clientWidth + 1))
     }
-    if (!creationNavigationOnly) await checkHomeLayout()
+    if (!creationNavigationOnly && !wechatPreviewOnly) await checkHomeLayout()
     const modelControl = container => container.getByRole('combobox', { name: '模型', exact: true })
     const modelValue = async container => (await modelControl(container).textContent()).trim()
     const selectModel = async (container, value) => {
@@ -500,6 +501,12 @@ try {
       assert.equal(await modelValue(container), value)
     }
     await homeGoal.waitFor()
+    await homeGoal.fill('每天生成一份文档，将该文件发送到当前绑定微信。')
+    await page.getByText('发送到绑定微信：一份成果文件', { exact: true }).waitFor()
+    await homeGoal.fill('每天生成一份文档，不要发到微信。')
+    await page.getByText('发送到绑定微信：一份成果文件', { exact: true }).waitFor({ state: 'detached' })
+    await homeGoal.clear()
+    if (wechatPreviewOnly) { await page.close(); continue }
     const checkControls = async (container, automatic, natural = false) => {
       assert.equal(await container.getByLabel('执行员工', { exact: true }).count(), automatic || natural ? 0 : 1)
       assert.equal(await container.getByLabel('任务模式', { exact: true }).count(), natural ? 0 : 1)
@@ -875,5 +882,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

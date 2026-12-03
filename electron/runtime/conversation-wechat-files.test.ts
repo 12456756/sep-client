@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test'
 import { effectivePermissionPolicy } from '../domain/arrangement-plan'
 import { bindConversationWechatFiles, requestsWechatFileSend, type ConversationWechatFiles } from './conversation-wechat-files'
 import { runtimeFileToolPolicy } from './file-tool-policy'
+import { bindWechatSend } from './wechat-outbound'
 import type { WechatMediaFile } from './wechat-ilink-media'
 
 test('WeChat send intent is based on the live user message and supports either input surface', () => {
@@ -71,6 +72,20 @@ test('existing and newly written files follow all three permission tiers, inters
   const send = bindConversationWechatFiles({ ...f, policy: runtimeFileToolPolicy(undefined, f.workspace), attachments: [] })
   await assert.rejects(send({ path: join(linkedDirectory, 'internal.txt') }), /不在本轮/)
   assert.equal(f.uploads.length, 11)
+})
+
+test('account sends use distinct media types for supported images, videos, and generic files', async t => {
+  const f = await fixture(t)
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR8sAAAAASUVORK5CYII=', 'base64')
+  const mp4Header = Buffer.from('000000106674797069736f6d00000000', 'hex')
+  const port = { ...f.port, async sendText() { return assert.fail('no text expected') } }
+  const file = bindConversationWechatFiles({ ...f, policy: runtimeFileToolPolicy(undefined, f.workspace), attachments: [] })
+  const send = bindWechatSend({ port, file, assertActive: f.assertActive })
+  for (const [path, bytes] of [['image.png', png], ['video.mp4', mp4Header], ['report.txt', Buffer.from('report')]] as const) {
+    await writeFile(join(f.workspace, path), bytes)
+    assert.deepEqual(await send({ path }), { sent: true, name: path })
+  }
+  assert.deepEqual(f.uploads.map(item => item.kind), ['image', 'video', 'file'])
 })
 
 test('outbound attachments are exact conversation snapshots and tampering or cancellation prevents upload', async t => {

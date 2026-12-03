@@ -358,7 +358,8 @@ for (const [first, permissionPreset, fullFileAccess] of [
   ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
 ] as const) {
   test(`a newly bound ${permissionPreset} conversation (full access: ${!!fullFileAccess}) starts from ${first} and serializes the other input`, async () => {
-    const data = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
+    const root = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
+    const data = join(root, 'app-data')
     const owner = { memberId: 'member', enterpriseId: 'enterprise' }
     const manager = new TaskManager(data), runs = new TaskRunStore(data), queueStore = new ConversationQueueStore(data)
     const plans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data)
@@ -373,7 +374,7 @@ for (const [first, permissionPreset, fullFileAccess] of [
     let active = 0
     let release!: () => void
     const firstInput = new Promise<void>(resolve => { release = resolve })
-    const external = join(await realpath(data), 'outside.md')
+    const external = join(await realpath(root), 'outside.md')
     await writeFile(external, 'initial')
     const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: plans,
       resolveEmployee: () => model, authorizeModel: async () => model,
@@ -385,6 +386,14 @@ for (const [first, permissionPreset, fullFileAccess] of [
           return true
         } }
       },
+      wechatOutbound: (current, signal) => ({
+        async sendText() { assert.fail('expected attachment only') },
+        async send(load) {
+          assert.deepEqual(current, owner)
+          sent.push({ from: 'desktop', bytes: (await load(signal ?? controller.signal)).bytes.toString() })
+          return true
+        },
+      }),
       getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
       onConversationSettled: (taskId, runId, owner) => queue.settled(taskId, runId, owner),
       createWorker: options => ({ async run(prompt) {
@@ -392,7 +401,8 @@ for (const [first, permissionPreset, fullFileAccess] of [
         try {
           const input = prompt.split('\n', 1)[0]!
           seen.push(input)
-          assert.deepEqual(await options.context.sendWechatFile?.({ path: 'existing.md' }), { sent: true, name: 'existing.md' })
+          const send = input === incoming.wechat ? options.context.sendWechatFile : options.context.sendWechat
+          assert.deepEqual(await send?.({ path: 'existing.md' }), { sent: true, name: 'existing.md' })
           const policy = options.context.toolPolicy!
           const local = input === incoming.wechat && fullFileAccess === true
           assert.equal(policy.preset, permissionPreset === 'read-only' ? 'read-only' : 'workspace-edit')
@@ -469,7 +479,7 @@ for (const [first, permissionPreset, fullFileAccess] of [
       assert.equal(await readFile(external, 'utf8'), fullFileAccess ? 'updated by WeChat' : 'initial')
       assert.deepEqual((await tasks.messages(id)).filter(message => message.role === 'user').map(message => message.content), seen)
       assert.deepEqual(await conversation.readResult({ ...key, runId: 'desktop-first' }, controller.signal), { state: 'pending' })
-    } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(data, { recursive: true, force: true }) }
+    } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
   })
 }
 
@@ -488,24 +498,22 @@ test('desktop file consent survives follow-ups and runtime restart without cross
     resolveEmployee: () => model, authorizeModel: async () => model,
     getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
     onConversationSettled: async (id, runId) => { await queue.settled(id, runId); settled.push(runId) },
-    wechatFiles: () => ({ fullFileAccess: true, async send(load) {
+    wechatOutbound: () => ({ async sendText() { assert.fail('expected a file') }, async send(load) {
       submitted.push((await load(new AbortController().signal)).bytes.toString())
       return true
     } }),
     createWorker: options => ({ async run() {
       const context = options.context
       fileScopes.push(context.toolPolicy?.fileAccess)
-      const send = context.sendWechatFile
+      const send = context.sendWechat!
       if (context.runId === 'no-send-intent') {
         assert.equal(managedFilePath(external, context.toolPolicy!), external)
-        assert.equal(send, undefined)
+        await assert.rejects(send({ path: external }), /本轮用户没有要求立即发送到绑定微信/)
       } else if (['allowed', 'next', 'restored'].includes(context.runId)) {
-        assert.ok(send)
         assert.equal(managedFilePath(external, context.toolPolicy!), external)
         assert.deepEqual(await send({ path: external }), { sent: true, name: 'test.md' })
         await assert.rejects(send({ path: protectedFile }), /不在本轮微信发送权限内/)
       } else {
-        assert.ok(send)
         assert.equal(managedFilePath(external, context.toolPolicy!), null)
         await assert.rejects(send({ path: external }), /不在本轮微信发送权限内/)
       }

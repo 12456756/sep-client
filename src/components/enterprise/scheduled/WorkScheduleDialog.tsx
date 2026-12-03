@@ -7,6 +7,7 @@ import { scheduledDefinitionSchema } from '../../../features/enterprise/schedule
 import { initialTiming, timingConfiguration, tomorrowTiming } from '../../../features/enterprise/scheduled-time-form'
 import { clearPendingWorkSchedule, readPendingWorkSchedule, retainWorkSchedule } from '../../../features/enterprise/work-schedule-pending'
 import { ScheduledTimeSettings } from './ScheduledTimeSettings'
+import { describeScheduledWechatIntent, previewScheduledWechatIntent } from '../../../shared/scheduled-wechat-delivery'
 
 interface Props {
   source?: { id: string; title: string }
@@ -90,6 +91,11 @@ export function WorkScheduleDialog({ source, definition, scopeKey, api = window.
         <div className="ent-sch-editor-body"><fieldset disabled={busy || loading || Boolean(pending)}>
           <label className="sr-only" htmlFor="work-schedule-title">任务标题</label><input ref={titleInput} id="work-schedule-title" className="ent-sch-title-input" aria-label="任务标题" required maxLength={160} value={name} onChange={event => setName(event.target.value)} placeholder="定时任务标题" />
           <ScheduledTimeSettings value={timing} onChange={setTiming} employeeId={original?.input.subscriptionId ?? context?.subscriptionId ?? ''} modelId={original?.input.modelId ?? context?.modelId ?? ''} model={timeModel} onParsingChange={setParsing} />
+          {(() => {
+            const preview = original ? previewScheduledWechatIntent(original.input.goal) : { intent: context?.wechatIntent, ambiguous: context?.wechatAmbiguous }
+            return preview.intent ? <p className="ent-sch-help">{describeScheduledWechatIntent(preview.intent)}</p>
+              : preview.ambiguous ? <p className="ent-sch-help" role="status">原工作的微信投递内容不明确。</p> : null
+          })()}
         </fieldset>{loading ? <p role="status">正在读取工作计划…</p> : null}{error ? <p role="alert" className="ent-sch-modal-error">{error}</p> : null}</div>
         <footer><button type="button" className="ent-btn" disabled={busy} onClick={onClose}>取消</button><button type="submit" className="ent-btn primary" disabled={busy || loading || !name.trim() || (!original && !context && !pending)}>{sending ? <LoaderCircle size={15} className="ent-sch-spin" /> : null}{sending ? '正在保存…' : pending ? '核对并重试' : original ? '保存并启用' : '创建并启用'}</button></footer>
       </form>

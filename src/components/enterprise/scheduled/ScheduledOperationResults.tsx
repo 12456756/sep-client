@@ -1,8 +1,10 @@
 import type { ScheduledOccurrence, ScheduledOperation } from '../../../shared/scheduled-tasks'
 import { scheduledDingTalkActionLabels } from '../../../shared/scheduled-tasks'
+import { WECHAT_SEND_TOOL } from '../../../shared/wechat-connector'
 import { TERMINAL_RUNS } from '../../../features/enterprise/scheduled-task-model'
 
 const operationNames: Record<string, string> = {
+  [WECHAT_SEND_TOOL]: '微信投递',
   dingtalk_execute: '钉钉操作', qqmail_execute: 'QQ 邮件', feishu_execute: '飞书操作', wecom_execute: '企业微信操作',
   kdocs_execute: '金山文档操作', tencent_meeting_execute: '腾讯会议操作',
   mcp__playwright__browser_submit_scheduled_form: '网页表单',
@@ -24,6 +26,7 @@ const reasons: Record<NonNullable<ScheduledOperation['reason']>, string> = {
   'read-diagnostic-rejected': '客户端不允许调试参数，这次只读排查没有提交给钉钉',
   'diagnostic-rejected': '辅助排查未通过客户端校验，未提交给连接器',
   'browser-redirect-unverified': '跳转目标无法核实，未打开链接',
+  'wechat-unbound': '尚未绑定微信', 'wechat-rebind': '微信授权失效，请重新扫码', 'wechat-no-context': '请先在微信 ClawBot 会话发一条消息',
   'platform-rejected': '连接器返回失败，未记录更具体的原因',
   'receipt-unverified': '没有可核实的成功回执',
   'submission-uncertain': '无法确认提交结果，不会自动重发',
@@ -48,13 +51,17 @@ function hasUsefulSuccessDetails(operation: ScheduledOperation) {
     (operation.tool.startsWith('mcp__playwright__browser_') && Object.hasOwn(operationNames, operation.tool)))
 }
 
+function submitted(operation: ScheduledOperation): boolean {
+  return operation.tool === WECHAT_SEND_TOOL || operation.delivery?.confirmation === 'submitted'
+}
+
 function OperationRow({ operation, position, active }: { operation: ScheduledOperation; position: number; active: boolean }) {
   const action = dingTalkActionLabel(operation)
   const receipt = visibleReceipt(operation)
-  const target = operation.delivery?.target ?? operation.target
+  const target = operation.tool === WECHAT_SEND_TOOL ? '已绑定微信' : operation.delivery?.target ?? operation.target
   const status = {
     submitting: active ? '正在执行' : '结果待核实',
-    succeeded: operation.delivery?.confirmation === 'submitted' ? '已提交，待核验'
+    succeeded: submitted(operation) ? '已提交，待核验'
       : operation.tool === 'scheduled_file_publish' ? '已交付' : operation.tool.startsWith('mcp__playwright__browser_') ? '网页动作已执行' : '执行成功',
     failed: '执行失败', unknown: '结果待核实', 'not-executed': '未执行',
   }[operation.status]
@@ -79,7 +86,7 @@ export function ScheduledOperationResults({ run }: { run: Pick<ScheduledOccurren
     {!!exceptions.length && <ol className="ent-sch-attempts ent-sch-operations" aria-label="未成功或尚未完成的操作">
       {exceptions.map(row => <OperationRow key={row.operation.key} {...row} active={active} />)}
     </ol>}
-    {!!successes.length && <details className="ent-sch-operation-successes"><summary>{successes.some(({ operation }) => operation.delivery?.confirmation === 'submitted') ? '已完成或已提交的操作' : '成功操作'}（{successes.length} 项）</summary>
+    {!!successes.length && <details className="ent-sch-operation-successes"><summary>{successes.some(({ operation }) => submitted(operation)) ? '已完成或已提交的操作' : '成功操作'}（{successes.length} 项）</summary>
       <ol className="ent-sch-attempts ent-sch-operations">{successes.map(row => <OperationRow key={row.operation.key} {...row} active={active} />)}</ol>
     </details>}
     {!!legacyActions?.length && <><h4>旧版钉钉消息回执</h4><ol className="ent-sch-attempts">{legacyActions.map((action, index) => {

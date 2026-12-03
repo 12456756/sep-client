@@ -189,7 +189,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (scheduling) {
       const schedule = conversationScheduleApprovalSchema.safeParse(request.input)
       if (!schedule.success) { settle(false); return }
-      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages } = schedule.data
+      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery } = schedule.data
       scheduleTitle = title
       const separator = '\n\nDeliverables:\n'
       const split = goal.lastIndexOf(separator)
@@ -202,6 +202,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
           { label: '重复规则', value: recurrence ? scheduleRecurrenceLabel(recurrence) : '仅执行一次' },
           { label: '时区', value: timezone === 'Asia/Shanghai' ? '北京时间（UTC+8）' : timezone },
           ...(executor ? [{ label: '执行方式', value: executor }] : []),
+          ...(delivery ? [{ label: '投递', value: delivery }] : []),
           ...(clientImages ? [{ label: '客户端图片交付', value: `生图 ${clientImages.generate} 张，参考图编辑 ${clientImages.edit} 张` }] : []),
         ],
       }
@@ -214,7 +215,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     else if (updatingSchedule || deletingSchedule) {
       const parsed = scheduleManagementApprovalSchema.safeParse(request.input)
       if (!parsed.success || (updatingSchedule && !parsed.data.newTitle && !parsed.data.newTime && !parsed.data.newGoal)) { settle(false); return }
-      const { title, nextRunAt, timezone, enabled, newTitle, newTime, newGoal } = parsed.data
+      const { title, nextRunAt, timezone, enabled, newTitle, newTime, newGoal, delivery } = parsed.data
       const currentTime = nextRunAt ? `\n当前下次执行：${formatScheduleReceiptTime(nextRunAt, timezone)}。` : ''
       if (deletingSchedule) message = `删除定时任务「${title}」？${currentTime}\n\n删除后不再触发，保留历史执行记录和产出文件。`
       else {
@@ -225,6 +226,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
           message += `\n${newTime.recurrence.frequency === 'cron' ? `重复规则：${scheduleRecurrenceLabel(newTime.recurrence.expression)}。` : '仅执行一次。'}`
         }
         if (!enabled) message += '\n此任务当前未启用，修改不会启用它。'
+        if (delivery) message += `\n投递：${delivery}`
         if (newGoal) message += `\n\n确认后将根据以下完整工作目标重新生成执行计划；生成失败则保留原任务。\n\n新工作目标：\n${newGoal}`
       }
     } else if (scheduleAction) { settle(false); return }

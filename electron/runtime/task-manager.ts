@@ -264,6 +264,13 @@ export class TaskManager {
     return this.currentUser ? { ...this.currentUser } : null
   }
 
+  captureCurrentScopeAssertion(): () => void {
+    const scope = this.currentUser
+    if (!scope) throw new TaskScopeError()
+    const generation = this.generation
+    return () => this.assertCurrentScope(scope, generation)
+  }
+
   /** Bounded, scope-local inspection of current admissions and execution snapshots. */
   async auditTaskLifecycles(options: {
     runtime?: (taskId: string) => TaskLifecycleRuntimeEvidence | null

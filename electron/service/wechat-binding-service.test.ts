@@ -61,6 +61,7 @@ function fixture(resolveWorkspace: (taskId: string) => Promise<WechatWorkspaceLo
       return { channel: { start() { assert.ok(current()); onStatus('online') }, async stop() { assert.equal(current(), false); events.push('stop'); await stop() } },
         async settled(runId) { events.push(runId) },
         async approve() { return current() },
+        async sendText(body, signal) { signal.throwIfAborted(); assert.ok(current()); events.push(`text:${body}`); return true },
         async sendConversationMedia(load, signal, runId) {
           signal.throwIfAborted(); await load(signal); signal.throwIfAborted(); events.push(`conversation-send:${runId ?? 'desktop'}`); return true
         },
@@ -98,6 +99,12 @@ test('confirmed binding provisions a new conversation once and preserves its wor
   const active = await h.service.conversationTurn(taskId, runId, runId, source, signal)
   assert.equal(active.fullFileAccess, undefined)
   const file = async () => ({ kind: 'file' as const, name: 'fixture.txt', bytes: Buffer.from('fixture'), mimeType: 'text/plain' })
+  const accountSend = h.service.outbound(owner, signal)
+  assert.equal(await accountSend.sendText('fixture'), true)
+  await assert.rejects(h.service.outbound({ ...owner, enterpriseId: 'other' }, signal).sendText('wrong account'))
+  const cancelled = new AbortController()
+  cancelled.abort()
+  await assert.rejects(accountSend.sendText('cancelled', cancelled.signal), { name: 'AbortError' })
   assert.equal(h.service.conversationFiles(attached.taskId, location.path, signal), undefined)
   assert.equal(h.service.conversationFiles(taskId, data, signal), undefined)
   const desktopSend = h.service.conversationFiles(taskId, location.path, signal)
@@ -117,6 +124,8 @@ test('confirmed binding provisions a new conversation once and preserves its wor
   await assert.rejects(h.service.conversationTurn(taskId, runId, runId, source, signal))
   const rebound = await bind(h)
   assert.notEqual(rebound.conversation!.taskId, taskId)
+  await assert.rejects(accountSend.sendText('old binding'))
+  assert.deepEqual(h.events.filter(event => event.startsWith('text:')), ['text:fixture'])
   await h.service.stop()
 })
 

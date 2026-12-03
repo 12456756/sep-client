@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FileText, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import type { ScheduledWorkPlan, ScheduledDefinition, ScheduledOccurrence } from '../../../shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage } from '../../../shared/scheduled-tasks'
+import { describeScheduledWechatIntent, previewScheduledWechatIntent } from '../../../shared/scheduled-wechat-delivery'
 import { isManualRetryStatus, manualRetryRestriction, scheduledRunRecordedAt, scheduledTaskState } from '../../../shared/scheduled-task-state'
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
@@ -46,6 +47,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
 
   const employee = workspace.myEmployees.find(item => item.id === definition.input.subscriptionId)
   const local = definition.input.mode === 'empty-text', general = definition.input.mode === 'general'
+  const wechatPreview = local ? {} : previewScheduledWechatIntent(definition.input.goal)
+  const wechatIntent = definition.wechatIntent ?? wechatPreview.intent
   const executor = local ? '旧版空白文本动作' : general ? '通用助手' : definition.input.mode === 'auto' ? '自动编排' : employee?.name ?? '员工暂不可用'
   const filename = definition.input.emptyText?.naming === 'fixed' ? definition.input.emptyText.filename
     : definition.input.emptyText?.naming === 'started' ? 'yyyyMMdd-HHmm.txt（启动时间）' : 'yyyyMMdd-HHmm.txt（计划时间）'
@@ -106,6 +109,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
     <div key={tab} className="ent-sch-detail-scroll" role="region" aria-label="定时任务详情内容" tabIndex={0}>
       {tab === 'configuration' ? <div className="ent-sch-config" role="tabpanel" aria-label="任务配置">
         {canConfirm && status.state === 'pending' && <p className="ent-sch-help">配置已保存，确认启用前不会执行。</p>}
+        {wechatIntent && <p className="ent-sch-help">{describeScheduledWechatIntent(wechatIntent)}{!definition.wechatIntent && (definition.enabled || definition.pausedAt != null ? '（尚未生效，需重新保存配置并确认启用）' : '（待确认启用）')}</p>}
+        {wechatPreview.ambiguous && <p className="ent-sch-help" role="status">微信投递内容待明确，请在任务目标中补充要发送的正文或文件。</p>}
         <section className="ent-sch-card"><h3>任务配置</h3><dl className="ent-sch-facts"><div><dt>工作目标</dt><dd>{definition.input.goal}</dd></div><div><dt>执行时间</dt><dd>{scheduleTime(definition.input.scheduledAt, definition.input.timezone)} · {definition.input.timezone}</dd></div>{local ? <div><dt>文件名</dt><dd>{filename}</dd></div> : <div><dt>模型</dt><dd>{definition.input.modelId}</dd></div>}<div><dt>工作目录</dt><dd className="ent-sch-path" title={definition.input.workDir}>{definition.input.workDir}</dd></div>{definition.input.outputDirectory && <div><dt>产出目录（仅交付）</dt><dd className="ent-sch-path" title={definition.input.outputDirectory.path}>{definition.input.outputDirectory.path}</dd></div>}<div><dt>权限</dt><dd>{definition.input.permissions.preset === 'full-local' ? '旧版权限已停用，请重新保存任务' : local ? '仅创建新文件，不覆盖' : '在工作目录内创建文件，不修改已有文件'}</dd></div>{!local && <div><dt>技能</dt><dd>{general ? '不加载员工技能' : '执行时使用员工当前选择且有权使用的版本'}</dd></div>}<div><dt>配置版本</dt><dd>第 {definition.revision} 版 · 历史执行保留当时的快照</dd></div></dl></section>
         {definition.input.outputDirectory && !local && definition.input.permissions.preset !== 'full-local' && <p className="ent-sch-help">产出目录：同名文件先备份再覆盖，原件副本保存在同一目录。</p>}
         {local && !definition.deleted && <p className="ent-sch-help">{retiredScheduledExecutionMessage}</p>}

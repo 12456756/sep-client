@@ -6,6 +6,7 @@ import { assessScheduledRun, scheduledDeliveryRunIds } from './scheduled-assessm
 import { scheduledFilePublicationTool, scheduledOutcomeHasBlocker, scheduledOutcomesVerified } from '../../shared/scheduled-assessment'
 import { scheduledDingTalkAttachmentPath } from '../../shared/scheduled-delivery-evidence'
 import { scheduledAttachmentEvidence, selectScheduledDeliveryEvent } from './scheduled-delivery-evidence'
+import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
 
 const run: ScheduledOccurrence = {
   id: 'run', definitionId: 'definition', taskId: 'task', revision: 1,
@@ -28,6 +29,28 @@ const execution: ArrangementExecutionSnapshot = { activeRunId: null, status: 'co
 
 const fileClause = '生成文件“report.md”'
 const plannedReport = { id: 'report', path: 'report.md', name: 'Report', format: 'md', contentOutline: [], acceptanceCriteria: [] }
+
+test('WeChat assessment separates the accepted file from platform receipt and does not trust a different version', () => {
+  const occurrence = structuredClone(run)
+  if (occurrence.plan.kind === 'arrangement') assert.fail('Expected employee plan')
+  const sendClause = '发送该文件到用户绑定的微信'
+  occurrence.input.goal = `${fileClause}，${sendClause}。`
+  occurrence.plan.deliverables = [plannedReport]
+  occurrence.plan.assessmentItems = [{ kind: 'external', title: '微信投递', source: sendClause, target: '微信', includesFile: true }]
+  occurrence.wechatIntent = { file: { single: true } }
+  occurrence.operations = []
+  assert.deepEqual(assessScheduledRun(occurrence, execution).map(row => row.label), ['文件已验收', '未达成'])
+
+  occurrence.operations.push({ key: '1'.repeat(64), tool: WECHAT_SEND_TOOL, target: 'bound-wechat', status: 'succeeded',
+    delivery: { action: 'send', target: 'bound-wechat', confirmation: 'confirmed', attachmentSha256: 'b'.repeat(64) } })
+  assert.deepEqual(assessScheduledRun(occurrence, execution).map(row => row.label), ['文件已验收', '待核验'])
+  occurrence.operations[0]!.delivery!.attachmentSha256 = execution.nodes[0]!.finalFiles[0]!.sha256
+  const rows = assessScheduledRun(occurrence, execution)
+  assert.deepEqual(rows.map(row => row.label), ['文件已验收', '待核验'])
+  assert.match(rows[1]!.detail, /微信接口已受理 report\.md 的发送请求，尚未确认微信会话收到/)
+  occurrence.operations[0]!.delivery!.confirmation = 'submitted'
+  assert.deepEqual(assessScheduledRun(occurrence, execution), rows)
+})
 
 test('assessment only reads finished runs and never changes their status or evidence', () => {
   const before = structuredClone(run)

@@ -6,8 +6,10 @@ import { dirname, join, resolve } from 'node:path'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
 import type { ScheduledSnapshot, EmployeeWorkPlan, ModelScheduledInput } from '../../src/shared/scheduled-tasks'
 import { scheduleInterpretationSchema, scheduledCreationSchema, type ScheduledCreationInterpreterInput, type ScheduledCreationRequest, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
+import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { WriteChain } from '../data/write-chain'
+import { planInputKey } from '../domain/scheduled-task'
 import { PiEmployeePlanner } from '../runtime/pi-employee-planner'
 import { ScheduledTaskService } from './scheduled-task-service'
 import { ScheduledCreationService } from './scheduled-creation-service'
@@ -98,6 +100,22 @@ test('homepage creation plans and enables without confirmation, then repeated re
   } finally { h.stop() }
 })
 
+test('unreviewed homepage goals save only the original user WeChat request and preserve it on resume', async t => {
+  for (const explicit of [false, true]) {
+    const h = harness()
+    t.after(h.stop)
+    h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task, goal: '生成日报，把摘要发到绑定微信。' } }))
+    const result = await h.creation.submit({ ...request, message: explicit ? `${request.message}. Send "Report ready" to my WeChat.` : request.message })
+    assert.equal(result.stage, 'completed', result.interpretation?.questions.map(item => item.question).join('; ') || result.error || undefined)
+    const expected = explicit ? { text: { literal: 'Report ready' } } : undefined
+    let definition = h.data.definitions[0]!
+    assert.deepEqual(definition.wechatIntent, expected)
+    definition = await h.schedules.pause(definition.id, definition.revision)
+    definition = await h.schedules.confirm(definition.id, definition.revision)
+    assert.deepEqual(definition.wechatIntent, expected)
+  }
+})
+
 test('manual commands cannot interfere with automatic planning or enabling', async () => {
   const h = harness()
   const planning = checkpoint(), enabling = checkpoint()
@@ -173,6 +191,93 @@ test('conversation enables a scheduled report and send without verifying the ext
     assert.equal(h.data.definitions[0].connectorRevision, null)
     assert.deepEqual(h.data.definitions[0].plan, workPlan)
   } finally { h.stop() }
+})
+
+test('conversation review and saved schedule agree on sending the generated file, not its body', async () => {
+  const h = harness()
+  const goal = '在计划时间生成一份 Markdown 文档，正文仅为“测试”，保存为可发送的文件，然后将该文件发送到用户绑定的微信。仅在文件保存成功且发送工具返回 sent=true 后报告已发送。'
+  const candidate: ScheduleInterpretation = { ...interpretation, task: { ...interpretation.task, goal,
+    execution: { mode: 'general', subscriptionId: null },
+    schedule: { kind: 'once', timezone: 'Asia/Shanghai', localDateTime: '2026-10-21T16:37', expression: null, description: null },
+    deliverables: ['一份正文为“测试”的 Markdown 文档文件，并发送该文件到绑定微信'] } }
+  h.setPlanner(async () => ({ ...plan, deliverables: [{ ...plan.deliverables[0]!, id: 'test-markdown', path: '测试.md' }] }))
+  let reviewedGoal: string | undefined
+  try {
+    const receipt = await h.creation.submitConversation({ ...request, message: '在今天16:37生成一份文档，正文内容为“测试”，将文档保存为可发送的文件，并将该文件发送到微信。' }, {
+      candidate, conversationId: 'chat', receivedAt: Date.parse('2026-10-21T08:00Z'), signal: new AbortController().signal,
+      approve: async input => { reviewedGoal = input.goal; assert.match(scheduledWechatDeliveryPreview(input.goal), /^发送到绑定微信：一份成果文件$/); return true },
+    })
+    assert.equal(receipt.status, 'created', 'message' in receipt ? receipt.message : undefined)
+    const definition = h.data.definitions[0]!
+    assert.equal(definition.enabled, true)
+    assert.equal(definition.input.goal, reviewedGoal)
+    assert.deepEqual(definition.wechatIntent, { file: { single: true } })
+  } finally { h.stop() }
+})
+
+test('an extra receipt file cannot turn single-file approval into a send, and retry replaces an older ambiguous plan', async () => {
+  const h = harness()
+  const message = '在今天16:37生成一份文档，正文内容为“测试”，将文档保存为可发送的文件，并将该文件发送到微信。'
+  const document = { ...plan.deliverables[0]!, id: 'document', path: '测试.md' }
+  const receiptFile = { ...document, id: 'send-result', path: '发送结果.md' }
+  const ambiguousPlan = { ...plan, deliverables: [document, receiptFile] }
+  const candidate: ScheduleInterpretation = { ...interpretation, task: { ...interpretation.task,
+    goal: '生成一份 Markdown 文档并将该文件发送到用户绑定的微信。', deliverables: ['可发送的 Markdown 文件', '微信文件发送结果'],
+    execution: { mode: 'general', subscriptionId: null },
+    schedule: { kind: 'once', timezone: 'Asia/Shanghai', localDateTime: '2026-10-21T16:37', expression: null, description: null } } }
+  h.setPlanner(async () => ambiguousPlan)
+  try {
+    const receipt = await h.creation.submitConversation({ ...request, message }, {
+      candidate, conversationId: 'chat', receivedAt: Date.parse('2026-10-21T08:00Z'), signal: new AbortController().signal,
+      approve: async () => true,
+    })
+    assert.equal(receipt.status, 'failed')
+    assert.match('message' in receipt ? receipt.message : '', /只获准发送一份文件.*多个匹配项.*任务未启用/)
+    const draft = h.data.creations![0]!
+    const failed = h.data.definitions[0]!
+    assert.equal(failed.enabled, false)
+    assert.equal(failed.nextRunAt, null)
+    assert.equal(failed.plan, null)
+    assert.equal(failed.wechatIntent, undefined)
+    // Older clients saved the ambiguous plan before failing to enable.
+    await h.repository.update({ memberId: 'm', enterpriseId: 'e' }, data => {
+      const item = data.definitions[0]!
+      Object.assign(item, { plan: ambiguousPlan, planInputKey: planInputKey(item.input) })
+    })
+    await assert.rejects(h.schedules.confirm(failed.id, failed.revision), /多个匹配项/)
+    h.setPlanner(async () => ({ ...plan, deliverables: [document] }))
+    const repaired = await h.creation.submit({ ...draft.request, requestId: draft.id, expectedRevision: draft.revision, resumeFromProgress: 'retry' })
+    assert.equal(repaired.stage, 'completed')
+    assert.equal(h.plans, 2)
+    assert.equal(h.data.definitions.length, 1)
+    assert.equal(h.data.definitions[0]!.id, failed.id)
+    assert.equal(h.data.definitions[0]!.enabled, true)
+    assert.deepEqual(h.data.definitions[0]!.wechatIntent, { file: { single: true } })
+    const repairedPlan = h.data.definitions[0]!.plan
+    assert.ok(repairedPlan && repairedPlan.kind !== 'arrangement')
+    assert.deepEqual(repairedPlan.deliverables, [document])
+    assert.equal(h.launches, 0)
+  } finally { h.stop() }
+})
+
+test('a named WeChat file allows separate requested outputs but still requires the exact file', async () => {
+  const message = '每天九点生成文档和单独的回执文件，将“测试.md”文件发送到用户绑定的微信。'
+  const document = { ...plan.deliverables[0]!, id: 'document', path: '测试.md' }
+  const receiptFile = { ...document, id: 'receipt', path: '回执.md' }
+  for (const included of [true, false]) {
+    const h = harness()
+    h.setInterpret(async () => ({ ...interpretation, task: { ...interpretation.task,
+      goal: message, deliverables: ['测试文档', '单独的回执文件'], execution: { mode: 'general', subscriptionId: null } } }))
+    h.setPlanner(async () => ({ ...plan, deliverables: included ? [document, receiptFile] : [receiptFile] }))
+    try {
+      const record = await h.creation.submit({ ...request, message })
+      assert.equal(record.stage, included ? 'completed' : 'failed', record.error ?? '')
+      const saved = h.data.definitions[0]!
+      assert.equal(saved.enabled, included)
+      if (included) assert.deepEqual(saved.wechatIntent, { file: { single: true, name: '测试.md' } })
+      else assert.match(record.error ?? '', /没有匹配微信发送要求的文件.*任务未启用/)
+    } finally { h.stop() }
+  }
 })
 
 test('a revoked parser subscription is not replaced by another employee with the same model', async () => {

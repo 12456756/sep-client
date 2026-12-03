@@ -28,7 +28,7 @@ export function requestsWechatFileSend(prompt: string, fromWechat: boolean): boo
   if (/(?:不要|不用|别|无需|不必|(?<!能)不能|(?<!可)不可以|禁止|先不).{0,18}(?:发|传)|\b(?:do not|don't|never)\s+(?:send|forward|upload)\b/iu.test(text)) return false
   if (/(?:怎么|如何|是否支持|是否具备).{0,24}(?:发|传)|\b(?:how (?:do|can|to)|can (?:CSEP|it)|does .* support)\b/iu.test(text)) return false
   const wechat = /微信|\bwechat\b/iu
-  const send = /发送|转发|发给|发我|发到|发至|传给|传我|传到|传至|上传|(?:给我|帮我|微信)[^。！？\n]{0,12}(?:发|传)|把[^。！？\n]{1,160}(?:发|传)(?:[。！？\s]|$)|\b(?:send|forward|upload)\b/iu
+  const send = /发送|转发|发给|发我|发到|发至|发(?:一条|个|条)?微信|传给|传我|传到|传至|上传|(?:给我|帮我|微信)[^。！？\n]{0,12}(?:发|传)|把[^。！？\n]{1,160}(?:发|传)(?:[。！？\s]|$)|\b(?:send|forward|upload)\b/iu
   const toMe = /(?:发|传)(?:给)?我|给我(?:发|传)|(?:发|传)一下|(?:发|传)(?:到|在)(?:这里|这儿)|\b(?:send|forward|upload)\b[^.!?\n]*\b(?:me|here)\b/iu
   return text.split(/[。！？!?；;\n]/u).some(clause =>
     !/(?:定时(?!任务|运行|执行|记录|成果|工作|计划)|每[天周月日](?![报刊讯]|简报|快报|资讯|要闻)|明天|后天|届时|到时候|稍后再|等.{0,48}(?:完成|跑完|结束)(?:后|再)).{0,100}(?:发|传)|\b(?:tomorrow|later|every day|schedule (?:a|an|the|to) (?:send|forward|upload|delivery))\b/iu.test(clause) &&

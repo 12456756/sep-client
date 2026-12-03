@@ -223,6 +223,16 @@ test('schedule confirmation separates generated and reference-edited image count
   } finally { ui.cleanup() }
 })
 
+test('schedule confirmation displays the WeChat delivery on the existing review', () => {
+  const delivery = '发送到绑定微信：日报.pdf'
+  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '日报', goal: '生成日报并发送', timezone: 'Asia/Shanghai',
+    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', delivery })
+  try {
+    assert.deepEqual(ui.feedback.getSnapshot()?.review?.facts.find(fact => fact.label === '投递'), { label: '投递', value: delivery })
+    assert.deepEqual(ui.decisions, [])
+  } finally { ui.cleanup() }
+})
+
 test('scheduled tasks require explicit confirmation showing the task and first execution time', async () => {
   const goal = '汇总昨天的销售数据\n\n发送统计文档给指定收件人。'
   const deliverables = '- 销售统计文档\n- 钉钉发送结果'

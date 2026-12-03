@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema, scheduledContentEvidenceSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledWorkSourceSchema, type ScheduledDefinition, type ScheduledSnapshot } from '../../shared/scheduled-tasks'
 import type { IpcCommandResult } from '../../shared/ipc'
 import { scheduledCreationSchema, type ScheduledCreation, type ScheduledCreationRequest } from '../../shared/scheduled-creation'
+import { scheduledWechatIntentSchema } from '../../shared/scheduled-wechat-delivery'
 
 const time = z.number().int().nonnegative()
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -17,12 +18,14 @@ const plan = z.union([
   }),
 ])
 export const scheduledDefinitionSchema = z.object({
+  wechatIntent: scheduledWechatIntentSchema.optional(),
   id, revision: z.number().int().positive(), input: scheduleInputSchema, plan: plan.nullable(), planInputKey: z.string().nullable(),
   enabled: z.boolean(), deleted: z.boolean(), nextRunAt: time.nullable(), pausedAt: time.nullable().optional(), createdAt: time, updatedAt: time,
 })
 const snapshotSchema = z.object({
   definitions: z.array(scheduledDefinitionSchema),
   occurrences: z.array(z.object({
+    wechatIntent: scheduledWechatIntentSchema.optional(),
     id, definitionId: id, revision: z.number().int().positive(), scheduledAt: time, taskId: id, input: scheduleInputSchema, plan,
     status: z.enum(['pending', 'preparing', 'launching', 'running', 'waiting_approval', 'waiting_retry', 'waiting_auth', 'blocked', 'review', 'cancelling', 'completed', 'failed', 'cancelled', 'timed_out', 'missed']),
     firstEligibleAt: time, startDeadline: time, startedAt: time.nullable(), finishedAt: time.nullable(), nextRetryAt: time.nullable(), error: issue.nullable(),

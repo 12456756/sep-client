@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { ArrowRight, LoaderCircle, RotateCcw, Trash2, X } from 'lucide-react'
 import { formatScheduleReceiptTime, isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, type ScheduledCreation } from '../../../shared/scheduled-creation'
 import { cronPreview } from '../../../shared/cron-schedule'
+import { scheduledWechatDeliveryPreview, scheduledWechatRequestText } from '../../../shared/scheduled-wechat-delivery'
 import { scheduledInstant } from '../../../shared/zoned-time'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
@@ -82,7 +83,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
         {creation.interpretation?.reasons.map(reason => <p key={reason.code} className="ent-sch-help">{reason.message}</p>)}
         {creation.error ? <p className="ent-sch-modal-error" role="alert">{creation.error}</p> : null}
         {uncertain?.error ? <p className="ent-sch-modal-error" role="alert">{uncertain.error}</p> : null}
-        {enables && <p id={timingId} className="ent-sch-help">{scheduleSummary(creation)}</p>}
+        {enables && <p id={timingId} className="ent-sch-help">{scheduleSummary(creation)}<br />{scheduledWechatDeliveryPreview(scheduledWechatRequestText(creation.messages))}</p>}
         <footer className="ent-sch-actions">
           {creation.stage === 'completed' && creation.definitionId ? <button type="button" className="ent-btn sm" onClick={() => onOpen(creation.definitionId!)}>查看执行记录<ArrowRight size={14} /></button> : null}
           {!terminal ? <button type="button" className="ent-btn ghost sm" disabled={cancelling} onClick={() => void model.cancelCreation(creation)}><X size={14} />{cancelling ? '正在取消…' : '取消创建'}</button> : null}

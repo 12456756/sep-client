@@ -473,7 +473,7 @@ it('only advertises WeChat file sending with a turn-bound host and executes it i
   assert.ok(result.bodies[0]?.tools?.some(tool => tool.function.name === name))
   assert.deepEqual(calls, [input])
   assert.equal(result.approvals, 0)
-  assert.match(String(result.bodies.at(-1)?.messages.find(message => message.role === 'tool')?.content), /"sent":true/)
+  assert.match(String(result.bodies.at(-1)?.messages.find(message => message.role === 'tool')?.content), /"sent":true.*"deliveryStatus":"submitted"/)
   await mediaSession({ toolPolicy: readOnlyPolicy, sendWechatFile }, { name, input: { ...input, attachmentId: 'other' } })
   assert.deepEqual(calls, [input])
   const scheduled = { scheduledResultId: 'a'.repeat(64) }
@@ -482,6 +482,23 @@ it('only advertises WeChat file sending with a turn-bound host and executes it i
   assert.deepEqual(calls, [input, scheduled])
   await mediaSession({ toolPolicy: readOnlyPolicy, sendWechatFile }, { name, input: { ...scheduled, ...input } })
   assert.deepEqual(calls, [input, scheduled])
+})
+
+it('only advertises account WeChat sending on granted turns and rejects a supplied recipient', async () => {
+  const calls: unknown[] = []
+  const name = 'wechat_send', input = { text: 'A requested update' }
+  const sendWechat: NonNullable<PiAgentSessionConfig['sendWechat']> = async payload => {
+    calls.push(payload)
+    return { sent: true }
+  }
+  const noGrant = await mediaSession({ toolPolicy: readOnlyPolicy })
+  assert.ok(!noGrant.bodies[0]?.tools?.some(tool => tool.function.name === name))
+  const result = await mediaSession({ toolPolicy: readOnlyPolicy, sendWechat }, { name, input })
+  assert.ok(result.bodies[0]?.tools?.some(tool => tool.function.name === name))
+  assert.equal(result.approvals, 0)
+  assert.match(String(result.bodies.at(-1)?.messages.find(message => message.role === 'tool')?.content), /"sent":true.*"deliveryStatus":"submitted"/)
+  await mediaSession({ toolPolicy: readOnlyPolicy, sendWechat }, { name, input: { ...input, recipient: 'other' } })
+  assert.deepEqual(calls, [input])
 })
 
 describe('isolated text sessions through the real Pi SDK', () => {

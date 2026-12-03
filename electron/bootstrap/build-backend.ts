@@ -931,6 +931,7 @@ class BackendRuntime {
         () => this.localMediaSettings.prepare(), async () => (await import('./create-speech-runtime')).createSpeechRuntime())) : undefined
     const runtime = new TaskRuntime({
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
+      wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),

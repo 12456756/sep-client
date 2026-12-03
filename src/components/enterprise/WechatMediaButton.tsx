@@ -41,7 +41,7 @@ function WechatMediaDialog({ taskId, onClose, restoreFocus }: { taskId: string; 
       const result = kind === 'save' ? await window.electronAPI.saveWechatMedia(taskId, input) : await window.electronAPI.sendWechatMedia(taskId, input as WechatMediaKind)
       if (!alive.current) return
       if (!result.success) setIssue(result.error?.message || '附件操作未完成。')
-      else if (!result.cancelled) setNotice(kind === 'save' ? '附件已另存。' : '附件已发送到微信。')
+      else if (!result.cancelled) setNotice(kind === 'save' ? '附件已另存。' : '微信接口已受理，尚未确认送达。')
       else if (kind === 'send') setNotice('附件未发送。')
     } catch { if (alive.current) setIssue('附件操作未完成。') }
     finally { if (alive.current) setBusy(undefined) }

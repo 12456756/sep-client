@@ -3,6 +3,8 @@ import { scheduledAssessmentItemsSchema, scheduledContentEvidenceSchema } from '
 import type { ArrangementExecutionSnapshot, ArrangementFinalFileSnapshot, TaskExecutionEvent } from './types'
 import { terminalScheduledRuns } from './scheduled-task-state'
 import { localDateTime } from './zoned-time'
+import { previewScheduledWechatIntent, scheduledWechatTarget } from './scheduled-wechat-delivery'
+import { WECHAT_SEND_TOOL } from './wechat-connector'
 
 type EvidenceSnapshot = Pick<ArrangementExecutionSnapshot, 'nodes'>
 export interface ScheduledAttachmentEvidence {
@@ -104,10 +106,29 @@ export function assessScheduledRun(run: ScheduledOccurrence, execution?: Evidenc
   evidence: readonly ScheduledAttachmentEvidence[] = [], loading = false): AssessmentRow[] {
   if (!terminalScheduledRuns.has(run.status)) return []
   const items = scheduledAssessmentItemsSchema.parse(run.plan.assessmentItems) ?? []
-  const rows = assessOutcomes(run, execution, evidence, loading).map(({ title, label, detail }) => ({ title, label, detail }))
+  const rows = assessOutcomes(run, execution, evidence, loading).flatMap(({ title, label, detail }, index) => {
+    const item = items[index]
+    // Display the saved WeChat requirement and its receipts instead of speculative planner fields.
+    // This does not participate in authorizing an operation or changing the run status.
+    if (run.wechatIntent && item?.kind === 'external' && (!item.tool || item.tool === WECHAT_SEND_TOOL) && run.input.goal.includes(item.source)) {
+      const requested = previewScheduledWechatIntent(item.source)
+      if ((requested.intent?.file && run.wechatIntent.file) || (requested.intent?.text && run.wechatIntent.text) || requested.ambiguous) return []
+    }
+    return [{ title, label, detail }]
+  })
   rows.push(...observedFileRows(run, items, execution))
   if (!items.some(item => item.kind === 'external')) rows.push(...observedDingTalkRows(run, execution, evidence, loading))
   rows.push(...observedOperationRows(run, items, execution))
+  if (run.wechatIntent) {
+    const wechatOperations = run.operations?.filter(operation => operation.tool === WECHAT_SEND_TOOL) ?? []
+    const uncertain = wechatOperations.some(operation => ['submitting', 'unknown'].includes(operation.status))
+    const hasReceipt = wechatOperations.some(operation => operation.status === 'succeeded' && operation.delivery?.target === scheduledWechatTarget)
+    if (uncertain || run.error?.code === 'SCHEDULED_WECHAT_NOT_DELIVERED' || !hasReceipt) {
+      const pending = uncertain || wechatOperations.some(operation => operation.status === 'succeeded' && !operation.delivery)
+      rows.push({ title: '微信投递结果', label: pending ? '待核验' : '未达成', detail: uncertain ? '发送结果不明，未自动重发。'
+        : run.error?.code === 'SCHEDULED_WECHAT_NOT_DELIVERED' ? run.error.message : '本次没有可核验的微信发送回执。' })
+    }
+  }
   if (!items.length && rows.length) rows.push({ title: '任务内容要求', label: '待核验', detail: '本次没有逐项核验记录。以上仅列出系统能确认的成果和交付状态。' })
   return rows
 }
@@ -165,9 +186,15 @@ function observedOperationRows(run: ScheduledOccurrence, items: readonly Schedul
       return [{ title, label: '未达成', detail: '未保存到指定产出目录。文件生成状态单独记录。' }]
     }
     const receipt = operation.delivery
-    if (operation.status !== 'succeeded' || !receipt || items.some(item => item.kind === 'external' &&
-      item.tool === operation.tool && item.action === receipt.action && item.target === receipt.target)) return []
-    const title = `外部交付 · ${receipt.target}`
+    const wechat = operation.tool === WECHAT_SEND_TOOL && receipt?.target === scheduledWechatTarget
+    if (operation.status !== 'succeeded' || !receipt || (!wechat && items.some(item => item.kind === 'external' &&
+      item.tool === operation.tool && item.action === receipt.action && item.target === receipt.target))) return []
+    const title = `外部交付 · ${wechat ? '绑定微信' : receipt.target}`
+    // Historical WeChat receipts labeled API acceptance as confirmed; they never proved delivery.
+    if (wechat) {
+      const file = receipt.attachmentSha256 && files.find(file => file.sha256 === receipt.attachmentSha256)
+      return [{ title, label: '待核验', detail: `微信接口已受理${file ? ` ${file.path} 的发送请求` : '发送请求'}，尚未确认微信会话收到。` }]
+    }
     if (receipt.confirmation === 'submitted') return [{ title, label: '待核验', detail: '平台已受理，尚未确认最终交付。' }]
     if (receipt.attachmentSha256) {
       const matches = files.filter(file => file.sha256 === receipt.attachmentSha256 &&
@@ -217,6 +244,7 @@ function assessOutcomes(run: ScheduledOccurrence, execution?: EvidenceSnapshot |
     }
     const report = item.includesFile ? assessedReport(run, item, execution) : undefined
     const receipts = exact.filter(operation => operation.status === 'succeeded' && operation.delivery)
+    if (receipts.some(operation => operation.tool === WECHAT_SEND_TOOL)) return row('待核验', '微信接口已受理，尚未确认送达。')
     const confirmed = receipts.find(({ delivery }) => delivery?.confirmation === 'confirmed' &&
       (item.includesFile ? !!report && delivery.attachmentSha256 === report.sha256 : !delivery.attachmentSha256))
     if (confirmed) return { ...row('已核验', item.includesFile ? '回执与本次验收文件一致' : '本次有匹配操作的完成回执'),

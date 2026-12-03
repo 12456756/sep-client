@@ -10,6 +10,7 @@ import { definitionLabel, localDateTime, recurrenceLabel, scheduledTaskActions }
 import { authorizedScheduledModels, emptyScheduledTaskDraft, scheduledCreationLabels, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
 import { isScheduledCreationWorking, ownsScheduledDefinition, scheduledCreationProgressAction, type ScheduledCreation, type ScheduledCreationRequest } from '../../../shared/scheduled-creation'
 import { creationAccepted } from '../../../features/enterprise/scheduled-task-client'
+import { previewScheduledWechatIntent, describeScheduledWechatIntent, scheduledWechatRequestText } from '../../../shared/scheduled-wechat-delivery'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
 import { ScheduledCreationList } from './ScheduledCreationList'
 import { ScheduledTaskDetail } from './ScheduledTaskDetail'
@@ -193,6 +194,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const progressRows = [...pending.map(item => ({ id: item.request.requestId, title: item.request.message, label: item.sending ? '正在提交任务' : '发送结果未确认', working: item.sending })), ...progress]
     .filter(item => item.title.toLocaleLowerCase().includes(searchTerm))
   const progressWorking = pending.some(item => item.sending) || progress.some(item => item.working)
+  const wechatPreview = previewScheduledWechatIntent(scheduledWechatRequestText(continuation?.messages ?? [], mention.submissionText))
   const progressToggleLabel = progressExpanded ? '收起创建进度明细' : '展开创建进度明细'
   const missingTask = workspace.route.name === 'scheduled' && workspace.route.taskId && !selectedDefinition
   const home = !creationsView && !selectedDefinition && !missingTask
@@ -241,6 +243,8 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
       <fieldset ref={composer} disabled={sending} className="ent-sch-composer">
         <label className="sr-only" htmlFor="schedule-home-goal">定时任务工作内容</label><FileMentionEditor mention={mention} id="schedule-home-goal" ref={input} {...mention.editorAria} rows={2} value={draft.goal} maxLength={16000} placeholder={continuation ? '补充缺少的信息…' : '安排一项定期完成的工作…'} onChange={event => mention.change(event.currentTarget, (event.nativeEvent as InputEvent).inputType)} onCompositionStart={mention.compositionStart} onCompositionEnd={event => mention.compositionEnd(event.currentTarget)} onKeyDown={event => { mention.keyDown(event); if (!event.defaultPrevented && event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); submit() } }} />
         <FileMentionChips mention={mention} />
+        {wechatPreview.intent ? <p className="ent-sch-help">{describeScheduledWechatIntent(wechatPreview.intent)}</p>
+          : wechatPreview.ambiguous ? <p className="ent-sch-help">微信投递内容待明确，请补充正文或具体文件。</p> : null}
         {(files.referenceFiles || files.error) && <div className="ent-file-reference-tools ent-sch-reference-status">{files.referenceFiles && <small>仅用于创建与补充</small>}{files.error && <span role="alert" className="ent-file-mention-error">{files.error}</span>}</div>}
         <ScheduledExecutionFields naturalLanguage leadingAction={<FileMentionPicker mention={mention} />} value={{ ...draft, settings }} employees={workspace.myEmployees} onChange={patch => setDraft(value => ({ ...value, ...patch, settings: { ...value.settings, ...patch.settings } }))} action={<button type="submit" className="ent-sch-home-send" aria-label={continuation ? '提交补充并继续创建' : '创建并启用定时任务'} title={continuation ? '提交补充并继续创建' : '创建并启用'} disabled={awaiting || files.blocked || !draft.goal.trim() || !settings.workDir.trim() || !models.includes(settings.modelId) || (continuationId !== null && !canSupplement)}><ArrowUp size={19} aria-hidden /></button>} onChooseFolder={async path => {
           try { const chosen = await workspace.chooseFolder(path); setError(null); return chosen }

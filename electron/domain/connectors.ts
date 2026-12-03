@@ -28,6 +28,7 @@ export interface ConnectorCommandBinding {
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
+  wechatItem?: import('./scheduled-wechat-delivery').ScheduledWechatItem
   // Set only by an adapter that has verified both the destination and the actual payload.
   replayIdentity?: readonly string[]
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
@@ -38,8 +39,9 @@ export interface ScheduledExternalOperation {
 }
 export interface ScheduledToolExecution {
   isActive?(signal?: AbortSignal): Promise<boolean>
+  canSendWechat?(signal?: AbortSignal, item?: import('./scheduled-wechat-delivery').ScheduledWechatItem): Promise<boolean>
   recordBlocked?(tool: string, reason: NonNullable<import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']>): Promise<void>
-  issue(): Promise<import('../../src/shared/scheduled-tasks').ScheduledIssue | undefined>
+  issue(workCompleted?: boolean): Promise<import('../../src/shared/scheduled-tasks').ScheduledIssue | undefined>
   submit(tool: string, operation: ScheduledExternalOperation, signal: AbortSignal | undefined,
     invoke: () => Promise<ConnectorCommandResult>): Promise<ConnectorCommandResult>
 }

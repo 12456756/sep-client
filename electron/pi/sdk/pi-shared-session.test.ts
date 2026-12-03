@@ -38,6 +38,20 @@ describe('SharedPiSession', () => {
       assert.equal(configs[1]?.resumeSessionFile, 'task-session.jsonl')
     } finally { await adapter.dispose() }
   })
+  it('adds and removes WeChat sending without losing the shared conversation history', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession(`session-${configs.length}`) } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'model', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'token', authorizeTool: async () => false }
+    try {
+      const first = await adapter.open(config)
+      const allowed = await adapter.open({ ...config, runId: 'allowed', sendWechat: async () => ({ sent: true }) })
+      assert.notEqual(first, allowed)
+      assert.ok(configs[1].sendWechat)
+      assert.notEqual(await adapter.open({ ...config, runId: 'next' }), allowed)
+      assert.equal(configs[2].sendWechat, undefined)
+      assert.equal(configs[2].resumeSessionFile, 'task-session.jsonl')
+    } finally { await adapter.dispose() }
+  })
   it('uses only the active turn approval handler for a reused conversation', async () => {
     const configs: PiAgentSessionConfig[] = []
     const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession('shared') } })
