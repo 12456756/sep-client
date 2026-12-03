@@ -107,7 +107,7 @@ export class FeedbackController {
     return promise
   }
 
-  ask = (input: Pick<FeedbackConfirmation, 'title' | 'message' | 'actionLabel' | 'key' | 'alternate' | 'review'> & { signal?: AbortSignal }): Promise<boolean> => {
+  ask = (input: Pick<FeedbackConfirmation, 'title' | 'message' | 'actionLabel' | 'key' | 'alternate' | 'review' | 'cancelLabel'> & { signal?: AbortSignal }): Promise<boolean> => {
     const { signal, ...confirmation } = input
     const promise = this.confirm({ ...confirmation, busyLabel: input.actionLabel })
     const entry = this.queue.find(item => item.promise === promise)

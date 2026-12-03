@@ -9,6 +9,7 @@ import { useWorkspaceEmployees } from './features/enterprise/use-workspace-emplo
 import { FeedbackProvider, useFeedback } from './components/feedback/FeedbackProvider';
 import { LOGIN_FEEDBACK } from './shared/login-feedback';
 import { removeResolvedBrowserHandoff } from './shared/tool-approval';
+import { removeResolvedMediaQuote } from './shared/media-quote-confirmation';
 import { useUpdate } from './features/update/use-update';
 import { useSkillImport } from './features/skill-import/use-skill-import';
 import { useWindowClosePrompt } from './features/enterprise/window-close';
@@ -74,8 +75,8 @@ function AppContent() {
   }), []);
   useEffect(() => window.electronAPI.onPiEvent(event => {
     if (event.type !== 'approval_resolved' || !currentAuth.current || event.occurredAt < sessionStartedAt.current) return;
-    setToolApprovalRequests(current => removeResolvedBrowserHandoff(current, event).filter(item =>
-      !isInlineFileApproval(item.toolName) || !(event.data && typeof event.data === 'object' && 'requestId' in event.data && event.data.requestId === item.requestId)));
+    setToolApprovalRequests(current => removeResolvedMediaQuote(removeResolvedBrowserHandoff(current, event).filter(item =>
+      !isInlineFileApproval(item.toolName) || !(event.data && typeof event.data === 'object' && 'requestId' in event.data && event.data.requestId === item.requestId)), event));
   }), []);
   const resolveApproval = useCallback((requestId: string, approved: boolean, reason?: string) => {
     window.electronAPI.sendToolApprovalResponse({ requestId, approved, ...(approved ? {} : { reason: reason ?? 'User denied or request expired' }) });
@@ -142,7 +143,7 @@ function AppContent() {
 
 function Approval({ request, onResolve }: { request: ToolAuthorizationRequest; onResolve: (id: string, approved: boolean, reason?: string) => void }) {
   const approve = useCallback(() => onResolve(request.requestId, true), [request.requestId, onResolve]);
-  const deny = useCallback(() => onResolve(request.requestId, false), [request.requestId, onResolve]);
+  const deny = useCallback((reason?: string) => onResolve(request.requestId, false, reason), [request.requestId, onResolve]);
   const reviseScheduleTime = useCallback(() => onResolve(request.requestId, false, REVISE_CONVERSATION_SCHEDULE_TIME), [request.requestId, onResolve]);
   return <ToolApprovalDialog request={request} onApprove={approve} onDeny={deny} onReviseScheduleTime={reviseScheduleTime} />;
 }

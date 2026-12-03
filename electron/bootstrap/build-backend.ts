@@ -10,6 +10,8 @@ import { describeConversationResult, ResultFileStore } from '../data/result-file
 import { ResultArchiveStore, type GeneratedMediaOutput } from '../data/result-archive-store'
 import { ResultArchiveService } from '../service/result-archive-service'
 import { LocalMediaSettingsStore } from '../data/local-media-settings-store'
+import { MediaQuotePreferenceStore } from '../data/media-quote-preference-store'
+import { MediaQuoteApproval } from '../service/media-quote-approval'
 import { LocalMediaSettingsService } from '../service/local-media-settings-service'
 import { localMediaTarget } from '../domain/local-media-platform'
 import { finalDeliveryFileSchema } from '../domain/arrangement-delivery'
@@ -171,6 +173,7 @@ class BackendRuntime {
   readonly scheduledTasks: ScheduledTaskService
   readonly scheduledCreations: ScheduledCreationService
   readonly media: MediaService
+  readonly mediaQuoteApproval: MediaQuoteApproval
   readonly speech: SpeechService
   private readonly speechRuntime: LazyAsync<SpeechRuntimePort>
   readonly video?: MockVideoHostService
@@ -340,7 +343,11 @@ class BackendRuntime {
       path: (owner, file, subscriptionId) => archiveStore.generatedMediaPath(owner, file, subscriptionId, this.resultArchive.assertOwner(owner)),
     }
     const mediaStore = new MediaStore(userDataDir, undefined, generatedMedia)
+    this.mediaQuoteApproval = new MediaQuoteApproval({ source: this, revision: () => this.authSession.getSessionRevision(),
+      store: new MediaQuotePreferenceStore(new ScopePath(userDataDir)),
+      request: async (input, signal) => (await this.getTaskRuntime()).requestMediaApprovalDecision(input, signal) })
     this.media = new MediaService({
+      confirmQuote: this.mediaQuoteApproval.confirm,
       scope: this,
       store: mediaStore,
       onOutputSaved: (owner, taskId, assetId) => { void this.resultFiles.saveQueuedArchive(owner, { taskId, assetId }) },
@@ -372,6 +379,7 @@ class BackendRuntime {
       const store = videoStore
       const videoOptions: MockVideoHostOptions = {
         mock: !config.SEP_VIDEO_REAL_ENABLED, scope: this, store,
+        confirmQuote: this.mediaQuoteApproval.confirm,
         onOutputSaved: (owner, taskId, jobId, outputId) => { void this.resultFiles.saveQueuedArchive(owner, { taskId, jobId, outputId }) },
         arrangementMediaLinks: new ArrangementMediaLinkStore(userDataDir),
         getTask: taskId => this.taskManager.getTask(taskId),

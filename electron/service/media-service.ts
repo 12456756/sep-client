@@ -25,6 +25,7 @@ import { appendMediaDiagnosticError } from '../errors/arrangement-diagnostic'
 import { IMAGE_MISSING_TARGET_MESSAGE, isImageMissingTargetRejection, mediaFailureCodeSchema, mediaFailureSchema, mediaSubmissionRejected, mediaFailureBillingStatus, mediaFailureNeedsBillingQuery } from '../../src/shared/media-failure'
 import { transportKind } from '../errors/operation-feedback'
 import { requireScope, type ScopeSource } from './scope-guard'
+import type { ConfirmMediaQuote } from './media-quote-approval'
 import { ArrangementMediaRecoveryError } from '../domain/arrangement-media-runtime'
 import { WriteChain } from '../data/write-chain'
 import { mediaRetryDeferred } from '../domain/media-retry-gate'
@@ -52,6 +53,7 @@ export interface MediaServiceOptions {
   getTask: (taskId: string) => Promise<TaskBinding | null>
   authorize: (subscriptionId: string) => Promise<MediaEmployeeRuntime | null>
   requestApproval: Approval
+  confirmQuote?: ConfirmMediaQuote
   policy?: (taskId: string) => Promise<TaskToolPolicy | undefined>
   capabilities?: (employee: MediaEmployeeRuntime) => unknown
   pollFloorMs?: number
@@ -66,6 +68,7 @@ interface RunInput {
   scheduledImageAuthorization?: ScheduledImageRunAuthorization
   toolPolicy?: TaskToolPolicy; requestApproval: Approval
   allowImageReplacement?: boolean
+  interactiveQuote?: boolean
   onJobCreated?: (job: MediaJobCreated) => Promise<void>
   recoverJobIds?: readonly string[]
 }
@@ -416,7 +419,7 @@ export class MediaService {
     await this.prepareRun({ taskId, runId, subscriptionId, employee, toolPolicy, requestApproval: this.options.requestApproval })
     this.assert(initialScope, initialEpoch)
     if (stopVersion !== (this.taskStops.get(stopKey) ?? 0)) throw new AppError('INVALID_STATE')
-    return this.generate(taskId, parseMediaInput(raw), { runId, subscriptionId, toolPolicy, capabilities })
+    return this.generate(taskId, parseMediaInput(raw), { runId, subscriptionId, toolPolicy, capabilities, interactiveQuote: true })
   }
 
   private async listUnconfirmedImages(scope: TaskOwnerScope, input: RunInput) {
@@ -480,7 +483,7 @@ export class MediaService {
     }
   }
 
-  private async generate(taskId: string, originalInput: MediaGenerationInput, binding: Pick<RunInput, 'runId' | 'subscriptionId' | 'toolPolicy' | 'onJobCreated' | 'scheduledImageAuthorization'> & { capabilities: MediaCapabilities }, signal?: AbortSignal, replacesJobId?: string): Promise<MediaJobView> {
+  private async generate(taskId: string, originalInput: MediaGenerationInput, binding: Pick<RunInput, 'runId' | 'subscriptionId' | 'toolPolicy' | 'onJobCreated' | 'scheduledImageAuthorization' | 'interactiveQuote'> & { capabilities: MediaCapabilities }, signal?: AbortSignal, replacesJobId?: string): Promise<MediaJobView> {
     const epoch = this.epoch, initialScope = this.scope(), stopKey = this.key(initialScope, taskId)
     const stopVersion = this.taskStops.get(stopKey) ?? 0
     const { scope, subscriptionId: taskSubscriptionId } = await this.task(taskId)
@@ -607,10 +610,19 @@ export class MediaService {
           || next.status !== 'quoted' || next.amount === null || !next.currency?.trim()) throw new AppError('PERMISSION_DENIED')
         return next
       }
-      let quote = await readQuote()
-      if (quote.expiresAt <= Date.now()) quote = await readQuote()
+      const firstQuote = await readQuote()
+      const quote = firstQuote.expiresAt <= Date.now() ? await readQuote() : firstQuote
       if (quote.expiresAt <= Date.now()) throw new AppError('PERMISSION_DENIED', { message: '报价授权已过期，请重新发起。' })
       if (!gateway.quoteRequiresUploadedReferences) await uploadReferences()
+      const confirmed = binding.interactiveQuote && !binding.scheduledImageAuthorization && this.options.confirmQuote
+        ? await this.options.confirmQuote(scope, { taskId, runId: binding.runId, subscriptionId }, {
+          kind: 'image', amount: quote.amount, currency: quote.currency, expiresAt: quote.expiresAt,
+          count: quote.effectiveSpec?.count ?? input.parameters.count,
+        }, parent) : false
+      if (confirmed) {
+        this.assert(scope, epoch); parent.throwIfAborted()
+        if ((await this.task(taskId)).subscriptionId !== subscriptionId) throw new AppError('AUTH_REQUIRED')
+      }
       if (replacesJobId) await assertOriginalUnconfirmed(replacesJobId)
       if (binding.scheduledImageAuthorization) {
         const runtime = await this.assertScheduledImageRun(taskId, binding, scope, epoch, parent)
@@ -619,13 +631,13 @@ export class MediaService {
       const now = Date.now(), clientRequestId = randomUUID()
       job = { version: 1, owner: scope, jobId, taskId, runId: binding.runId, subscriptionId: binding.subscriptionId,
         clientRequestId, requestHash, input, profile, request: { ...semantic, referenceIds, requestHash, quoteId: quote.quoteId, clientRequestId },
-        quote, approval: 'automatic', receiptId: null, submission: 'NOT_SENT', generationStatus: 'SUBMITTING',
+        quote, approval: confirmed ? 'manual' : 'automatic', receiptId: null, submission: 'NOT_SENT', generationStatus: 'SUBMITTING',
         trackingStatus: 'ACTIVE', saveStatus: 'PENDING', outputs: [], billingStatus: 'UNKNOWN', nextPollAt: now, attempts: 0, error: null, createdAt: now, updatedAt: now }
       this.assert(scope, epoch); parent.throwIfAborted()
       await this.options.store.saveJob(scope, job)
       await binding.onJobCreated?.({ kind: 'image', jobId, operation: input.operation, localAssetIds: input.localAssetIds })
       this.assert(scope, epoch); parent.throwIfAborted()
-      if (quote.expiresAt <= Date.now()) throw new AppError('PERMISSION_DENIED')
+      if (quote.expiresAt <= Date.now()) throw new AppError('QUOTE_EXPIRED', { message: '本次生成报价已过期，请重新发起。' })
       job = { ...job, submission: 'MAYBE_SENT' }
       await this.options.store.saveJob(scope, job)
       try {

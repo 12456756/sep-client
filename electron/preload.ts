@@ -144,6 +144,7 @@ function registerPasteTarget(binding: Parameters<ElectronAPI['bindAttachmentPast
 
 const electronAPI = {
   getMultimediaSettings: input => ipcRenderer.invoke(INVOKE_CHANNELS.MULTIMEDIA_GET_SETTINGS, input),
+  mediaQuotePreference: input => ipcRenderer.invoke(INVOKE_CHANNELS.MULTIMEDIA_QUOTE_PREFERENCE, input),
   getSkillImportState: () => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_IMPORT_STATE),
   confirmSkillImportConsent: input => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_IMPORT_CONSENT, input),
   selectSkillImportRoot: () => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_IMPORT_SELECT_ROOT),

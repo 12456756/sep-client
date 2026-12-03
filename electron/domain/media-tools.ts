@@ -41,6 +41,7 @@ export interface MediaRunPort {
     scheduledImageAuthorization?: ScheduledImageRunAuthorization
     toolPolicy?: TaskToolPolicy
     allowImageReplacement?: boolean
+    interactiveQuote?: boolean
     requestApproval: (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>) => Promise<boolean>
     /** Persist the node association before the first generation submission. */
     onJobCreated?: (job: MediaJobCreated) => Promise<void>

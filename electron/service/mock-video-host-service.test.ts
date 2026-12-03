@@ -351,6 +351,57 @@ test('lost real submit response recovers original request and never repeats subm
   await restored.stopAll()
 })
 
+test('a valid paid video quote proceeds directly to one submission after reference upload', async t => {
+  const f = await realSetup()
+  t.after(() => f.host.stopAll())
+  const run = { runId: 'billing-run', assertConversationSubmission: () => {} }
+  const job = await f.host.generate('task-a', input(), undefined, run)
+  assert.equal((await f.host.generate('task-a', input(), undefined, run)).jobId, job.jobId)
+  assert.equal(f.state.uploads, 1)
+  assert.equal(f.gateway.calls.quote, 1)
+  assert.equal(f.gateway.calls.submit, 1)
+  assert.equal(job.amountCny, '0.900000')
+})
+
+for (const allow of [true, false]) test(`interactive paid video submits only when quote approval allows it: ${allow}`, async t => {
+  const f = await realSetup()
+  let confirmations = 0
+  const host = new MockVideoHostService({ ...f.options, confirmQuote: async (_scope, binding, quote) => {
+    confirmations++
+    assert.equal(binding.runId, 'interactive-quote')
+    assert.equal(quote.kind, 'video')
+    assert.equal(quote.amount, '0.900000')
+    assert.equal(f.state.uploads, 1)
+    assert.equal(f.gateway.calls.submit, 0)
+    if (!allow) throw new AppError('PERMISSION_DENIED')
+    return true
+  } })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const run = { runId: 'interactive-quote', interactiveQuote: true, assertConversationSubmission: () => {} }
+  const generation = host.generate('task-a', input(), undefined, run)
+  if (allow) await generation
+  else await assert.rejects(generation, { code: 'PERMISSION_DENIED' })
+  assert.equal(confirmations, 1)
+  assert.equal(f.gateway.calls.submit, Number(allow))
+})
+
+test('an expired video quote is never submitted or requested again in the same run', async t => {
+  const f = await realSetup()
+  let now = Date.now()
+  const host = new MockVideoHostService({ ...f.options, now: () => now })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const run = { runId: 'expired-billing', assertConversationSubmission: () => {}, onJobCreated: async ({ jobId }: { jobId: string }) => {
+    const job = await f.store.getJob(scope, 'task-a', jobId)
+    assert.ok(job)
+    now = job.quote.expiresAt + 1
+  } }
+  await assert.rejects(host.generate('task-a', input(), undefined, run), { code: 'QUOTE_EXPIRED' })
+  await assert.rejects(host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
+  assert.equal(f.gateway.calls.quote, 1)
+  assert.equal(f.gateway.calls.submit, 0)
+  assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
+})
+
 test('conversation invalidation after quote blocks submission and prevents reuse of the unsubmitted quote', async t => {
   const f = await realSetup()
   t.after(() => f.host.stopAll())

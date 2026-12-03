@@ -144,7 +144,8 @@ export class VideoRunService implements VideoRunPort {
         if (!job) throw new AppError('NOT_FOUND')
         return job
       }
-      const job = await host.generateTool(input.taskId, name, raw, signal, { runId: input.runId, assertConversationSubmission: input.assertConversationSubmission, onJobCreated: async job => {
+      const job = await host.generateTool(input.taskId, name, raw, signal, { runId: input.runId, assertConversationSubmission: input.assertConversationSubmission,
+        interactiveQuote: input.interactiveQuote, onJobCreated: async job => {
         await input.onJobCreated?.(job)
         for (const id of job.previousUnconfirmedJobIds ?? []) run.jobs.delete(id)
       } })

@@ -9,6 +9,7 @@
 export const INVOKE_CHANNELS = {
   MARKETPLACE_OPEN: 'marketplace:open',
   MULTIMEDIA_GET_SETTINGS: 'multimedia:get-settings',
+  MULTIMEDIA_QUOTE_PREFERENCE: 'multimedia:quote-preference',
   SKILL_IMPORT_STATE: 'skill-import:state',
   SKILL_IMPORT_CONSENT: 'skill-import:consent',
   SKILL_IMPORT_SELECT_ROOT: 'skill-import:select-root',

@@ -1270,6 +1270,23 @@ describe('MediaService authorization and request semantics', () => {
     assert.equal(gateway.calls.submit.length, 0)
   })
 
+  it('uploads an image and submits the valid paid quote without requesting approval', async () => {
+    const gateway = new MockMediaGateway({ quote: { amount: '1.250000', currency: 'CNY' } })
+    Object.assign(gateway, { quoteRequiresUploadedReferences: true })
+    const f = await fixture({}, gateway)
+    const selected = join(f.directory, 'reference.png')
+    await writeFile(selected, MOCK_MEDIA_PNG)
+    const [asset] = await f.service.importReferences('task-a', [selected])
+    const view = await f.service.generateTaskMedia('task-a', input({ operation: 'edit', localAssetIds: [asset.localAssetId],
+      parameters: { aspectRatio: '1:1', size: '1024x1024', count: 1, quality: 'medium' } }))
+    await f.service.waitForRun('task-a', view.runId)
+    assert.equal(gateway.calls.uploadReference.length, 1)
+    assert.equal(gateway.calls.quote.length, 1)
+    assert.equal(f.approvalRequests.length, 0)
+    assert.equal(gateway.calls.submit.length, 1)
+    assert.equal(gateway.calls.submit[0].request.quoteId, (await f.store.getJob(owner, 'task-a', view.jobId))?.quote.quoteId)
+  })
+
   it('does not submit after uploaded references receive a denied SEP budget', async () => {
     const gateway = new MockMediaGateway({ quote: { budgetAuthorized: false } })
     Object.assign(gateway, { quoteRequiresUploadedReferences: true })
@@ -2345,12 +2362,26 @@ describe('MediaService cancellation, scope and archive', () => {
     assert.equal(f.gateway.calls.cancel.length, 1)
   })
 
-  it('creates a fresh quoted request for explicit redo after a completed job', async () => {
-    const f = await fixture({}, new MockMediaGateway({ initialStatus: 'SUCCEEDED' }))
+  it('creates a fresh quoted request for explicit redo and honors the generation quote decision', async () => {
+    let allow = true, confirmations = 0
+    const gateway = new MockMediaGateway({ initialStatus: 'SUCCEEDED', quote: { amount: '1.250000', currency: 'CNY' } })
+    const f = await fixture({ confirmQuote: async (_scope, _binding, quote) => {
+      confirmations++
+      assert.equal(quote.kind, 'image')
+      assert.equal(quote.amount, '1.250000')
+      if (!allow) throw new AppError('PERMISSION_DENIED')
+      return true
+    } }, gateway)
     const initial = await f.service.generateTaskMedia('task-a', input())
     await f.service.waitForRun('task-a', initial.runId)
+    allow = false
+    await assert.rejects(f.service.redo('task-a', initial.jobId), code('PERMISSION_DENIED'))
+    assert.equal(gateway.calls.submit.length, 1)
+    allow = true
     const repeated = await f.service.redo('task-a', initial.jobId)
     await f.service.waitForRun('task-a', repeated.runId)
+    assert.equal(confirmations, 3)
+    assert.equal((await f.store.getJob(owner, 'task-a', repeated.jobId))?.approval, 'manual')
     assert.notEqual(repeated.jobId, initial.jobId)
     assert.notEqual(repeated.runId, initial.runId)
     assert.notEqual(f.gateway.calls.submit[0].request.clientRequestId, f.gateway.calls.submit[1].request.clientRequestId)

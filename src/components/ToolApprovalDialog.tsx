@@ -8,13 +8,14 @@ import type { FeedbackConfirmation } from '../shared/feedback-controller'
 import { DELETE_SCHEDULED_TASK_TOOL, scheduleActionApprovalSchema, scheduleManagementApprovalSchema, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
+import { MEDIA_QUOTE_CONFIRMATION, mediaQuoteConfirmation, quotePrompt } from '../shared/media-quote-confirmation'
 
 type ToolApprovalRequest = Pick<ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary' | 'expiresAt'>
   & Partial<Pick<ToolAuthorizationRequest, 'requestId' | 'timestamp'>>
 interface Props {
   request: ToolApprovalRequest | null
   onApprove: () => void
-  onDeny: () => void
+  onDeny: (reason?: string) => void
   onReviseScheduleTime?: () => void
 }
 
@@ -151,7 +152,9 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const remaining = deadline - Date.now()
     let settled = false
     let reviseScheduleTime = false
-    const settle = (accepted: boolean) => {
+    const toolName = request.toolName
+    const mediaQuote = toolName === MEDIA_QUOTE_CONFIRMATION
+    const settle = (accepted: boolean, reason = 'user_response') => {
       if (settled || !active) return
       settled = true
       resolved.current = request
@@ -159,19 +162,21 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         if (reviseScheduleTime && onReviseScheduleTime) onReviseScheduleTime()
         else onApprove()
       }
-      else onDeny()
+      else if (!mediaQuote || Date.now() < deadline) onDeny(mediaQuote ? reason : undefined)
     }
 
     const input = z.record(z.string(), z.unknown()).safeParse(request.input)
     const browserHandoff = isBrowserHandoffRequest(request)
     const detectedHandoff = isDetectedBrowserHandoff(request)
     // Generation is authorized and quoted by the host. Stale renderer requests cannot authorize it.
-    const hostOnly = ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video'].includes(request.toolName)
+    const hostOnly = ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video'].includes(toolName)
     if (!Number.isFinite(deadline) || remaining <= 0 || hostOnly) {
-      if (!detectedHandoff) settle(false)
+      if (!detectedHandoff && !mediaQuote) settle(false)
       return
     }
-    const toolName = request.toolName
+    const quote = mediaQuote ? mediaQuoteConfirmation.safeParse(request.input) : undefined
+    if (quote && (!quote.success || !request.registeredTool || request.expiresAt === undefined)) { settle(false, 'invalid_request'); return }
+    const mediaPrompt = quote?.success ? quotePrompt(quote.data) : undefined
     const name = toolName === OFFICE_TOOL_NAME ? 'OfficeCLI' : /^[\w.-]{1,128}$/.test(toolName) ? toolName : undefined
     let message = Object.hasOwn(messages, toolName) ? messages[toolName] : request.registeredTool === true
       ? name ? `允许本次使用 ${name}？` : '允许本次使用该工具？'
@@ -271,7 +276,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       else if (target && typeof target === 'object') message += ` 命令：${JSON.stringify(target)}`
     }
     const timer = window.setTimeout(() => {
-      if (detectedHandoff) settled = true // The host owns expiry for browser detection.
+      if (detectedHandoff || mediaQuote) settled = true // The host owns expiry for these requests.
       approval.abort()
       settle(false)
     }, remaining)
@@ -281,6 +286,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       message: scheduleTitle ?? message,
       ...(review ? { title: '创建并启用定时任务？', review } : {}),
       actionLabel: sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.success ? scheduleAction.data.label : updatingSchedule ? '保存修改' : deletingSchedule ? '删除' : browserHandoff ? '已完成，继续' : '允许',
+      ...mediaPrompt,
       ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
         reviseScheduleTime = true
         return { success: true }
@@ -291,7 +297,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       active = false
       window.clearTimeout(timer)
       approval.abort()
-      if (detectedHandoff) return // A resolved host request is removed by the app, not denied again.
+      if (detectedHandoff || mediaPrompt) return // A resolved host request is removed by the app, not denied again.
       // StrictMode replays the same request's effect; only a real departure denies it.
       queueMicrotask(() => {
         if (!settled && (lifetime.current?.token === token || lifetime.current?.request !== request)) {

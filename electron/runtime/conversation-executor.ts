@@ -407,11 +407,13 @@ export class ConversationExecutor {
         }) : undefined
       diagnosticPhase = 'media-setup'
       const rawMediaTools = await this.options.media?.prepareRun({
+        interactiveQuote: interactiveConversation && !wechat,
         taskId, runId, subscriptionId: queued.subscriptionId, employee, toolPolicy, allowImageReplacement: true,
         requestApproval: async request => wechat && request.toolName === 'media_cancel_job'
           ? canProceedInWechat() : confirm(request),
       })
       const rawVideoTools = await this.options.video?.prepareRun({
+        interactiveQuote: interactiveConversation && !wechat,
         taskId, runId, subscriptionId: queued.subscriptionId, employee, toolPolicy,
         assertConversationSubmission: queued.conversation && !task.scheduledOrigin ? signal => {
           assertAttachmentScope(signal)

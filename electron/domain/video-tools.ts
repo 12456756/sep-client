@@ -20,6 +20,7 @@ export interface VideoRunPort {
     toolPolicy?: TaskToolPolicy
     /** Recheck the interactive conversation's lifetime and scope before submission. */
     assertConversationSubmission?: (signal: AbortSignal) => void
+    interactiveQuote?: boolean
     /** Persist the node association before the first generation submission. */
     onJobCreated?: (job: MediaJobCreated) => Promise<void>
     recoverJobIds?: readonly string[]

@@ -10,6 +10,7 @@ import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
+import { MEDIA_QUOTE_CONFIRMATION } from '../shared/media-quote-confirmation'
 import type { ToolApprovalDialog } from './ToolApprovalDialog'
 
 type Props = Parameters<typeof ToolApprovalDialog>[0]
@@ -43,6 +44,31 @@ function mount(toolName: string, input: unknown, expiresAt: number | null = Date
   let cleanup = effect()
   return { feedback, decisions, replay() { cleanup?.(); cleanup = effect() }, cleanup() { cleanup?.(); feedback.clear() } }
 }
+
+test('the host quote dialog shows the exact estimate and waits for confirmation', async () => {
+  for (const kind of ['image', 'video'] as const) {
+    const details = kind === 'image' ? { count: 2 } : { durationSeconds: 5, personalCny: '0.250000' }
+    const input = { kind, ...details, amount: '1.250000', currency: 'CNY' }
+    const ui = mount(MEDIA_QUOTE_CONFIRMATION, input, Date.now() + 60_000, undefined, { registeredTool: true })
+    try {
+      const dialog = ui.feedback.getSnapshot()!
+      assert.equal(dialog.title, kind === 'image' ? '确认图片生成费用？' : '确认视频生成费用？')
+      assert.equal(dialog.actionLabel, '确认并生成')
+      assert.match(dialog.message, /预估报价：¥1\.250000/)
+      if (kind === 'video') assert.match(dialog.message, /个人钱包预计承担：¥0\.250000/)
+      assert.deepEqual(ui.decisions, [])
+      if (kind === 'image') await ui.feedback.accept(dialog.id)
+      else ui.feedback.dismiss(dialog.id)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      assert.deepEqual(ui.decisions, [kind === 'image'])
+    } finally { ui.cleanup() }
+  }
+  const stale = mount(MEDIA_QUOTE_CONFIRMATION, { kind: 'video', amount: '1.250000', currency: 'CNY' }, Date.now() - 1, undefined, { registeredTool: true })
+  try {
+    assert.equal(stale.feedback.getSnapshot(), null)
+    assert.deepEqual(stale.decisions, [])
+  } finally { stale.cleanup() }
+})
 
 test('Python asks for specific consent and shows its purpose without showing source', () => {
   const ui = mount(RUN_PYTHON_TOOL, { purpose: '汇总 CSV', code: 'PRIVATE_SOURCE' })

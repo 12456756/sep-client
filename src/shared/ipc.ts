@@ -13,6 +13,7 @@ import type { EnterpriseOrganization } from './platform-supplement-contracts'
 import type { ModelCatalogEntry } from './model-catalog-contracts'
 import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPermissionPreset, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
 import type { MultimediaSettings } from './multimedia-settings'
+import type { MediaQuotePreferenceAction } from './media-quote-confirmation'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
 import type {
   ComputeAllowance,
@@ -390,7 +391,7 @@ export interface ElectronAPI {
   retryMediaSave: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult>
   cancelMediaJob: (input: { taskId: string; jobId: string; cancelUpstream: boolean }) => Promise<IpcCommandResult>
   resumeMediaTracking: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult>
-  redoMediaJob: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult & { data?: MediaJobView }>
+  redoMediaJob: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult & { data?: MediaJobView; cancelled?: boolean }>
   getUpdateState: () => Promise<UpdateStateResult>
   checkForUpdate: () => Promise<IpcCommandResult>
   downloadUpdate: () => Promise<IpcCommandResult>
@@ -439,6 +440,7 @@ export interface ElectronAPI {
   logout: () => Promise<LogoutResult>
   getSubscriptions: () => Promise<InstanceListResult>
   getMultimediaSettings: (input: { subscriptionId: string }) => Promise<IpcCommandResult & { data?: MultimediaSettings }>
+  mediaQuotePreference: (input: MediaQuotePreferenceAction) => Promise<IpcCommandResult & { data?: { enabled: boolean } }>
   getEmployeeStatus: () => Promise<EmployeeStatusResult>
   getEnterpriseOrganization: () => Promise<OrganizationResult>
   getEnabledModels: () => Promise<ModelCatalogResult>

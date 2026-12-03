@@ -21,9 +21,10 @@ import type { MediaJobCreated } from '../domain/media-tools'
 import type { ArrangementMediaLinkStorePort } from '../domain/arrangement-media'
 import { VideoService, type VideoServiceOptions } from './video-service'
 import { VideoTracker, type VideoTrackerOptions } from './video-tracker'
+import type { ConfirmMediaQuote } from './media-quote-approval'
 
 type GenerationRun = { runId: string; onJobCreated?: (job: MediaJobCreated) => Promise<void>
-  assertConversationSubmission?: (signal: AbortSignal) => void }
+  assertConversationSubmission?: (signal: AbortSignal) => void; interactiveQuote?: boolean }
 const log = logger.child('mock-video-host')
 // Run and IPC hosts share the same task persistence. An instance-local gate
 // cannot protect a task while upload, quote or submit is still in flight.
@@ -54,6 +55,7 @@ export interface MockVideoHostGateway extends VideoGatewayPort {
   uploadVideoReference?(input: { file: Blob; sha256: string; profileId: string; configVersion: string }, signal: AbortSignal, onProgress?: (percent: number) => void): Promise<UploadedVideoReference>
 }
 interface VideoHostOptionsBase {
+  confirmQuote?: ConfirmMediaQuote
   onRecoveryWait?: VideoServiceOptions['onRecoveryWait']
   onOutputSaved?: import('./video-service').VideoServiceOptions['onOutputSaved']
   scope: ScopeSource
@@ -744,6 +746,14 @@ export class MockVideoHostService {
           unconfirmed.map(previous => previous.jobId), localReferences)
         const amountCny = job.quote.amount
         if (!amountCny || (this.options.mock ? amountCny !== '0.000000' || job.quote.currency !== 'MOCK' : job.quote.currency !== 'CNY' || !/^\d+\.\d{6}$/.test(amountCny) || !Number.isFinite(Number(amountCny)))) throw new AppError('PERMISSION_DENIED')
+        if (!this.options.mock && (!run || run.interactiveQuote)) {
+          run?.assertConversationSubmission?.(signal)
+          await this.options.confirmQuote?.(scope, { taskId, runId, subscriptionId: scope.subscriptionId }, {
+            kind: 'video', amount: amountCny, currency: job.quote.currency, expiresAt: job.quote.expiresAt,
+            durationSeconds: job.quote.effectiveSpec?.durationSeconds ?? input.parameters.durationSeconds,
+            ...(job.quote.funding && { personalCny: job.quote.funding.personalCny }),
+          }, signal)
+        }
         await validatePolicy()
         this.profile(await this.runtime(scope, epoch, signal), input, profile.configVersion)
         const current = await this.task(taskId, signal)

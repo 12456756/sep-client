@@ -937,9 +937,12 @@ export class TaskRuntime {
     return this.approvals.getPending(requestId)
   }
 
-  readonly requestMediaApproval = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>): Promise<boolean> => {
-    return this.approvals.request(input)
+  readonly requestMediaApproval = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, signal?: AbortSignal): Promise<boolean> => {
+    return this.approvals.request(input, undefined, signal)
   }
+
+  readonly requestMediaApprovalDecision = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, signal: AbortSignal) =>
+    this.approvals.requestDecision(input, undefined, signal)
 
   private denyTaskApprovals(taskId: string, runId: string): void {
     this.approvals.denyRun(runId)
