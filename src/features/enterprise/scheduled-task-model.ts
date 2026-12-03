@@ -1,5 +1,8 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from '../../shared/scheduled-tasks'
 import { scheduledManualRetryQueuedCode } from '../../shared/scheduled-tasks'
+import { scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment'
+import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
+import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
 export { localDateTime, scheduledInstant } from '../../shared/zoned-time'
@@ -8,15 +11,17 @@ export { terminalScheduledRuns as TERMINAL_RUNS } from '../../shared/scheduled-t
 export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
   pending: '等待执行', preparing: '检查执行条件', launching: '正在启动', running: '正在执行',
   waiting_approval: '等待审批', waiting_retry: '等待重试', waiting_auth: '等待登录', blocked: '需要处理',
-  review: '需要核查', cancelling: '正在停止', completed: '已完成', failed: '执行失败',
+  review: '执行失败', cancelling: '正在停止', completed: '已完成', failed: '执行失败',
   cancelled: '已取消', timed_out: '已超时', missed: '已错过',
 }
 
-export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'manualRetry'>): { label: string; tone: string } {
+export function scheduledRunPresentation(run: Pick<ScheduledOccurrence, 'status' | 'error' | 'manualRetry' | 'operations'>): { label: string; tone: string } {
   if (run.manualRetry && run.status === 'waiting_retry' && run.error?.code === scheduledManualRetryQueuedCode) return { label: '等待执行', tone: 'pending' }
+  if (run.status === 'completed' && (run.error?.code === scheduledWechatSubmittedCode || run.operations?.some(operation =>
+    operation.tool === WECHAT_SEND_TOOL && operation.status === 'succeeded'))) return { label: '微信已提交，待核验', tone: 'partial' }
   return run.status === 'completed' && run.error?.action === 'warn'
-    ? { label: '部分完成', tone: 'partial' }
-    : { label: RUN_LABELS[run.status], tone: run.status }
+    ? { label: run.error.code === scheduledVerifiedWithWarnings ? '已完成（有警告）' : '部分完成', tone: 'partial' }
+    : { label: RUN_LABELS[run.status], tone: run.status === 'review' ? 'failed' : run.status }
 }
 
 export function definitionLabel(status: ScheduledTaskState): string {
@@ -54,7 +59,7 @@ export function scheduledTaskActions(definition: ScheduledDefinition, runs: read
   return [...actions, { id: 'archive', disabledReason: editReason }]
 }
 
-export function recurrenceLabel(definition: ScheduledDefinition): string {
+export function recurrenceLabel(definition: { input: Pick<ScheduledDefinition['input'], 'recurrence'> }): string {
   const recurrence = definition.input.recurrence
   if (!recurrence || recurrence.frequency === 'once') return '仅执行一次'
   if (recurrence.frequency === 'cron') {
@@ -68,9 +73,9 @@ export function recurrenceLabel(definition: ScheduledDefinition): string {
   return recurrence.interval === 1 ? `每${frequency}执行` : `每 ${recurrence.interval} ${frequency}执行`
 }
 
-export function runActions(status: ScheduledRunStatus): ('inspect' | 'acknowledge' | 'check' | 'cancel')[] {
+export function runActions(run: Pick<ScheduledOccurrence, 'status'>): ('inspect' | 'check' | 'cancel')[] {
+  const { status } = run
   if (terminalScheduledRuns.has(status)) return ['inspect']
-  if (status === 'review') return ['inspect', 'acknowledge', 'cancel']
   if (status === 'blocked' || status === 'waiting_auth') return ['inspect', 'check', 'cancel']
   return status === 'cancelling' ? ['inspect'] : ['inspect', 'cancel']
 }

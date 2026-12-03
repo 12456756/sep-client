@@ -24,7 +24,10 @@ function parsePlan(value: unknown, scope: TaskOwnerScope, taskId: string): WorkP
   ) return null
   if (plan.knowledge !== undefined && !knowledgeSelectionSchema.safeParse(plan.knowledge).success) return null
   if (plan.nodes.some(node => node.knowledge !== undefined && !knowledgeSelectionSchema.safeParse(node.knowledge).success)) return null
-  return structuredClone(plan as WorkPlan)
+  const parsed = structuredClone(plan as WorkPlan)
+  if (parsed.conversationFullFileAccess !== true || parsed.mode !== 'conversation' ||
+      parsed.permissions.preset !== 'full-local' || parsed.scheduledOrigin) delete parsed.conversationFullFileAccess
+  return parsed
 }
 
 export class WorkPlanStore implements WorkPlanStorePort {

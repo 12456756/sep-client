@@ -97,7 +97,7 @@ test('a path-only message can import, probe and edit a video outside the workspa
   const { attachmentId, displayName, kind } = await host.execute({ operation: 'import_path', path: pasted }) as { attachmentId: string; displayName: string; kind: string }
   assert.equal(displayName, '有声 正文.mp4')
   assert.equal(kind, 'video')
-  assert.match(attachmentId, /^path_[a-f0-9]+$/)
+  assert.equal(await host.resolveInput(attachmentId, options.runSignal), undefined, 'cannot use imported paths as cloud references')
   assert.equal((await host.execute({ operation: 'probe', attachmentId }) as { durationSeconds: number }).durationSeconds, 5)
   const { file, durationSeconds } = await host.execute({ operation: 'trim', attachmentId, start: 2, end: 5 }) as { file: string; durationSeconds: number }
   assert.ok(Math.abs(durationSeconds - 3) < 0.05)
@@ -458,6 +458,7 @@ test('native phase three detects candidates and renders overlays, speed, freeze 
   const logo = join(root, '标志.png')
   const card = join(root, '片头片尾.png')
   const bed = join(root, '配乐.wav')
+  const voice = join(root, '旁白.wav')
   ffmpeg('-f', 'lavfi', '-i', 'color=black:s=320x180:r=30:d=2', '-f', 'lavfi', '-i', 'color=white:s=320x180:r=30:d=2',
     '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]apad[a]',
     '-map', '[v]', '-map', '[a]', ...localMediaH264Args('1M'), '-c:a', 'aac', '-t', '4', main)
@@ -465,8 +466,9 @@ test('native phase three detects candidates and renders overlays, speed, freeze 
   ffmpeg('-f', 'lavfi', '-i', 'color=red:s=80x48', '-frames:v', '1', '-threads', '1', logo)
   ffmpeg('-f', 'lavfi', '-i', 'color=green:s=320x180', '-frames:v', '1', '-threads', '1', card)
   ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=880:duration=5', bed)
-  const sources = await Promise.all([main, inset, logo, card, bed].map(readFileWithPath))
-  const ids = ['main', 'inset', 'logo', 'card', 'bed']
+  ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=1100:duration=1', voice)
+  const sources = await Promise.all([main, inset, logo, card, bed, voice].map(readFileWithPath))
+  const ids = ['main', 'inset', 'logo', 'card', 'bed', 'voice']
   const approvals: unknown[] = []
   let allow = false
   let scratchUses = 0
@@ -500,6 +502,8 @@ test('native phase three detects candidates and renders overlays, speed, freeze 
     pip: { attachmentId: 'inset', at: 0.8, start: 0, end: 0.5 },
   }
   const preview = await host.execute({ ...request, dryRun: true }) as { plan: { durationSeconds: number; clips: unknown[] } }
+  const narrated = { operation: 'compose', clips: [{ kind: 'video', attachmentId: 'main' }],
+    narration: { attachmentId: 'voice', atMs: 650, volume: 0.5 } }
   assert.equal(preview.plan.durationSeconds, 3.5)
   assert.equal(preview.plan.clips.length, 3)
   await assert.rejects(host.execute({ ...request, watermark: { attachmentId: 'inset' } }), /水印.*图片附件/)
@@ -509,6 +513,10 @@ test('native phase three detects candidates and renders overlays, speed, freeze 
   await assert.rejects(host.execute({ ...request, pip: { ...request.pip, at: 3.3 } }), /画中画片段超出/)
   await assert.rejects(host.execute({ ...request, audio: { duckMusic: true } }), /需要启用配乐/)
   await assert.rejects(host.execute(request), /未授权/)
+  await assert.rejects(host.execute(narrated), /未授权/)
+  assert.partialDeepStrictEqual(approvals.at(-1), { operation: 'compose', plan: {
+    narration: { name: '旁白.wav', atMs: 650, durationSeconds: 1, volume: 0.5 },
+  } })
   assert.deepEqual(await readdir(output), [])
   allow = true
   const write = async (input: unknown) => {
@@ -541,6 +549,9 @@ test('native phase three detects candidates and renders overlays, speed, freeze 
   }
   assert.ok(level(edited.path, '0.8', 440) > 500, 'speed preserves pitch')
   assert.ok(level(edited.path, '2.7', 440) < 20, 'freeze does not extend original audio')
+  const voiced = await write(narrated)
+  assert.ok(level(voiced.path, '0.4', 440) > 500 && level(voiced.path, '0.4', 1100) < 20)
+  assert.ok(level(voiced.path, '0.9', 440) > 500 && level(voiced.path, '0.9', 1100) > 200)
   const mix = { ...request, music: { attachmentId: 'bed', volume: 0.8 } }
   const ducked = await write({ ...mix, audio: { denoise: true, duckMusic: true } })
   assert.ok(level(ducked.path, '0.9', 880) < level(ducked.path, '2.4', 880) * 0.85, 'original audio lowers the music')
@@ -548,7 +559,7 @@ test('native phase three detects candidates and renders overlays, speed, freeze 
   assert.ok(normalized.loudness?.integratedLufs != null && Math.abs(normalized.loudness.integratedLufs + 16) < 2, JSON.stringify(normalized.loudness))
   const delivered = await readdir(output)
   const abort = new AbortController()
-  await assert.rejects(host.execute(request, abort.signal, progress => {
+  await assert.rejects(host.execute(narrated, abort.signal, progress => {
     if (progress.phase === 'render') abort.abort()
   }), /已取消/)
   assert.deepEqual(await readdir(output), delivered)

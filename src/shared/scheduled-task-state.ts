@@ -10,7 +10,11 @@ export type ScheduledTaskState =
   | { group: 'enabled'; state: 'executing'; runStatus: ScheduledRunStatus }
   | { group: 'history'; state: 'ended' | 'deleted' }
 
-export const terminalScheduledRuns: ReadonlySet<ScheduledRunStatus> = new Set(['completed', 'failed', 'cancelled', 'timed_out', 'missed'])
+export const terminalScheduledRuns: ReadonlySet<ScheduledRunStatus> = new Set(['completed', 'failed', 'cancelled', 'timed_out', 'missed', 'review'])
+
+export function scheduledRunOutcomeUncertain(run: Pick<ScheduledOccurrence, 'status' | 'error'>): boolean {
+  return run.status === 'review' || run.error?.action === 'review' || run.error?.outcomeUncertain === true
+}
 
 export function indexScheduledRuns<T extends { definitionId: string }>(occurrences: readonly T[]): Map<string, T[]> {
   const index = new Map<string, T[]>()
@@ -24,17 +28,26 @@ export function indexScheduledRuns<T extends { definitionId: string }>(occurrenc
 
 type StateRun = Pick<ScheduledOccurrence, 'status' | 'scheduledAt' | 'manualRetry'>
 
+export const scheduledRetryMessages = {
+  notFound: '未找到该执行记录，或定时任务已删除。',
+  invalidStatus: '仅执行失败或已取消的记录可以立即重试。',
+  retiredConfig: '此记录使用已停用的配置，无法立即重试。',
+  schedulerStopped: '调度器未运行，请先恢复调度器再重试。',
+  rerunConfigChanged: '定时任务的执行配置已变化，无法按这条历史记录重新执行。',
+  rerunAlreadyActive: '这条记录已提交重新执行，请等待本次执行结束。',
+} as const
+
 export function isManualRetryStatus(status: ScheduledRunStatus): boolean {
   return status === 'failed' || status === 'cancelled'
 }
 
 export function manualRetryRestriction(run: ScheduledOccurrence): string | undefined {
-  if (!isManualRetryStatus(run.status)) return '仅执行失败或已取消的记录可以立即重试。'
-  if (run.input.mode === 'empty-text' || run.input.actions?.length || run.input.permissions.preset === 'full-local') return '此记录使用已停用的配置，无法立即重试。'
-  const alreadySubmitted = (item: { status: string }) => ['succeeded', 'submitting', 'unknown'].includes(item.status)
-  if (run.error?.action === 'review' || run.operations?.some(alreadySubmitted) || run.actionResults?.some(alreadySubmitted)) {
-    return '上次已有成功或待核实的操作，不能整次重试，以免重复提交。'
-  }
+  if (!isManualRetryStatus(run.status)) return scheduledRetryMessages.invalidStatus
+  return manualExecutionConfigRestriction(run)
+}
+
+export function manualExecutionConfigRestriction(run: ScheduledOccurrence): string | undefined {
+  if (run.input.mode === 'empty-text' || run.input.actions?.length || run.input.permissions.preset === 'full-local') return scheduledRetryMessages.retiredConfig
 }
 
 export function scheduledRunRecordedAt(run: Pick<ScheduledOccurrence, 'scheduledAt' | 'firstEligibleAt' | 'manualRetry'>): number {

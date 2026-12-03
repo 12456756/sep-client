@@ -175,6 +175,7 @@ export function WechatConnectDialog({ onClose, onBound, restoreFocus }: {
           </form> : null}
           {progress?.state === 'awaiting_consent' ? <>
             <p>请在手机微信上核对刚才授权的账号。</p>
+            <p className="feedback-description"><strong>首次发送：</strong>绑定成功后，请在手机微信的 ClawBot 聊天里发一条消息（例如「你好」）。CSEP 收到后才能向该聊天发送消息和附件，无需每次都先发。</p>
             <label className="feedback-field">回复模型<select disabled={busy || !models?.length} value={modelId} onChange={event => setModelId(event.target.value)}>
               <option value="">{!models ? '正在加载模型…' : models.length ? '请选择模型' : '没有可选模型'}</option>
               {models?.map(model => <option key={model.modelId} value={model.modelId}>{model.displayName}{model.vision === true ? '（支持识图）' : ''}</option>)}

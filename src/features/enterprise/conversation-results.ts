@@ -32,14 +32,32 @@ export function groupConversationResults(work: WorkItem, items: ConversationRepl
     const key = replyId ?? 'unassigned'
     groups.set(key, [...(groups.get(key) ?? []), result])
   }
+  const strictRuns = new Set<string>()
+  const owners = new Map<string, Set<string>>()
+  for (const row of work.conversationFileDeliveries ?? []) {
+    if (row.callId !== undefined) strictRuns.add(row.runId)
+    for (const index of row.fileIndexes) {
+      const id = `${work.id}-file-${index}`
+      const runs = owners.get(id) ?? new Set<string>()
+      runs.add(row.runId); owners.set(id, runs)
+    }
+  }
+  const legacy = replies.filter(reply => !reply.runId || !strictRuns.has(reply.runId))
   const seen = new Set<string>()
   for (const file of work.deliverables ?? []) {
     const key = file.path.replace(/\\/g, '/') || file.id
     if (seen.has(key)) continue
     seen.add(key)
-    const mentions = replies.filter(reply => reply.messages.some(message => message.content.includes(file.path || file.name) || message.content.includes(file.name)))
-    const owner = mentions.at(-1) ?? replies.find(reply => reply.runId === work.lastRunId)
-      ?? replies.filter(reply => !reply.active).at(-1) ?? replies.at(-1)
+    const recorded = owners.get(file.id)
+    if (recorded) {
+      const visible = replies.filter(reply => reply.runId && recorded.has(reply.runId))
+      if (!visible.length) append(undefined, { file })
+      for (const reply of visible) append(reply.id, { file, runId: reply.runId })
+      continue
+    }
+    const mentions = legacy.filter(reply => reply.messages.some(message => message.content.includes(file.path || file.name) || message.content.includes(file.name)))
+    const owner = mentions.at(-1) ?? (strictRuns.size ? undefined : legacy.find(reply => reply.runId === work.lastRunId)
+      ?? legacy.filter(reply => !reply.active).at(-1) ?? legacy.at(-1))
     append(owner?.id, { file })
   }
   for (const result of media) {

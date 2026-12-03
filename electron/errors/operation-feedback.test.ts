@@ -7,6 +7,7 @@ import { operationFeedback } from './operation-feedback'
 import { ResultFilePathError, resultFileSystemError } from './result-file-path-error'
 import { planningFailure, planningContractFailure } from './planning-diagnostics'
 import { VideoRequestError } from './video-request-error'
+import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 
 it('result file feedback distinguishes invalid paths, missing files and operating-system permissions', () => {
   for (const operation of ['documentPreview', 'workOpenDirectory'] as const) {
@@ -70,6 +71,15 @@ it('keeps actionable task, document and speech causes through the IPC envelope',
     const result = toEnvelope(appError('INVALID_STATE', { message, cause: new Error('private token /secret') }), { feedbackOperation })
     assert.equal(result.message, expected)
     assert.doesNotMatch(JSON.stringify(result), /private|token|secret/)
+  }
+})
+
+it('preserves the scheduler retry restrictions when re-executing from the work list', () => {
+  for (const [key, message] of Object.entries(scheduledRetryMessages)) {
+    const code = key === 'notFound' ? 'NOT_FOUND' : 'INVALID_STATE'
+    const result = toEnvelope(appError(code, { message, cause: new Error('private diagnostic') }), { feedbackOperation: 'workRetry' })
+    assert.equal(result.code, code)
+    assert.equal(result.message, message)
   }
 })
 

@@ -38,6 +38,20 @@ describe('SharedPiSession', () => {
       assert.equal(configs[1]?.resumeSessionFile, 'task-session.jsonl')
     } finally { await adapter.dispose() }
   })
+  it('adds and removes WeChat sending without losing the shared conversation history', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession(`session-${configs.length}`) } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'model', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'token', authorizeTool: async () => false }
+    try {
+      const first = await adapter.open(config)
+      const allowed = await adapter.open({ ...config, runId: 'allowed', sendWechat: async () => ({ sent: true }) })
+      assert.notEqual(first, allowed)
+      assert.ok(configs[1].sendWechat)
+      assert.notEqual(await adapter.open({ ...config, runId: 'next' }), allowed)
+      assert.equal(configs[2].sendWechat, undefined)
+      assert.equal(configs[2].resumeSessionFile, 'task-session.jsonl')
+    } finally { await adapter.dispose() }
+  })
   it('uses only the active turn approval handler for a reused conversation', async () => {
     const configs: PiAgentSessionConfig[] = []
     const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession('shared') } })
@@ -72,6 +86,79 @@ describe('SharedPiSession', () => {
       assert.equal(configs[1].localMedia, undefined)
       await adapter.open({ ...config, runId: 'fourth', localMedia: { execute: async () => 'new binding' } })
       await assert.rejects(configs[0].localMedia!.execute({}), /本轮无法使用/)
+    } finally { await adapter.dispose() }
+  })
+  it('registers brand motion and uses the active turn host and progress callback', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession('shared') } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'model', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'token', authorizeTool: async () => false }
+    const input = { operation: 'brand_motion', brandMotion: { template: 'brand-title-v1', placement: 'intro', title: 'Product demo', accent: '#66D8B3' }, intermediate: true }
+    const signal = new AbortController().signal
+    const progress = { phase: 'render', percent: 42 } as const
+    const updates: unknown[] = []
+    try {
+      const first = await adapter.open({ ...config, localMedia: { brandMotion: true, execute: async () => assert.fail('Inactive turn host executed') } })
+      const tool = localMediaTool(configs[0].localMedia!)
+      assert.ok(Value.Check(tool.parameters, input), 'the tool schema accepts brand_motion')
+      const second = await adapter.open({ ...config, runId: 'second', localMedia: { brandMotion: true, async execute(received, receivedSignal, onProgress) {
+        assert.deepEqual(received, input)
+        assert.equal(receivedSignal, signal)
+        onProgress?.(progress)
+        return { attachmentId: 'intro' }
+      } } })
+      assert.equal(second, first)
+      assert.equal(configs.length, 1)
+      const result = await tool.execute('media-call', input, signal, update => updates.push(update.details), {} as never)
+      assert.deepEqual(updates, [{ localMediaProgress: progress }])
+      assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ attachmentId: 'intro' }) }])
+    } finally { await adapter.dispose() }
+  })
+  it('rebuilds the media schema on brand motion capability changes and retains history', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession(`session-${configs.length}`) } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'model', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'token', authorizeTool: async () => false }
+    const input = { operation: 'brand_motion', brandMotion: { template: 'brand-title-v1', placement: 'outro', title: 'Thanks', accent: '#66D8B3' } }
+    const localMedia = { execute: async () => 'available' }
+    try {
+      const first = await adapter.open({ ...config, localMedia }) as FakeSession
+      const originalTool = localMediaTool(configs[0].localMedia!)
+      assert.equal(Value.Check(originalTool.parameters, input), false)
+      const enabled = await adapter.open({ ...config, runId: 'enabled', localMedia: { ...localMedia, brandMotion: true } }) as FakeSession
+      assert.notEqual(enabled, first)
+      assert.equal(first.disposed, 1)
+      assert.equal(configs[1].resumeSessionFile, first.sessionFile)
+      await assert.rejects(originalTool.execute('old-call', { operation: 'list' }, undefined, undefined, {} as never), /本轮无法使用/)
+      const brandTool = localMediaTool(configs[1].localMedia!)
+      assert.ok(Value.Check(brandTool.parameters, input))
+
+      const disabled = await adapter.open({ ...config, runId: 'disabled', localMedia })
+      assert.notEqual(disabled, enabled)
+      assert.equal(enabled.disposed, 1)
+      assert.equal(configs[2].resumeSessionFile, first.sessionFile)
+      const currentTool = localMediaTool(configs[2].localMedia!)
+      assert.equal(Value.Check(currentTool.parameters, input), false)
+      assert.ok(Value.Check(currentTool.parameters, { operation: 'list' }))
+      await assert.rejects(brandTool.execute('old-brand-call', input, undefined, undefined, {} as never), /本轮无法使用/)
+    } finally { await adapter.dispose() }
+  })
+  it('rebuilds the tool schema when overlay support changes without losing conversation history', async () => {
+    const configs: PiAgentSessionConfig[] = []
+    const adapter = new SharedPiSession({ async createSession(config) { configs.push(config); return new FakeSession(`session-${configs.length}`) } })
+    const config: PiAgentSessionConfig = { runId: 'first', modelId: 'model', gatewayUrl: 'g', workspaceDir: 'w', agentDir: 'a', sessionDir: 's', getAccessToken: async () => 'token', authorizeTool: async () => false }
+    const input = { operation: 'compose', motionLayers: [{ id: 'caption', kind: 'subtitle', text: 'Caption', startMs: 1000, endMs: 1500 }] }
+    const brandMotion = { brandMotion: true as const, execute: async () => 'available' }
+    try {
+      const first = await adapter.open({ ...config, localMedia: brandMotion }) as FakeSession
+      assert.equal(Value.Check(localMediaTool(configs[0].localMedia!).parameters, input), false)
+      const enabled = await adapter.open({ ...config, runId: 'enabled', localMedia: { ...brandMotion, motionLayers: true } })
+      assert.notEqual(enabled, first)
+      assert.equal(configs[1].resumeSessionFile, first.sessionFile)
+      const tool = localMediaTool(configs[1].localMedia!)
+      assert.ok(Value.Check(tool.parameters, input))
+      assert.equal(Value.Check(tool.parameters, { ...input, motionLayers: [{ ...input.motionLayers[0], html: '<script>' }] }), false)
+      await adapter.open({ ...config, runId: 'disabled', localMedia: brandMotion })
+      await assert.rejects(tool.execute('stale-overlay', input, undefined, undefined, {} as never), /本轮无法使用/)
+      assert.equal(Value.Check(localMediaTool(configs[2].localMedia!).parameters, input), false)
     } finally { await adapter.dispose() }
   })
   it('gates path import in shared session schemas and dispatches it to the current turn', async () => {

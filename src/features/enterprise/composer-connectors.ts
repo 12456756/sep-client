@@ -12,5 +12,5 @@ export const composerConnectorNames: Record<ConnectorId, string> = {
 
 export function withComposerConnector(text: string, connectorId?: ConnectorId): string {
   const prompt = text.trim()
-  return connectorId ? `请使用${composerConnectorNames[connectorId]}连接器完成以下需求：\n\n${prompt}` : prompt
+  return prompt && connectorId ? `请使用${composerConnectorNames[connectorId]}连接器完成以下需求：\n\n${prompt}` : prompt
 }

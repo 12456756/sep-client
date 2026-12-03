@@ -2,6 +2,7 @@ import { dialog } from 'electron'
 import { z } from 'zod'
 import { mediaGenerationInputSchema, mediaId } from '../../common/platform/media-contract'
 import { appError } from '../../errors/app-error'
+import { MediaQuoteDeclined } from '../../service/media-quote-approval'
 import { INVOKE_CHANNELS } from '../channels'
 import { route } from '../router'
 
@@ -45,5 +46,11 @@ export const mediaRoutes = [
   route(INVOKE_CHANNELS.MEDIA_RETRY_SAVE, jobInput, async (ctx, input) => { await ctx.media.retrySave(input.taskId, input.jobId); return { success: true } }),
   route(INVOKE_CHANNELS.MEDIA_CANCEL, jobInput.extend({ cancelUpstream: z.boolean() }), async (ctx, input) => { await ctx.media.cancel(input.taskId, input.jobId, input.cancelUpstream); return { success: true } }),
   route(INVOKE_CHANNELS.MEDIA_RESUME, jobInput, async (ctx, input) => { await ctx.media.resume(input.taskId, input.jobId); return { success: true } }),
-  route(INVOKE_CHANNELS.MEDIA_REDO, jobInput, async (ctx, input) => ({ success: true, data: await ctx.media.redo(input.taskId, input.jobId) })),
+  route(INVOKE_CHANNELS.MEDIA_REDO, jobInput, async (ctx, input) => {
+    try { return { success: true, data: await ctx.media.redo(input.taskId, input.jobId) } }
+    catch (error) {
+      if (error instanceof MediaQuoteDeclined) return { success: true, cancelled: true }
+      throw error
+    }
+  }),
 ]

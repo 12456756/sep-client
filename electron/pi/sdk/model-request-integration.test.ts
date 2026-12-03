@@ -184,6 +184,31 @@ describe('real SDK model request awareness', () => {
   })
 
   for (const arrangement of [false, true]) {
+    it(`sends the video voiceover rules to ${arrangement ? 'an arrangement node' : 'an employee conversation'}`, async t => {
+      const f = await fixture(t, (_body, response) => answer(response, 'done'), undefined, {
+        ...(arrangement ? { useNativeSystemPrompt: true, arrangementNodeId: 'video-node', transformSystemPrompt: translatePiNativeSystemPrompt } : {}),
+        videoTools: { names: ['video_generate', 'video_from_image', 'video_from_video'], async execute() {
+          assert.fail('this test only reads the model request')
+        } },
+      })
+      await f.session.prompt('做带口播的视频，分两段生成并保留台词和字幕。')
+      const request = f.requests[0]!
+      const system = request.messages.find(message => message.role === 'system')!.content
+      assert.equal(system.split('【视频口播与音频】').length, 2)
+      assert.match(system, /把已录好的旁白加到已有画面时，应本地合成，不能因提到口播就发起生成或报价/)
+      assert.match(system, /requestedSpec\.audio: true 和 parameterSources\.audio: 'user'/)
+      assert.match(system, /明确要求成片无声时填 false/)
+      assert.match(system, /只要求字幕不等于要求或禁止音频/)
+      assert.match(system, /先请用户确认，不报价、不提交/)
+      assert.match(system, /creativeBrief 只写该段对应的台词和字幕.*从 00:00 起算/)
+      for (const name of ['video_generate', 'video_from_image', 'video_from_video']) {
+        const spec = request.tools?.find(tool => tool.function.name === name)?.function.parameters.properties
+        assert.partialDeepStrictEqual(spec?.requestedSpec.properties.audio, { type: 'boolean' })
+        assert.ok(spec?.parameterSources.properties.audio)
+      }
+      assert.deepEqual(f.payloadErrors, [])
+    })
+
     it(`sends the same image contract and permits a corrected poster call in ${arrangement ? 'a structured node' : 'an employee conversation'}`, async t => {
       const poster = { operation: 'generate', localAssetIds: [], creativeBrief: '龙道集团二十周年海报，主题为数智向新',
         protocolVersion: 3, specRevision: 1, requestedSpec: { size: '1024x1536', count: 1, quality: 'high' },
@@ -210,6 +235,7 @@ describe('real SDK model request awareness', () => {
       for (const request of f.requests) {
         const system = request.messages.find(message => message.role === 'system')!.content
         assert.equal(system.split('【图片生成与交付】').length, 2)
+        assert.doesNotMatch(system, /【视频口播与音频】/)
         assert.match(system, /最终交付格式和上游生成规格是两件事/)
         assert.equal(system.includes('【后续对话中的重新生成】'), !arrangement)
         const spec = request.tools?.find(tool => tool.function.name === 'media_generate_image')?.function.parameters.properties

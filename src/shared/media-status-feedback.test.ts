@@ -72,7 +72,7 @@ test('stopping delivery or billing tracking never implies that completed generat
   for (const pollPurpose of ['delivery', 'billing'] as const) {
     const html = imageList(image({ trackingStatus: 'ACTIVE', saveStatus: 'SAVE_FAILED',
       clientActions: { ...actions, shouldPoll: true, pollPurpose } }))
-    assert.match(html, /停止跟踪/)
+    assert.match(html, /停止本地跟踪/)
     assert.match(html, /生成.*已结束/)
     assert.doesNotMatch(html, /可能继续生成|可能继续计费/)
   }

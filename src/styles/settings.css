@@ -1,5 +1,13 @@
 .ent-multimedia-settings { padding: 20px 0; font-size: var(--ent-fs-body); line-height: 1.65; }
 .ent-multimedia-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr) 32px; align-items: center; gap: 12px; }
+.ent-multimedia-quote { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 16px; margin-top: 14px; padding: 12px 0; border-bottom: 1px solid var(--ent-line-soft); }
+.ent-multimedia-quote > p { grid-column: 1 / -1; margin: 0; }
+.ent-multimedia-quote-toggle { appearance: none; display: inline-grid; align-items: center; width: 36px; height: 20px; margin: 0; padding: 0 2px; border: 1px solid var(--ent-line); border-radius: 10px; color: var(--ent-ink-2); background: var(--ent-muted-bg); cursor: pointer; }
+.ent-multimedia-quote-toggle::before { content: ''; width: 14px; height: 14px; border-radius: 50%; background: currentColor; }
+.ent-multimedia-quote-toggle:checked { background: var(--ent-brand-ink); color: var(--ent-panel); }
+.ent-multimedia-quote-toggle:checked::before { justify-self: end; }
+.ent-multimedia-quote-toggle:focus-visible { outline: 2px solid var(--ent-brand-ink); outline-offset: 3px; }
+.ent-multimedia-quote-toggle:disabled { opacity: .55; cursor: default; }
 .ent-multimedia-settings select { min-width: 0; width: 100%; max-width: 100%; min-height: 36px; padding: 6px 28px 6px 10px; border: 1px solid var(--ent-line); border-radius: 6px; background: var(--ent-panel); color: var(--ent-ink); font: inherit; text-overflow: ellipsis; }
 .ent-multimedia-settings label { font-weight: 500; }
 .ent-multimedia-settings button:disabled { opacity: .5; cursor: wait; }

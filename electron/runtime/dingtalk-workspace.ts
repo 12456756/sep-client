@@ -1,13 +1,23 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { unzipSync, strFromU8 } from 'fflate'
 import type { ConnectorState } from '../../src/shared/connectors'
+import { scheduledDingTalkAttachmentPath } from '../../src/shared/scheduled-delivery-evidence'
 import type { DingTalkWorkspaceStore } from '../data/dingtalk-workspace-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type ConnectorCommandResult, type ConnectorCommandBinding } from '../domain/connectors'
 import { runDingTalk, validateDingTalkArgs, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, describeScheduledDingTalkOperation, dingTalkFailureReason, dingTalkSchemaArgs, DINGTALK_PRODUCTS, type DingTalkRunner } from './dingtalk-command'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+async function scheduledAttachmentDigest(workspace: string, path: string, signal?: AbortSignal): Promise<string | undefined> {
+  try {
+    const { readWorkspaceFile } = await import('../data/arrangement-delivery-files')
+    const limit = AbortSignal.timeout(1000)
+    const combined = signal ? AbortSignal.any([signal, limit]) : limit
+    const bytes = await readWorkspaceFile(workspace, path, combined, false, 4 * 1024 * 1024)
+    return createHash('sha256').update(bytes).digest('hex')
+  } catch { return undefined }
+}
 interface Attempt { controller: AbortController; done: Promise<void>; state: ConnectorState }
 export class DingTalkWorkspaceRuntime implements ConnectorRuntimePort {
   private readonly attempts = new Map<string, Attempt>()
@@ -160,8 +170,16 @@ export class DingTalkWorkspaceRuntime implements ConnectorRuntimePort {
         },
         evaluateCommand: evaluateDingTalkCommand,
         isScheduledReadOnly: isScheduledDingTalkReadOnly,
-        scheduledOperation: describeScheduledDingTalkOperation,
-        execute: (args, workspaceDir, source) => invoke(validateDingTalkArgs(args), workspaceDir, source),
+        scheduledOperation: args => describeScheduledDingTalkOperation(args, record.revision),
+        execute: async (args, workspaceDir, source, scheduled) => {
+          const argv = validateDingTalkArgs(args)
+          const path = scheduled && valid() ? scheduledDingTalkAttachmentPath(args)?.replace(/^\.[\\/]/u, '') : undefined
+          const before = path ? await scheduledAttachmentDigest(workspaceDir, path, source) : undefined
+          const result = await invoke(argv, workspaceDir, source)
+          if (!path || !before || result.isError || result.executionUncertain || result.notExecuted) return result
+          const after = await scheduledAttachmentDigest(workspaceDir, path, source)
+          return after === before ? { ...result, scheduledAttachmentSha256: before } : result
+        },
     }
     return { revision: record.revision, servers: [], fetch, commands: [commands] }
   }

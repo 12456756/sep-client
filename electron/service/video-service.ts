@@ -151,7 +151,7 @@ export class VideoService {
       let job = await this.store.updateJob(this.scope, taskId, jobId, previous => {
         signal.throwIfAborted()
         if (previous.submission !== 'NOT_SENT') throw new Error('Video may already be submitted; query the original request.')
-        if (previous.quote.expiresAt <= this.now()) throw new Error('Frozen video quote expired; this job was not submitted.')
+        if (previous.quote.expiresAt <= this.now()) throw new AppError('QUOTE_EXPIRED', { message: '本次生成报价已过期，请重新发起。' })
         return { ...previous, submission: 'MAYBE_SENT', updatedAt: Math.max(this.now(), previous.updatedAt) }
       })
       let receipt: VideoReceipt

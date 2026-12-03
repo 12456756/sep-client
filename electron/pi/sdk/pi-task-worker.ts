@@ -52,6 +52,7 @@ export interface PiTaskWorkerContext {
   fixedSystemPrompt?: string
   arrangementNodeId?: string
   toolPolicy?: PiAgentSessionConfig['toolPolicy']
+  scheduledTextDeliverables?: PiAgentSessionConfig['scheduledTextDeliverables']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
   disableTools?: boolean
   disablePython?: boolean
@@ -60,6 +61,7 @@ export interface PiTaskWorkerContext {
   isolatedWorkspace?: PiAgentSessionConfig['isolatedWorkspace']
   assertToolCurrent?: PiAgentSessionConfig['assertToolCurrent']
   sendWechatFile?: PiAgentSessionConfig['sendWechatFile']
+  sendWechat?: PiAgentSessionConfig['sendWechat']
   mcpServers?: PiAgentSessionConfig['mcpServers']
   scheduledTools?: PiAgentSessionConfig['scheduledTools']
   /** Images injected into the first user prompt only; host-owned and already validated. */
@@ -204,6 +206,7 @@ export class PiTaskWorker {
           return progress
         } : undefined,
         toolPolicy: this.context.toolPolicy,
+        scheduledTextDeliverables: this.context.scheduledTextDeliverables,
         registerWrittenFile: this.context.registerWrittenFile,
         disableTools: this.context.disableTools,
         isolatedTextOnly: this.context.isolatedTextOnly,
@@ -212,6 +215,7 @@ export class PiTaskWorker {
         isolatedWorkspace: this.context.isolatedWorkspace,
         assertToolCurrent: this.context.assertToolCurrent,
         sendWechatFile: this.context.sendWechatFile,
+        sendWechat: this.context.sendWechat,
         mcpServers: this.context.mcpServers,
         getAccessToken: () => this.tokenManager.getValidToken(),
         authorizeTool: async (request, detection) => {

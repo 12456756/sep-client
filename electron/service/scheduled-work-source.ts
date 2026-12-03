@@ -3,6 +3,7 @@ import type { ScheduledTaskStore } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
 import type { ArrangementWorkPlan, ScheduledWorkSourceRef, WorkScheduleContext } from '../../src/shared/scheduled-tasks'
+import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
 import type { WorkPlan } from '../domain/arrangement-plan'
 import { sourceFingerprint, validateScheduledSource } from '../domain/scheduled-work-source'
 import { AppError } from '../errors/app-error'
@@ -28,7 +29,9 @@ export class ScheduledWorkSource {
   }
   async context(scope: TaskOwnerScope, taskId: string): Promise<WorkScheduleContext> {
     const plan = await this.original(scope, taskId)
-    return { taskId, planHash: sourceFingerprint(plan), title: plan.title, subscriptionId: plan.nodes[0]!.subscriptionId, modelId: plan.nodes[0]!.modelId }
+    const { intent, ambiguous } = previewScheduledWechatIntent(plan.goal)
+    return { taskId, planHash: sourceFingerprint(plan), title: plan.title, subscriptionId: plan.nodes[0]!.subscriptionId, modelId: plan.nodes[0]!.modelId,
+      ...(intent ? { wechatIntent: intent } : {}), ...(ambiguous ? { wechatAmbiguous: ambiguous } : {}) }
   }
   async capture(scope: TaskOwnerScope, taskId: string, expectedHash: string, definitionId: string, guard: () => void): Promise<WorkPlan> {
     const templateId = `scheduled-template-${definitionId}`

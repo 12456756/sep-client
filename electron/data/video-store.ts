@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { videoOutputSchema, videoOutputExtension, type VideoOutput } from '../../src/shared/video-media'
 import type { ResultSaveIntent } from '../../src/shared/result-files'
-import { assertVideoJobUpdate, localVideoAssetSchema, localVideoJobSchema, videoLocalIdSchema, videoScopeSchema,
+import { assertVideoJobUpdate, localVideoAssetSchema, localVideoJobSchema, videoLocalIdSchema, videoOutputAssetId, videoScopeSchema,
   type LocalVideoAsset, type LocalVideoJob, type VideoAssetState, type VideoScope, type VideoStorePort } from '../domain/video-media'
 import { encodeTaskScopeSegment, ScopePath, type TaskOwnerScope } from './scope-path'
 import { VideoFiles, VideoIntegrityError, VideoPersistenceError, videoFileMissing, videoSha256, MAX_VIDEO_BYTES } from './video-files'
@@ -106,10 +106,6 @@ export class VideoStore implements VideoStorePort {
     })
   }
 
-  private assetId(jobId: string, outputId: string): string {
-    videoLocalIdSchema.parse(jobId); videoLocalIdSchema.parse(outputId)
-    return `vout_${videoSha256(JSON.stringify([jobId, outputId]))}`
-  }
   private assetFile(scope: VideoScope, asset: Pick<LocalVideoAsset, 'relativePath' | 'localAssetId' | 'output' | 'taskId'>): string {
     if (asset.relativePath !== `files/${asset.localAssetId}.${videoOutputExtension(asset.output.mimeType)}`) throw new VideoPersistenceError('Video asset path differs from identity.')
     return this.file(scope, asset.taskId, 'files', asset.localAssetId, `.${videoOutputExtension(asset.output.mimeType)}`)
@@ -121,7 +117,7 @@ export class VideoStore implements VideoStorePort {
     return { path, files: new VideoFiles(dirname(path)) }
   }
   private async record(scope: VideoScope, taskId: string, jobId: string, outputId: string): Promise<LocalVideoAsset | null> {
-    const id = this.assetId(jobId, outputId)
+    const id = videoOutputAssetId(jobId, outputId)
     const file = this.file(scope, taskId, 'assets', id)
     const primary = await this.files.json(file, localVideoAssetSchema)
     const commit = await this.files.json(`${file}.commit`, localVideoAssetSchema)
@@ -260,7 +256,7 @@ export class VideoStore implements VideoStorePort {
 
   async saveOutput(scope: VideoScope, taskId: string, jobId: string, value: VideoOutput, stream: AsyncIterable<Uint8Array>, signal: AbortSignal): Promise<LocalVideoAsset> {
     const output = videoOutputSchema.parse(value)
-    const id = this.assetId(jobId, output.outputId)
+    const id = videoOutputAssetId(jobId, output.outputId)
     return this.locked(scope, async () => {
       signal.throwIfAborted()
       const job = await this.job(scope, taskId, jobId)

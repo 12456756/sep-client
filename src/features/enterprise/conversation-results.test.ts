@@ -36,6 +36,21 @@ test('retains files when historical messages are unavailable', () => {
   assert.equal(groupConversationResults(work, [], []).get('unassigned')?.length, 1)
 })
 
+test('uses saved file IDs per run across repeated writes, mixed tools and an empty native call', () => {
+  const messages = ['one', 'two', 'cancel'].map((runId, i) => ({ id: runId, runId, role: 'employee', createdAt: i, content: 'conflict.txt' }))
+  const names = ['report.txt', 'managed.txt', 'conflict.txt']
+  const work = { id: 'task', lastRunId: 'cancel', messages, deliverables: names.map((name, i) => ({ id: `task-file-${i}`, name, path: name })),
+    conversationFileDeliveries: [
+      { runId: 'one', callId: 'a', fileIndexes: [0] }, { runId: 'two', callId: 'b', fileIndexes: [0] },
+      { runId: 'two', fileIndexes: [0, 1] }, { runId: 'cancel', callId: 'c', fileIndexes: [] },
+    ],
+  } as unknown as WorkItem
+  const groups = groupConversationResults(work, buildConversationReplies(work, false), [])
+  assert.deepEqual([...groups].map(([id, cards]) => [id, cards.map(x => x.file.name)]), [
+    ['reply:one', ['report.txt']], ['reply:two', ['report.txt', 'managed.txt']], ['unassigned', ['conflict.txt']],
+  ])
+})
+
 test('shows verified partial video outputs, excludes unsaved and foreign outputs, and preserves identities', () => {
   const view = { jobs: [
     { taskId: 'task', jobId: 'job', createdAt: 10, saveStatus: 'SAVE_FAILED', savedOutputIds: ['saved'], outputs: [

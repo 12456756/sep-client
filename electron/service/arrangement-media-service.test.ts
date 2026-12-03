@@ -105,7 +105,8 @@ test('image arrangement keeps a unique planned reference and rejects missing, co
   assert.equal(empty.calls.length + bound.calls.length + generated.calls.length, 0)
 })
 
-async function fixture(specRevisions?: Record<string, number>, existing: ArrangementMediaLink[] = [], multiple = false, replacement = false) {
+async function fixture(specRevisions?: Record<string, number>, existing: ArrangementMediaLink[] = [], multiple = false, replacement = false,
+  requirements?: ArrangementNode['mediaRequirements']) {
   const owner = { memberId: 'member', enterpriseId: 'enterprise' }
   const node: ArrangementNode = { id: 'node', subscriptionId: 'employee', modelId: 'model', title: 'Video', instruction: 'Generate video',
     expectedOutput: 'AI video', dependsOn: [], skillIds: [], mediaRequirements: [{ id: 'video', kind: 'video', operation: 'text-to-video',
@@ -115,6 +116,7 @@ async function fixture(specRevisions?: Record<string, number>, existing: Arrange
     node.deliverables = [{ id: 'result', path: 'result.mp4', name: 'Result', contentOutline: [], acceptanceCriteria: [],
       format: 'mp4', artifact: { kind: 'video', source: 'media-output', operation: 'text-to-video' } }]
   }
+  if (requirements) node.mediaRequirements = requirements
   if (replacement) node.subscriptionId = 'replacement'
   const saved: ArrangementMediaLink[] = [...existing]
   const options = {
@@ -169,6 +171,31 @@ test('arrangement bridge rejects changed user specs before calling the host and 
     await assert.rejects(tools.execute('video_generate', { creativeBrief: 'Product' }, new AbortController().signal), /Unavailable upstream/)
   }
   assert.equal(calls, 2)
+})
+
+test('each voiceover segment keeps its own script and mandatory user audio before submission', async () => {
+  const segments = [
+    { id: 'intro', seconds: 15, brief: '00:00 口播：“还在带脏袜子？”\n00:00 字幕：出差轻装' },
+    { id: 'outro', seconds: 12, brief: '00:00 口播：“经常外出的抓紧备上！”\n00:00 字幕：出行备好' },
+  ]
+  const f = await fixture(undefined, [], true, false, segments.map(({ id, seconds }) => ({
+    id, kind: 'video', operation: 'text-to-video', specRevision: 2, generationMethod: 'ai-generated',
+    requiredSpec: { durationSeconds: seconds, audio: true }, parameterSources: { audio: 'user' },
+  })))
+  const captured: unknown[] = []
+  const tools = f.session.bind(undefined, { names: ['video_generate'], execute: async (_name, input) => {
+    const jobId = `job-${captured.push(input)}`
+    await f.session.onJobCreated({ kind: 'video', operation: 'text-to-video', jobId, localAssetIds: [] })
+    return { jobId }
+  } }).video!
+  const signal = new AbortController().signal
+  await assert.rejects(tools.execute('video_generate', { requirementId: 'intro', creativeBrief: segments[0]!.brief,
+    requestedSpec: { audio: false } }, signal), { code: 'SPEC_CONFLICT' })
+  assert.equal(captured.length, 0)
+  for (const { id, brief } of segments) await tools.execute('video_generate', { requirementId: id, creativeBrief: brief }, signal)
+  assert.deepEqual(captured, segments.map(({ seconds, brief }) => ({ creativeBrief: brief, protocolVersion: 3, specRevision: 2,
+    requestedSpec: { durationSeconds: seconds, audio: true }, parameterSources: { durationSeconds: 'user', audio: 'user' }, localAssetIds: [] })))
+  assert.deepEqual(new Map(f.saved.map(link => [link.jobId, link.requirementId])), new Map([['job-1', 'intro'], ['job-2', 'outro']]))
 })
 
 test('a persisted reply revision applies to new jobs without mutating the frozen plan', async () => {

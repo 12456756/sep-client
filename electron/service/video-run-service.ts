@@ -28,6 +28,7 @@ const names: readonly VideoToolName[] = ['video_from_image', 'video_from_video',
 const TERMINAL_FAILURE_CODES = new Set([
   'PERMISSION_DENIED', 'AUTH_REQUIRED', 'INSUFFICIENT_FUNDS', 'VIDEO_BUDGET_EXCEEDED',
   'MEDIA_FORBIDDEN', 'QUOTE_EXPIRED', 'VIDEO_CONCURRENCY_LIMIT',
+  'MEDIA_QUOTE_DECLINED', 'MEDIA_QUOTE_APPROVAL_TIMEOUT', 'MEDIA_QUOTE_APPROVAL_UNAVAILABLE', 'PAYMENT_FUNDING_CHANGED',
 ])
 
 function terminalVideoFailure(error: unknown): boolean {
@@ -127,7 +128,7 @@ export class VideoRunService implements VideoRunPort {
       return pending.finally(() => run.pending.delete(pending))
     }
     return { names: allowed, execute: (name, raw, parent) => activity(async () => {
-      if (!allowed.includes(name)) throw new AppError('PERMISSION_DENIED')
+      if (!allowed.includes(name)) throw new AppError('PERMISSION_DENIED', { details: { stage: 'video-tool-policy' } })
       const signal = AbortSignal.any([controller.signal, ...(parent ? [parent] : [])])
       signal.throwIfAborted()
       if (name === 'video_get_job') {
@@ -143,7 +144,8 @@ export class VideoRunService implements VideoRunPort {
         if (!job) throw new AppError('NOT_FOUND')
         return job
       }
-      const job = await host.generateTool(input.taskId, name, raw, signal, { runId: input.runId, approveGeneration: input.approveGeneration, onJobCreated: async job => {
+      const job = await host.generateTool(input.taskId, name, raw, signal, { runId: input.runId, assertConversationSubmission: input.assertConversationSubmission,
+        interactiveQuote: input.interactiveQuote, onJobCreated: async job => {
         await input.onJobCreated?.(job)
         for (const id of job.previousUnconfirmedJobIds ?? []) run.jobs.delete(id)
       } })

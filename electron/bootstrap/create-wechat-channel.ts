@@ -36,6 +36,7 @@ export async function createWechatChannel(options: Options) {
     settled: conversation.settled,
     approve: (runId: string, summary: string, signal: AbortSignal) => inbox.approveRun(runId, summary, signal),
     sendConversationMedia: inbox.sendMedia.bind(inbox),
+    sendText: inbox.sendText.bind(inbox),
     async image(runId: string, signal: AbortSignal) {
       assertCurrent()
       const stored = await media.read(owner, taskId, runId, signal)

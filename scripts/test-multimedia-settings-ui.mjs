@@ -1,13 +1,17 @@
-/* global window */
+/* global document, window */
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
-import { log } from 'node:console'
+import { error, log } from 'node:console'
+import { isAbsolute, join } from 'node:path'
 import { chromium } from 'playwright-core'
 import { createServer } from 'vite'
 
 const serve = process.argv.includes('--serve')
+const output = process.env.CSEP_MULTIMEDIA_UI_OUTPUT
+if (output && !isAbsolute(output)) throw new Error('CSEP_MULTIMEDIA_UI_OUTPUT must be absolute')
 let html = ''
 const server = await createServer({ configFile: 'vite.preview.config.ts', logLevel: 'error',
+  ...(output && { cacheDir: join(output, 'vite-cache') }),
   server: { host: '127.0.0.1', port: serve ? 5175 : 0, strictPort: false },
   plugins: [{ name: 'multimedia-settings-fixture', configureServer(vite) {
     vite.middlewares.use('/__multimedia-test', (_request, response, next) => {
@@ -36,8 +40,15 @@ try {
     image.profiles=image.profiles.map(profile=>({...profile,displayName:'图片模型',capabilities:{referenceImage:true,cancel:false,recoverByRequestId:false},allowedAspectRatios:[]}));
     image.profiles.push({...image.profiles[0],profileId:'second-image',displayName:'备用图片模型',modelId:'second-model',modelDisplayName:'备用模型'});
     const data={image,imageError:null,video:videoRuntimeSchema.parse(sepRuntimeV3Fixture('video'))};
-    const state=window.multimediaTest={calls:[],fail:false,failDirectory:false,empty:false,pause:false,pending:[]};
+    const state=window.multimediaTest={calls:[],fail:false,failDirectory:false,empty:false,pause:false,pending:[],quote:sessionStorage.getItem('quote')==='true',failQuote:false};
     window.electronAPI={
+      mediaQuotePreference:async({type,enabled})=>{
+        if(type==='set'){
+          if(state.failQuote)return {success:false};
+          state.quote=enabled;sessionStorage.setItem('quote',String(enabled));
+        }
+        return {success:true,data:{enabled:state.quote}};
+      },
       getSubscriptions:async()=>state.failDirectory?{success:false,error:{message:'员工列表暂不可用'}}:{success:true,data:state.empty?[]:[{subscriptionId:'sub-a',name:'设计员工',status:'ACTIVE'},{subscriptionId:'sub-b',name:'运营员工',status:'ACTIVE'},{subscriptionId:'paused',name:'停用员工',status:'PAUSED'}]},
       getMultimediaSettings:async({subscriptionId})=>{
         state.calls.push(subscriptionId);
@@ -52,8 +63,8 @@ try {
     log('Multimedia settings preview (fixture data): ' + origin + '/__multimedia-test')
     await new Promise(() => {})
   }
-  browser = await chromium.launch({ channel: 'chrome', headless: true })
-  await mkdir('artifacts/multimedia-settings', { recursive: true })
+  browser = await chromium.launch({ channel: process.env.CSEP_TEST_BROWSER_CHANNEL ?? 'chrome', headless: true })
+  if (output) await mkdir(output, { recursive: true })
   for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
     const page = await browser.newPage({ viewport })
     const errors = []
@@ -66,7 +77,27 @@ try {
     await page.getByLabel('模型配置').selectOption('second-image')
     await page.locator('.ent-multimedia-summary dd').filter({ hasText: '备用模型' }).waitFor()
     await page.getByLabel('模型配置').selectOption('image_example')
-    await page.screenshot({ path: 'artifacts/multimedia-settings/desktop-' + viewport.width + '.png', fullPage: true })
+    const quote = page.getByRole('switch', { name: '生成前确认预估报价' })
+    await quote.waitFor()
+    assert.equal(await quote.isChecked(), false)
+    if (output) await page.screenshot({ path: join(output, `multimedia-${viewport.width}-light.png`) })
+    await page.getByRole('button', { name: '刷新多媒体信息' }).focus()
+    await page.keyboard.press('Tab')
+    assert.equal(await quote.evaluate(el => el.matches(':focus-visible')), true)
+    await quote.press('Space')
+    await page.waitForFunction(() => document.querySelector('[role=switch]').checked)
+    await page.reload()
+    await page.getByRole('button', { name: '多媒体', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('[role=switch]')?.checked)
+    await page.locator('.ent-shell').evaluate(el => el.classList.add('dark'))
+    if (output) await page.screenshot({ path: join(output, `multimedia-${viewport.width}-dark.png`) })
+    await page.evaluate(() => { window.multimediaTest.failQuote = true })
+    await quote.click()
+    await page.getByRole('alert').filter({ hasText: '无法保存报价确认设置' }).waitFor()
+    assert.equal(await quote.isChecked(), true)
+    await page.evaluate(() => { window.multimediaTest.failQuote = false })
+    await quote.click()
+    await page.waitForFunction(() => !document.querySelector('[role=switch]').checked)
     await page.getByRole('radio', { name: '视频', exact: true }).check()
     await page.getByText('允许值：video/mp4', { exact: true }).waitFor()
     assert.equal(await page.getByText('建议值：否、是', { exact: true }).isVisible(), true)
@@ -105,6 +136,9 @@ try {
     await page.close()
     log('PASS multimedia navigation, parameters, profiles, employee switching, stale responses, refresh, errors and viewport ' + viewport.width)
   }
+} catch (failure) {
+  error(failure)
+  process.exitCode = 1
 } finally {
   if (browser) await browser.close()
   await server.close()

@@ -4,7 +4,8 @@ import { needsSkillLibrary } from './skill-load-state';
 import { subscriptionAvailability } from './employee-view-model';
 import { createEmployeePageState, employeeBackgroundRoute, enterEmployeePage, readEmployeeView, saveEmployeeView, type EmployeePageState } from './employee-page-state';
 import { createSkillPageState, enterSkillPage, createSkillLeaveRegistry, type SkillPageState } from './skill-page-state';
-import { conversationDocument, defaultConversationRunSettings, FULL_FILE_ACCESS_CONFIRMATION } from './run-settings';
+import { conversationDocument, defaultConversationRunSettings, CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION } from './run-settings';
+import { hasConversationInput } from './conversation-input';
 import { resolveTaskModel } from '../../shared/model-preferences';
 import { generalAssistant, GENERAL_ASSISTANT_ID } from './general-assistant';
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
@@ -744,14 +745,14 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   const conversationStartPending = useRef(false);
   const startConversation = useCallback(async (employeeId: string, text: string, options?: ConversationOptions) => {
     const notice = captureFeedback();
-    const goal = text.trim();
-    if (!goal || conversationStartPending.current) return false;
+    if (conversationStartPending.current || !hasConversationInput(text, options?.attachmentRefs, options?.attachmentSessionId)) return false;
+    const prompt = text.trim();
     const employee = employeeId === GENERAL_ASSISTANT_ID
       ? generalAssistant(myEmployees.filter(item => item.availability !== 'unavailable'))
       : myEmployees.find(item => item.id === employeeId);
     if (!employee) { notice.show('请选择需要使用的员工', 'warning'); return false; }
     const api = window.electronAPI;
-    const title = goal.length > 40 ? `${goal.slice(0, 40)}…` : goal;
+    const title = prompt.length > 40 ? `${prompt.slice(0, 40)}…` : prompt || '附件消息';
     conversationStartPending.current = true;
     setBusy(true);
     try {
@@ -760,9 +761,9 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       const permissions = options?.permissions ?? defaultConversationRunSettings(defaultConversationPermission).permissions;
       const fullFileAccess = permissions.preset === 'full-local';
       if (fullFileAccess && defaultConversationPermission !== 'full-local'
-        && !await feedback.confirm({ ...FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' })) return false;
+        && !await feedback.confirm({ ...CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION, key: 'new-conversation-full-file-access' })) return false;
       if (!notice.isCurrent()) return false;
-      const document = { ...conversationDocument(title, goal, employeeId, modelId, { ...options, permissions }), ...(options?.attachmentRefs?.length ? { attachmentCandidates: options.attachmentRefs.map(attachment => ({ attachment, mustUse: true })), attachmentSessionId: options.attachmentSessionId } : {}) };
+      const document = { ...conversationDocument(title, prompt, employeeId, modelId, { ...options, permissions }), ...(options?.attachmentRefs?.length ? { attachmentCandidates: options.attachmentRefs.map(attachment => ({ attachment, mustUse: true })), attachmentSessionId: options.attachmentSessionId } : {}) };
       const created = await api.createArrangementDraft(document);
       if (!notice.isCurrent()) return false;
       if (!created.success || !created.draft) throw responseError(created, 'create');
@@ -774,7 +775,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         draft = updated.draft;
       }
       const input = { draftId: draft.id, expectedRevision: draft.revision };
-      const started = await api.confirmAndStartArrangement({ ...input, idempotencyKey: crypto.randomUUID(), ...(fullFileAccess ? { fullFileAccess: true as const } : {}) });
+      const started = await api.confirmAndStartArrangement({ ...input, idempotencyKey: crypto.randomUUID(), ...(fullFileAccess ? { approveConversationFullFileAccess: true as const } : {}) });
       if (!notice.isCurrent()) return false;
       if (!started.success || !started.execution) throw responseError(started, 'start');
       if (started.task) setTasks(current => {
@@ -862,20 +863,48 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     }
   }, [myEmployees, navigate, captureFeedback, defaultModelId]);
 
+  const { plans: conversationPlans } = arrangement;
   const sendMessage = useCallback(async (workId: string, text: string, attachments: AttachmentView[] = [], attachmentSessionId?: string, knowledge?: KnowledgeSelection, messageId: string = crypto.randomUUID(),
     scheduleDraftAction?: import('../../shared/scheduled-creation').ConversationScheduleDraftAction): Promise<boolean> => {
+    if (!hasConversationInput(text, attachments, attachmentSessionId)) return false;
     const prompt = text.trim();
-    if (!prompt || attachments.length && !attachmentSessionId) return false;
     const notice = captureFeedback();
-    try {
-      const result = await window.electronAPI.continueTask({ taskId: workId, messageId, prompt, knowledge, ...(scheduleDraftAction ? { scheduleDraftAction } : {}),
+    const api = window.electronAPI;
+    const send = async (approveConversationFullFileAccess = false): Promise<boolean> => {
+      if (!notice.isCurrent()) return false;
+      const result = await api.continueTask({ taskId: workId, messageId, prompt, knowledge, ...(scheduleDraftAction ? { scheduleDraftAction } : {}),
+        ...(approveConversationFullFileAccess ? { approveConversationFullFileAccess: true as const } : {}),
         ...(attachments.length ? { attachmentSessionId, attachmentRefs: attachments.map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256 })) } : {}) });
       if (!notice.isCurrent()) return false;
       if (!result.success) throw responseError(result, 'workSend');
-      if (result.queued === true) notice.show('任务已加入队列', 'success', `conversation-queued:${workId}:${messageId}`);
       return true;
+    };
+    try {
+      if (!scheduleDraftAction) {
+        let plan: (typeof conversationPlans)[string] | undefined = conversationPlans[workId];
+        if (!plan || (plan.permissions.preset === 'full-local' && plan.conversationFullFileAccess !== true)) {
+          const result = await api.getArrangementPlan(workId);
+          if (!notice.isCurrent()) return false;
+          if (!result.success) throw responseError(result, 'workPlan');
+          plan = result.plan ?? undefined;
+        }
+        if (plan?.mode === 'conversation' && plan.permissions.preset === 'full-local' && !plan.scheduledOrigin && plan.conversationFullFileAccess !== true) {
+          return await feedback.confirm({
+            key: `continue-file-access:${JSON.stringify([scopeKey, workId, messageId])}`,
+            title: '此会话的文件访问权限',
+            message: CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION.message + ' 不勾选则按工作区权限发送。',
+            checkboxLabel: '允许此会话完全访问本机文件',
+            actionLabel: '发送', busyLabel: '正在发送',
+            onConfirm: async (_value, checked) => {
+              try { return { success: await send(checked) }; }
+              catch (error) { return { success: false, message: feedbackMessage(error, 'workSend') }; }
+            },
+          });
+        }
+      }
+      return await send();
     } catch (error) { if (notice.isCurrent()) notice.fail(error, 'workSend'); return false; }
-  }, [captureFeedback]);
+  }, [conversationPlans, captureFeedback, feedback, scopeKey]);
 
   const acceptPlan = arrangement.acceptPlan;
   const switchEmployee = useCallback(async (workId: string, employeeId: string) => {
@@ -913,11 +942,24 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }, [arrangement.executions, run, works]);
 
   const stopWork = useCallback(async (workId: string, reason: string) => {
-    const work = works.find(item => item.id === workId);
-    if (work?.kind === 'conversation') return feedback.confirm({ key: `stop:${scopeKey}:${workId}`, message: '确认终止当前对话任务？后续等待处理的信息也将取消，已产生的内容仍保留。', actionLabel: '终止', busyLabel: '正在终止',
-      onConfirm: async () => { await run(() => window.electronAPI.cancelTask(workId, reason.trim() || '用户终止了这项工作'), 'workStop', true); return { success: true }; } });
-    return run(() => window.electronAPI.cancelTask(workId, reason.trim() || '用户终止了这项工作'), 'workStop');
-  }, [run, works, feedback, scopeKey]);
+    const notice = captureFeedback();
+    const stop = (token: string | null) => window.electronAPI.cancelTask(workId, reason.trim() || '用户终止了这项工作', token);
+    let confirmation: import('../../shared/conversation-queue').ConversationStopConfirmation | undefined;
+    const ok = await run(async () => {
+      const result = await stop(null);
+      confirmation = result.confirmation;
+      return result;
+    }, 'workStop');
+    if (!ok || !notice.isCurrent() || !confirmation) return ok;
+    const { count, token } = confirmation;
+    return feedback.confirm({ key: `stop:${scopeKey}:${workId}:${token}`, message: `确认终止当前对话任务？同时会取消 ${count} 条待处理消息，已产生的内容仍保留。`, actionLabel: '终止', busyLabel: '正在终止',
+      onConfirm: async () => {
+        if (!notice.isCurrent()) return { success: false };
+        const result = await stop(token);
+        if (result.confirmation) return { success: false, message: '等待处理的消息已变化，请重新发起终止。' };
+        return result.success ? { success: true } : { success: false, message: responseError(result, 'workStop').message };
+      } });
+  }, [run, feedback, scopeKey, captureFeedback]);
 
   const retryWork = useCallback(async (workId: string, nodeId?: string, inputReply?: import('../../shared/arrangement-input').ArrangementInputReply) => {
     await run(() => window.electronAPI.retryTask(nodeId ? { taskId: workId, nodeId, ...(inputReply ? { inputReply } : {}) } : workId), 'workRetry');
@@ -932,20 +974,33 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     rerunInFlight.current.add(key);
     const notice = captureFeedback();
     try {
-      // The record menu starts from the latest confirmed execution of this topic.
+      // The record menu uses the latest execution; the main process resolves scheduled origins.
       const source = works.filter(item => (item.executionGroup?.rootTaskId ?? item.id) === rootTaskId)
         .sort((a, b) => (b.executionGroup?.number ?? 1) - (a.executionGroup?.number ?? 1))[0];
-      await run(async () => {
-        const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId: crypto.randomUUID() });
-        if (notice.isCurrent() && result.success && result.task) {
-          const task = result.task;
-          setTasks(current => mergeTaskUpdate(current, task, deletedTaskIds));
-          navigate({ name: 'work', workId: rootTaskId, executionTaskId: task.id });
+      const requestId = crypto.randomUUID();
+      const submit = (quiet = false) => run(async () => {
+        const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId });
+        if (notice.isCurrent() && result.success) {
+          if ('scheduledRetry' in result) {
+            const { definitionId, runId } = result.scheduledRetry;
+            navigate({ name: 'scheduled', taskId: definitionId, runId, view: 'history' });
+          } else {
+            const task = result.task;
+            setTasks(current => mergeTaskUpdate(current, task, deletedTaskIds));
+            navigate({ name: 'work', workId: rootTaskId, executionTaskId: task.id });
+          }
         }
         return result;
-      }, 'workRetry');
+      }, 'workRetry', quiet);
+      if ([source, work].some(item => item?.scheduledOrigin && item.status === 'completed')) {
+        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？原记录和定时安排不变，原任务中的发送或写入操作可能再次发生。',
+          actionLabel: '重新执行', busyLabel: '正在提交',
+          onConfirm: async () => ({ success: notice.isCurrent() && await submit(true) }) });
+      } else {
+        await submit();
+      }
     } finally { rerunInFlight.current.delete(key); }
-  }, [scopeKey, works, captureFeedback, run, deletedTaskIds, navigate]);
+  }, [scopeKey, works, captureFeedback, run, feedback, deletedTaskIds, navigate]);
 
   const updateWorkDetails = useCallback(async (workId: string, patch: { title?: string; pinned?: boolean }, quiet = false): Promise<boolean> => {
     const rootTaskId = works.find(work => work.id === workId)?.executionGroup?.rootTaskId ?? workId;
@@ -1048,9 +1103,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
       savedAt: Date.now(),
     };
     // 同名视为覆盖，避免列表里堆出一串「客户周报」。
-    const saved = persistFlows([entry, ...savedFlows.filter(item => item.name !== name)]);
-    if (saved) captureFeedback().show('常用工作保存成功', 'success');
-    return saved;
+    return persistFlows([entry, ...savedFlows.filter(item => item.name !== name)]);
   }, [savedFlows, persistFlows, captureFeedback]);
 
   const deleteSavedFlow = useCallback((flowId: string) => {

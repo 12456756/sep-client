@@ -7,6 +7,7 @@ import { WECHAT_INBOX_MAX_ENTRIES, WECHAT_INBOX_MAX_PENDING, wechatLocalId, wech
 import { WechatIlinkError, type WechatIlink } from '../runtime/wechat-ilink'
 import { WechatMediaError, type WechatMediaFile } from '../runtime/wechat-ilink-media'
 import { AppError } from '../errors/app-error'
+import { WechatOutboundUnavailableError, WechatOutboundUncertainError } from '../errors/wechat-outbound-error'
 import type { ScopeSource } from './scope-guard'
 
 export interface WechatRunKey {
@@ -61,7 +62,7 @@ export class WechatInboxService {
   private readonly mediaExpiry = new AbortController()
   private readonly owner: TaskOwnerScope
   private nextPollMs: number | undefined
-  private sendingMedia = false
+  private sendingOutbound = false
   private expired = false
   private approval?: PendingApproval
   private readonly recentApprovalCodes: string[] = []
@@ -76,8 +77,21 @@ export class WechatInboxService {
   stop(): void { this.controller.abort() }
 
   async sendMedia(load: (signal: AbortSignal) => Promise<WechatMediaFile>, runSignal?: AbortSignal, runId?: string): Promise<boolean> {
-    if (this.sendingMedia) throw new AppError('INVALID_STATE', { message: '正在发送微信附件，请稍后再试。' })
-    this.sendingMedia = true
+    return this.sendOutbound(load, (context, file, id, signal) => this.options.transport.sendMedia(context, file, id, signal), runSignal, runId)
+  }
+
+  async sendText(body: string, runSignal: AbortSignal): Promise<boolean> {
+    const parsed = wechatText.safeParse(body)
+    if (!parsed.success) throw new AppError('INVALID_ARGUMENT', { message: '微信消息正文须为 1 至 4000 个字符。' })
+    return this.sendOutbound(async () => parsed.data, (context, text, id, signal) => this.options.transport.replyFromJournal(context, text, id, signal), runSignal)
+  }
+
+  private async sendOutbound<T>(load: (signal: AbortSignal) => Promise<T>,
+    send: (context: WechatReplyContext, payload: T, id: string, signal: AbortSignal) => Promise<unknown>,
+    runSignal?: AbortSignal, runId?: string): Promise<boolean> {
+    if (this.expired) throw new AppError('INVALID_STATE', { message: '微信授权已失效，请重新扫码。' })
+    if (this.sendingOutbound) throw new AppError('INVALID_STATE', { message: '正在向微信发送内容，请稍后再试。' })
+    this.sendingOutbound = true
     const signal = AbortSignal.any([this.controller.signal, this.mediaExpiry.signal, ...(runSignal ? [runSignal] : [])])
     try {
       signal.throwIfAborted()
@@ -88,23 +102,29 @@ export class WechatInboxService {
       if (this.expired || (journal && (!this.matches(journal) || journal.status !== 'active'))) throw new AppError('INVALID_STATE')
       const entry = runId ? journal?.entries.find(item => this.idFor(item.id) === runId) : undefined
       const context = runId ? (entry && (entry.state === 'received' || entry.state === 'queued') ? entry.context : undefined) : journal?.lastContext
-      if (!context) throw new AppError('INVALID_STATE', { message: runId ? '本轮的微信回复上下文已失效。' : '请先在微信 ClawBot 会话发一条消息，再发送附件。' })
-      const file = await load(signal)
+      if (!context) {
+        if (!runId) throw new WechatOutboundUnavailableError('wechat-no-context')
+        throw new AppError('INVALID_STATE', { message: '本轮的微信回复上下文已失效。' })
+      }
+      const payload = await load(signal)
       this.assertCurrent()
       if (this.expired) throw new AppError('INVALID_STATE')
       signal.throwIfAborted()
-      try { await this.options.transport.sendMedia(context, file, `wechat-${randomUUID()}`, signal) }
+      try { await send(context, payload, `wechat-${randomUUID()}`, signal) }
       catch (error) {
         if (error instanceof WechatIlinkError && error.code === 'rebind_required') {
           await this.expireFromOutboundRequest()
           throw new AppError('INVALID_STATE', { message: '微信授权已失效，请重新扫码。' })
         }
         if (error instanceof WechatMediaError) throw new AppError('INVALID_STATE', { message: '微信附件上传失败，请检查网络后重试。' })
-        throw new AppError('INVALID_STATE', { message: '无法确认微信是否收到附件，请先查看微信会话。' })
+        if (error instanceof WechatIlinkError && error.code === 'upstream_rejected') {
+          throw new AppError('INVALID_STATE', { message: '微信拒绝了本次发送。' })
+        }
+        throw new WechatOutboundUncertainError()
       }
-      this.assertCurrent()
+      if (!this.isCurrent() || signal.aborted) throw new WechatOutboundUncertainError()
       return true
-    } finally { this.sendingMedia = false }
+    } finally { this.sendingOutbound = false }
   }
 
   async approveRun(runId: string, summary: string, runSignal: AbortSignal): Promise<boolean> {

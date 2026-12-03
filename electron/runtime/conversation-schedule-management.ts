@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { cronPreview } from '../../src/shared/cron-schedule'
 import { scheduledInstant } from '../../src/shared/zoned-time'
-import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../../src/shared/scheduled-task-state'
+import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
+import { describeScheduledWechatIntent, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { redactModelTraceText, redactText } from '../common/redact'
 import { AppError } from '../errors/app-error'
@@ -113,7 +114,10 @@ export function bindConversationScheduleManagement(options: Options): Conversati
         approval.newTime = { firstRunAt: timing.scheduledAt, recurrence: timing.recurrence }
       }
       if (title !== undefined) approval.newTitle = title
-      if (goal !== undefined) approval.newGoal = goal
+      if (goal !== undefined) {
+        approval.newGoal = goal
+        approval.delivery = scheduledWechatDeliveryPreview(goal)
+      }
       if (!await options.approve(request.tool, approval)) return { status: 'cancelled', message: '修改未获确认，未修改定时任务。' }
       guard()
       const result = await options.service.updateConversationSchedule(item.id, item.revision, { title, timing, goal }, guard, operationSignal)
@@ -259,22 +263,21 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     if (!await approve(label, `${label}「${item.definitionInput?.name ?? item.id}」？不会删除已创建的定时任务或执行记录。`)) return denied
     return applied(creationView(await (remove ? options.creations.deleteRecord(item.id, item.revision, guard) : options.creations.cancel(item.id, item.revision, guard))))
   }
-  if (request.tool === 'resume_scheduled_run' || request.tool === 'acknowledge_scheduled_run_review' || request.tool === 'cancel_scheduled_run') {
+  if (request.tool === 'resume_scheduled_run' || request.tool === 'cancel_scheduled_run') {
     const run = (await list()).occurrences.find(value => value.id === request.input.runId)
     if (!run) throw new AppError('NOT_FOUND')
     const subject = `「${safeText(run.input.name)}」${formatScheduleReceiptTime(run.scheduledAt, run.input.timezone)} 的本次执行`
-    const acknowledge = request.tool === 'acknowledge_scheduled_run_review', cancel = request.tool === 'cancel_scheduled_run'
-    if (acknowledge ? run.status !== 'review' : !cancel && !['blocked', 'waiting_auth'].includes(run.status)) {
+    const cancel = request.tool === 'cancel_scheduled_run'
+    if (cancel ? terminalScheduledRuns.has(run.status) : !['blocked', 'waiting_auth'].includes(run.status)) {
       throw new AppError('INVALID_STATE', { message: '本次执行当前不处于可执行该操作的状态，请重新查看。' })
     }
     if (cancel && run.status === 'cancelling') return applied(runView(run), 'unchanged')
-    const label = acknowledge ? '确认关闭' : cancel ? '取消本次执行' : '恢复本次执行'
-    const message = acknowledge ? `已核查${subject}产生的文件和外部操作，确认关闭记录？不会重新执行。`
-      : cancel ? `取消${subject}？已产生的外部操作和文件不会撤销。` : `恢复${subject}？它将重新进入执行队列。`
+    const label = cancel ? '取消本次执行' : '恢复本次执行'
+    const message = cancel ? `取消${subject}？已产生的外部操作和文件不会撤销。` : `恢复${subject}？它将重新进入执行队列。`
     if (!await approve(label, message)) return denied
     const intent = { guard, expectedStatus: run.status, expectedAttemptId: run.attempts.at(-1)?.id }
     if (cancel) await service.cancel(run.id, intent)
-    else await service.check(run.id, acknowledge, intent)
+    else await service.check(run.id, intent)
     const latest = (await list()).occurrences.find(value => value.id === run.id)
     if (!latest) throw new AppError('NOT_FOUND')
     return applied(runView(latest, true))
@@ -290,7 +293,9 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     const source = await service.workSource(input.taskId)
     guard()
     if (source.planHash !== input.expectedPlanHash) throw new AppError('CONFLICT', { message: '原工作计划已变化，请重新查看。' })
-    if (!await approve('复制并启用', `将已有工作「${source.title}」复制为定时任务「${input.name}」并启用？${timing(input)}`)) return denied
+    const delivery = source.wechatIntent ? describeScheduledWechatIntent(source.wechatIntent)
+      : source.wechatAmbiguous ? '微信投递待明确：请补充要发送的正文或文件。' : '仅在 CSEP 交付，不发送到微信。'
+    if (!await approve('复制并启用', `将已有工作「${source.title}」复制为定时任务「${input.name}」并启用？${timing(input)}\n投递：${delivery}`)) return denied
     return applied(taskView(await service.createFromWork({ ...input, requestId: requestId() }, guard)))
   }
   const item = await lookup(request.input.target)
@@ -299,7 +304,7 @@ async function executeAction(options: Options, request: ScheduleManagementReques
   switch (request.tool) {
     case 'edit_scheduled_task_from_work': {
       const { target: _target, expectedRevision, ...newTiming } = request.input
-      if (!await approve('保存并启用', `修改复制任务「${item.input.name}」的安排并启用？新名称：${newTiming.name}。${timing(newTiming)}`)) return denied
+      if (!await approve('保存并启用', `修改复制任务「${item.input.name}」的安排并启用？新名称：${newTiming.name}。${timing(newTiming)}\n投递：${scheduledWechatDeliveryPreview(item.input.goal)}`)) return denied
       return applied(taskView(await service.editFromWork({ ...newTiming, id: item.id, expectedRevision }, guard)))
     }
     case 'enable_scheduled_task': {
@@ -309,7 +314,9 @@ async function executeAction(options: Options, request: ScheduleManagementReques
       if ((!item.input.recurrence || item.input.recurrence.frequency === 'once') && item.input.scheduledAt <= (options.now?.() ?? Date.now())) {
         return { status: 'needs_input', message: '单次任务的计划时间已过，请先改到未来时间再启用。' }
       }
-      if (!await approve('启用任务', `启用定时任务「${item.input.name}」？${timing(item.input)}符合条件时会自动执行。\n\n工作目标：\n${item.input.goal}`)) return denied
+      const delivery = item.wechatIntent ? describeScheduledWechatIntent(item.wechatIntent)
+        : scheduledWechatDeliveryPreview(item.pausedAt == null ? item.input.goal : '')
+      if (!await approve('启用任务', `启用定时任务「${item.input.name}」？${timing(item.input)}符合条件时会自动执行。\n投递：${delivery}\n\n工作目标：\n${item.input.goal}`)) return denied
       return applied(taskView(await service.confirm(item.id, item.revision, guard)))
     }
     case 'pause_scheduled_task': {

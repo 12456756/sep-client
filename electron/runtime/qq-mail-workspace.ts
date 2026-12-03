@@ -10,6 +10,8 @@ import { qqMailRequest, qqMailSchema } from './qq-mail-command'
 
 const recordSchema = z.object({ revision: z.string().uuid(), connectedAt: z.number(), credentials: qqMailCredentialsSchema })
 const recipientRejections = z.object({ rejected: z.array(z.string()).min(1) })
+const mailSubmission = z.object({ status: z.literal('submitted'), accepted: z.tuple([z.string()]), rejected: z.array(z.string()).length(0),
+  message_id: z.string().regex(/^<[^<>\s\p{Cc}]{1,990}>$/u) })
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
 interface Attempt { controller: AbortController }
 const reference = `QQ Mail connector, using the connected mailbox's IMAP/SMTP identity.
@@ -120,6 +122,11 @@ export class QQMailWorkspaceRuntime implements ConnectorRuntimePort {
           const request = qqMailRequest(args)
           if (request.method === 'message.send' || request.method === 'message.reply') return {
             identity: [request.method, request.data],
+            replayIdentity: [record.credentials.email, request.method, JSON.stringify([...request.data.to].sort()), request.data.text,
+              ...(request.method === 'message.send'
+                ? [JSON.stringify([...(request.data.cc ?? [])].sort()), request.data.subject]
+                // IMAP binds a reply to the original message by mailbox, UIDVALIDITY and UID.
+                : [request.data.folder, request.data.uid_validity, String(request.data.uid)])],
             ...(request.method === 'message.send' && request.data.to.length === 1 && !request.data.cc?.length ? { target: request.data.to[0] } : {}),
           }
         } catch { /* The connector validates the actual command at execution. */ }
@@ -134,8 +141,12 @@ export class QQMailWorkspaceRuntime implements ConnectorRuntimePort {
           launched = true
           const result = await this.api.execute(record.credentials, request, combined)
           if (!valid() || combined.aborted) throw new Error('Account changed')
+          const submission = mutating ? mailSubmission.safeParse(result).data : undefined
+          const target = (request.method === 'message.reply' || request.method === 'message.send' && !request.data.cc?.length) && request.data.to.length === 1
+            ? request.data.to[0] : undefined
           return { text: JSON.stringify(result).replaceAll(record.credentials.authorizationCode, '[redacted]'),
-            isError: mutating && recipientRejections.safeParse(result).success }
+            isError: mutating && recipientRejections.safeParse(result).success,
+            ...(target && submission?.accepted[0] === target ? { delivery: { action: request.method, target, confirmation: 'submitted' as const } } : {}) }
         } catch (error) {
           const failure = qqMailFailure(error)
           if (failure.kind === 'auth' && valid()) {

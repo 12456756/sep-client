@@ -7,9 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Type } from 'typebox'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
 import { ConnectorInputError } from '../domain/connectors'
+import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../domain/arrangement-delivery'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { DocumentPreviewStore } from '../data/document-preview-store'
 import { TaskMetadataStore } from '../data/task-metadata-store'
@@ -31,6 +33,7 @@ import type { McpRuntime, McpToolResult } from '../pi/sdk/pi-mcp-client'
 import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, validateDingTalkArgs } from './dingtalk-command'
 import { PiCodingAgentAdapter } from '../pi/sdk/pi-coding-agent-adapter'
 import { PiTaskWorker } from '../pi/sdk/pi-task-worker'
+import { QQMailWorkspaceRuntime } from './qq-mail-workspace'
 import { TaskManager } from './task-manager'
 import { TaskRuntime } from './task-runtime'
 import type { EmployeeRuntimeConfig } from './run-types'
@@ -151,7 +154,8 @@ for (const scenario of ['saved', 'recover-save', 'recover-receipt', 'save-failed
     }
     assert.equal(workers, startsWorker ? 1 : 0)
     assert.equal(gateway.calls.submit.length, completes || needsReview ? 1 : 0)
-    assert.equal(occurrence.status, completes ? 'completed' : needsReview ? 'review' : 'failed', JSON.stringify(occurrence.error))
+    assert.equal(occurrence.status, completes ? 'completed' : 'failed', JSON.stringify(occurrence.error))
+    assert.equal(occurrence.error?.outcomeUncertain === true, needsReview)
     if (completes) {
       const task = (await tasks.getTask(occurrence.taskId))!
       assert.equal(task.subscriptionId, null)
@@ -216,7 +220,7 @@ test('rejected SQL diagnostics never relax validation or classify writes as read
   assert.equal(describeScheduledDingTalkOperation(['aitable', 'psql', '-d', 'base', '-c', 'UPDATE records SET x=1', '--verbose']).readDiagnostic, undefined)
   assert.equal(describeScheduledDingTalkOperation(['chat', '+messages-send', '--file', 'report.txt']).dingTalkAction, 'chat +messages-send')
 })
-for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only'] as const) {
+for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'verified-remote', 'wrong-reference', 'optional-evidence-unavailable', 'verified-json-records', 'wrong-json-count', 'unsupported-json-shape', 'submitted-remote', 'broken-receipt', 'qqmail-submitted', 'qqmail-with-auxiliary-rejection', 'qqmail-rejected', 'changed-account', 'unknown', 'table-search', 'diagnostic-warning', 'diagnostic-and-send-failure', 'redirect-log-only', 'redirect-and-required-operation', 'partial', 'ambiguous', 'stopped-before-submit', 'file-only', 'report-only'] as const) {
   test(`scheduled messages run within the task without approval: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-message-'))
     const runs = new TaskRunStore(root), tasks = new TaskManager(root, null, undefined, runs)
@@ -232,6 +236,35 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const redirect = mode === 'redirect-log-only' || mode === 'redirect-and-required-operation'
     const externalWorkBlocked = mode === 'report-only' || mode === 'redirect-and-required-operation'
     const noSend = mode === 'file-only' || mode === 'report-only' || redirect
+    const jsonRecords = mode === 'verified-json-records' || mode === 'wrong-json-count' || mode === 'unsupported-json-shape'
+    const assessRemote = jsonRecords || mode === 'verified-remote' || mode === 'wrong-reference' || mode === 'optional-evidence-unavailable' || mode === 'submitted-remote' || mode === 'broken-receipt'
+    const usesRemote = mode === 'remote-connector' || assessRemote
+    const usesQQMail = mode === 'qqmail-submitted' || mode === 'qqmail-with-auxiliary-rejection' || mode === 'qqmail-rejected'
+    const requiresAuxiliaryProbe = (assessRemote && mode !== 'optional-evidence-unavailable' && mode !== 'unsupported-json-shape') || mode === 'qqmail-with-auxiliary-rejection'
+    const confirmedRemote = jsonRecords || mode === 'verified-remote' || mode === 'wrong-reference'
+    const reportPath = jsonRecords ? 'records.json' : 'report.txt'
+    const reportBody = mode === 'unsupported-json-shape' ? '{"count":2}' : jsonRecords ? '[{"id":1},{"id":2}]' : 'Report findings'
+    const reportDigest = createHash('sha256').update(reportBody).digest('hex')
+    const referenceDigest = mode === 'wrong-reference' || mode === 'optional-evidence-unavailable' ? '0'.repeat(64) : reportDigest
+    const fileClause = usesQQMail ? '生成报告' : jsonRecords ? `生成文件“${reportPath}”，记录数必须为 ${mode === 'wrong-json-count' ? 3 : 2} 条`
+      : `生成文件“${reportPath}”，文件的 SHA-256 必须为 ${referenceDigest}`
+    const remoteTool = 'mcp__test__publish'
+    const recipient = 'recipient@example.com'
+    const qqMailClause = `向${recipient}发送邮件`
+    const deliveryGoal = usesQQMail ? `${fileClause}，并${qqMailClause}` : `每天18:05，${fileClause}，并向更新频道发布报告`
+    const scheduledAt = assessRemote ? Date.parse('2026-11-26T10:05:00Z') : 2000
+    if (usesQQMail) connectionRevision = '020cf133-6451-41c6-a64c-3922ad3af68b'
+    const qqMail = usesQQMail ? new QQMailWorkspaceRuntime({ currentScope: scopePort.currentScope,
+      store: { async read() { return { revision: connectionRevision, connectedAt: 1, credentials: { email: 'fixture@qq.com', authorizationCode: 'abcdefghijklmnop' } } },
+        async write() { assert.fail('The test must not update credentials') } },
+      api: { async verify() { assert.fail('The test must not connect to QQ Mail') }, async execute(_credentials, request) {
+        assert.equal(request.method, 'message.send')
+        targets.push(recipient)
+        return { status: 'submitted', accepted: mode === 'qqmail-rejected' ? [] : [recipient],
+          rejected: mode === 'qqmail-rejected' ? [recipient] : [], message_id: '<fixture@example.com>' }
+      } },
+    }) : undefined
+    t.after(() => qqMail?.cancel())
     const operations = new ScheduledOperations({ read: owner => storage.read(owner), update: async (owner, mutate) => {
       const result = await storage.update(owner, mutate)
       if (mode === 'stopped-before-submit' && result === 'started' && !stopInjected) {
@@ -243,8 +276,14 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
       getRefreshToken: () => 'test', resolveEmployee: () => employee, onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { approvals++ },
       scheduledOperations: operations,
-      connectorBinding: async () => mode === 'remote-connector'
-        ? { revision: connectionRevision, fetch, servers: [{ name: 'test', transport: { type: 'streamable-http', url: 'https://connector.invalid/' }, enabledTools: ['publish'] }] }
+      connectorBinding: async () => qqMail ? qqMail.binding(scope) : usesRemote
+        ? { revision: connectionRevision, fetch, servers: [{ name: 'test', transport: { type: 'streamable-http', url: 'https://connector.invalid/' }, enabledTools: ['publish'] }],
+          ...(assessRemote ? { remoteDeliveryReceipts: { test: { publish: (input, result) => {
+            if (mode === 'broken-receipt' || mode === 'optional-evidence-unavailable') throw new Error('Unavailable evidence parser')
+            assert.deepEqual(input, { title: 'Update', text: 'New status' })
+            assert.deepEqual((result as McpToolResult).content, [{ type: 'text', text: 'remote update submitted' }])
+            return { action: 'publish', target: '更新频道', confirmation: confirmedRemote ? 'confirmed' : 'submitted', attachmentSha256: reportDigest }
+          } } } } : {}) }
         : { revision: connectionRevision, servers: [], fetch, commands: [{ id: mode === 'generic-connector' ? 'qqmail' : 'dingtalk', name: 'Test Connector',
         instructions: { reference: '', schema: '', execute: '' }, reference: async () => '', schema: async () => ({ text: '', isError: false }),
         evaluateCommand: evaluateDingTalkCommand,
@@ -271,19 +310,19 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
           const firstTarget = args[3] === '胡锐'
           const rejected = sendFailed && targets.length === 2
           const text = rejected ? '{"error":{"category":"auth","message":"private connector diagnostic"}}' : 'send result'
-          return { text, isError: mode === 'unknown' && firstTarget || rejected,
+          const uncertain = mode === 'unknown' && firstTarget && targets.length === 1
+          return { text, isError: uncertain || rejected,
             ...(rejected ? { scheduledReason: dingTalkFailureReason(text) } : {}),
-            ...(mode === 'unknown' && firstTarget ? { executionUncertain: true } : {}) }
+            ...(uncertain ? { executionUncertain: true } : {}) }
         },
       }] },
       createWorker: options => ({ async run() {
         assert.equal(options.context.browserProfileScopeDir, runs.getBrowserProfileScopeDir(scope))
         const binding = await options.context.resolveConnectorBinding?.()
         const occurrence = (await storage.read(scope)).occurrences[0]
-        assert.equal(binding?.revision, mode === 'changed-account' ? undefined : 'connected-1',
+        assert.equal(binding?.revision, mode === 'changed-account' ? undefined : connectionRevision,
           `Live ${connectionRevision}; saved ${occurrence.connectorRevision}; resolved ${binding?.revision}`)
-        const remoteTool = 'mcp__test__publish'
-        const base: McpRuntime = mode === 'remote-connector' ? { permissions: new Map([[remoteTool, 'confirm-each']]), dispose: async () => {}, tools: [{
+        const base: McpRuntime = usesRemote ? { permissions: new Map([[remoteTool, 'confirm-each']]), dispose: async () => {}, tools: [{
           name: remoteTool, label: 'Test', description: 'Test', promptSnippet: 'Test',
           parameters: Type.Unsafe<Record<string, unknown>>({ type: 'object' }), executionMode: 'sequential',
           execute: async (_id, params) => {
@@ -294,13 +333,19 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
         }] } : { tools: [], permissions: new Map(), dispose: async () => {} }
         const connector = attachConnectorTools(base, binding, options.context.workspaceDir, options.context.scheduledTools)
         const send = connector.tools.find(tool => tool.name === 'dingtalk_execute')
-        if (mode === 'remote-connector') {
+        if (usesRemote) {
           assert.equal(binding?.servers[0]?.name, 'test')
           assert.equal(connector.scheduledConnectorExecutors?.has(remoteTool), true)
           const first = await connector.tools[0].execute('publish', { title: 'Update', text: 'New status' }, undefined)
           assert.equal(first.details.isError, false)
           assert.deepEqual(first.content, [{ type: 'text', text: 'remote update submitted' }])
           assert.equal((await connector.tools[0].execute('duplicate', { text: 'New status', title: 'Update' }, undefined)).details.isError, false)
+        } else if (usesQQMail) {
+          const mail = connector.tools.find(tool => tool.name === 'qqmail_execute')!
+          const args = ['message', 'send', '--json', JSON.stringify({ to: [recipient], subject: 'Scheduled report', text: 'Summary' })]
+          for (const id of ['first', 'duplicate']) {
+            assert.equal((await mail.execute(id, { args }, undefined)).details.isError, mode === 'qqmail-rejected')
+          }
         } else if (mode === 'generic-connector') {
           const reply = connector.tools.find(tool => tool.name === 'qqmail_execute')!
           const args = ['message', 'reply', '--json', '{"text":"received"}']
@@ -326,6 +371,11 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
               type: 'scheduled_operation_failed', data: { toolName: send.name }, occurredAt: now, sequence: 1 })
           }
         }
+        if (requiresAuxiliaryProbe) {
+          const diagnostic = await options.context.scheduledTools!.submit('test_diagnostic', { identity: ['optional probe'], diagnostic: true }, undefined,
+            async () => { throw new ConnectorInputError('The optional probe was rejected before submission.') })
+          assert.equal(diagnostic.scheduledReason, 'diagnostic-rejected')
+        }
         if (redirect) {
           const toolName = 'mcp__playwright__browser_navigate'
           const reason = 'browser-redirect-unverified'
@@ -333,8 +383,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
           await options.onEvent({ taskId: options.context.taskId, runId: options.context.runId, subscriptionId: employee.subscriptionId,
             type: 'tool_call_blocked', data: { toolName, reason }, occurredAt: now, sequence: 1 })
         }
-        await writeFile(join(options.context.workspaceDir, 'report.txt'), 'Report findings')
-        const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: 'report.txt' }],
+        await writeFile(join(options.context.workspaceDir, reportPath), reportBody)
+        const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: reportPath }],
           ...(!binding || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
         assert.equal(await options.onResponseSettled?.({ text: reply, stopReason: 'stop' }), undefined)
       }, async abort() {}, async dispose() {} }),
@@ -342,7 +392,13 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const runner = new ScheduledTaskRunner({ scope: scopePort, tasks, workPlans, metadata, checkpoints, runs, storage,
       authorize: async () => employee, now: () => now, execution: async () => runtime })
     const service = new ScheduledTaskService({ scope: scopePort, repository: storage, employee: async () => employee,
-      planner: async () => plan, runner, connectorRevision: async () => connectionRevision, now: () => now })
+      planner: async () => assessRemote || usesQQMail ? { ...plan,
+        ...(jsonRecords ? { deliverables: [{ ...plan.deliverables[0], path: reportPath, format: 'json' }] } : {}), assessmentItems: [
+        { kind: 'file', title: '报告', source: fileClause, deliverableId: 'report', ...(assessRemote ? { contentCheck: fileClause } : {}) },
+        usesQQMail ? { kind: 'external', title: '发送邮件', source: qqMailClause, target: recipient, action: 'message.send', tool: 'qqmail_execute' }
+          : { kind: 'external', title: '发布', source: '向更新频道发布报告', target: '更新频道', action: 'publish', tool: remoteTool,
+            includesFile: true, attachment: { deliverableId: 'report' } },
+      ] } : plan, runner, connectorRevision: async () => connectionRevision, now: () => now })
     t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
     await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
     // Exercise the runtime of a schedule created through a bound WeChat turn.
@@ -352,19 +408,20 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       await mkdir(workDir); await mkdir(appDir)
       return captureWechatWorkspace(workDir, appDir)
     })() : undefined
-    const input: ScheduleInput = { name: 'Report', goal: mode === 'redirect-log-only' ? 'Verify public sources and produce a report, without publishing it.'
+    const input: ScheduleInput = { name: 'Report', goal: assessRemote || usesQQMail ? deliveryGoal : mode === 'redirect-log-only' ? 'Verify public sources and produce a report, without publishing it.'
       : mode === 'file-only' ? 'Produce a report' : mode === 'generic-connector'
       ? '用已连接的邮箱在原邮件线程里回复收到。' : mode === 'remote-connector' ? 'Publish the status update.'
         : mode === 'table-search' ? '查找钉钉 AI 表格销售1，生成报告。' : mode === '12:43' || mode === '13:24' ? naturalGoals[mode] : dingtalkGoal,
-      subscriptionId: 'sub', modelId: 'model', workDir: boundWorkspace?.path ?? root, scheduledAt: 2000, timezone: 'Asia/Shanghai',
+      subscriptionId: 'sub', modelId: 'model', workDir: boundWorkspace?.path ?? root, scheduledAt, timezone: 'Asia/Shanghai',
       ...(boundWorkspace ? { workspaceIdentity: boundWorkspace.identity } : {}),
+      ...(mode === 'unknown' || assessRemote ? { recurrence: { frequency: 'daily', interval: 1 } as const } : {}),
       permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
     const created = await service.create('message-test', input)
     const planned = await service.plan(created.id, created.revision)
     const enabled = await service.confirm(created.id, planned.revision)
-    assert.equal(enabled.connectorRevision, 'connected-1')
+    assert.equal(enabled.connectorRevision, connectionRevision)
     if (mode === 'changed-account') connectionRevision = 'connected-2'
-    now = 2000
+    now = scheduledAt
     await service.scan()
     const limit = Date.now() + 5000
     let occurrence = (await service.list()).occurrences[0]!
@@ -374,38 +431,57 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       occurrence = (await service.list()).occurrences[0]!
     }
     const unknown = mode === 'unknown'
-    const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED' : undefined
-    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'table-search', 'file-only', 'redirect-log-only'].includes(mode) || !!warningCode
-    assert.equal(occurrence.status, completed ? 'completed' : unknown ? 'review' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
+    const warningCode = mode === 'diagnostic-warning' ? 'SCHEDULED_READ_DIAGNOSTIC_REJECTED'
+      : mode === 'verified-remote' || mode === 'verified-json-records' ? 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS' : undefined
+    const completed = ['sent', '12:43', '13:24', 'generic-connector', 'remote-connector', 'qqmail-submitted', 'table-search', 'file-only', 'redirect-log-only', 'optional-evidence-unavailable', 'unsupported-json-shape'].includes(mode) || !!warningCode
+    assert.equal(occurrence.status, completed ? 'completed' : mode === 'stopped-before-submit' ? 'cancelled' : 'failed')
+    assert.equal(occurrence.error?.outcomeUncertain === true, unknown)
     if (boundWorkspace) {
       assert.equal(occurrence.input.workspaceIdentity, boundWorkspace.identity)
       assert.equal((await workPlans.get(scope, occurrence.taskId))?.scheduledOrigin?.localOnly, undefined)
     }
-    assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed ? 'completed' : unknown ? 'interrupted' : 'failed')
+    assert.equal((await tasks.getTask(occurrence.taskId))?.status, completed && (!assessRemote || !requiresAuxiliaryProbe) ? 'completed' : unknown ? 'interrupted' : 'failed')
     assert.equal(occurrence.error?.code, completed ? warningCode : unknown ? 'SCHEDULED_OPERATION_UNKNOWN'
-      : sendFailed ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
+      : sendFailed || mode === 'qqmail-rejected' ? 'SCHEDULED_OPERATION_FAILED' : 'SCHEDULED_OPERATION_NOT_EXECUTED')
     if (warningCode) assert.equal(occurrence.error?.action, 'warn')
+    if (jsonRecords) {
+      const stored = (await storage.read(scope)).occurrences[0]
+      assert.equal(stored.contentEvidence?.[0]?.count, mode === 'unsupported-json-shape' ? undefined : 2)
+      const checkpoint = await checkpoints.get(scope, occurrence.taskId)
+      const rows = assessScheduledRun(stored, { nodes: checkpoint!.state.nodes.map(node => ({ nodeId: node.nodeId,
+        status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) })
+      assert.equal(rows[0].label, mode === 'verified-json-records' ? '已核验' : '文件已验收')
+      assert.match(rows[0].detail, mode === 'wrong-json-count' ? /2 条记录，任务要求 3 条/ : mode === 'verified-json-records' ? /2 条记录，符合任务要求/ : /未独立复核/)
+    }
     if (warningCode || mode === 'redirect-log-only') {
       assert.equal(occurrence.attempts[0].status, 'completed')
       assert.deepEqual(occurrence.attempts[0].error, occurrence.error)
       assert.equal(occurrence.nextRetryAt, null)
     }
     const expectedTargets = mode === 'changed-account' || noSend || mode === 'stopped-before-submit' ? []
-      : mode === 'generic-connector' ? ['mail-reply'] : mode === 'remote-connector' ? ['remote-publish'] : mode === 'table-search' ? ['table-search', 'table-search'] : mode === 'ambiguous' ? ['赵宇杭'] : ['胡锐', '赵宇杭']
+      : usesQQMail ? [recipient] : mode === 'generic-connector' ? ['mail-reply'] : usesRemote ? ['remote-publish'] : mode === 'table-search' ? ['table-search', 'table-search'] : mode === 'ambiguous' ? ['赵宇杭'] : ['胡锐', '赵宇杭']
     assert.deepEqual(targets, expectedTargets)
     assert.equal(approvals, 0)
     const expectedResults = mode === 'stopped-before-submit' ? [['胡锐', 'not-executed']]
-      : !expectedTargets.length || mode === 'generic-connector' || mode === 'remote-connector' || mode === 'table-search' ? [] : [
+      : usesQQMail ? [[recipient, mode === 'qqmail-rejected' ? 'failed' : 'succeeded']]
+        : !expectedTargets.length || mode === 'generic-connector' || usesRemote || mode === 'table-search' ? [] : [
         ['胡锐', mode === 'ambiguous' ? 'not-executed' : unknown ? 'unknown' : 'succeeded'],
         ['赵宇杭', sendFailed ? 'failed' : 'succeeded'],
       ]
     const blocked = occurrence.operations?.filter(item => !item.target) ?? []
     assert.deepEqual(blocked.map(item => [item.tool, item.status]), mode === 'generic-connector' ? [['qqmail_execute', 'succeeded']]
-      : mode === 'remote-connector' ? [['mcp__test__publish', 'succeeded']]
+      : usesRemote ? [[remoteTool, 'succeeded'], ...(requiresAuxiliaryProbe ? [['test_diagnostic', 'not-executed']] : [])]
+        : usesQQMail ? (requiresAuxiliaryProbe ? [['test_diagnostic', 'not-executed']] : [])
         : redirect ? [['mcp__playwright__browser_navigate', 'not-executed'], ...(externalWorkBlocked ? [['scheduled_external_work', 'not-executed']] : [])]
         : mode === 'changed-account' || mode === 'report-only' ? [['scheduled_external_work', 'not-executed']]
           : diagnostic ? [['dingtalk_execute', 'not-executed']] : [])
     if (diagnostic) assert.equal(blocked[0]?.reason, 'read-diagnostic-rejected')
+    if (assessRemote) {
+      assert.equal(blocked[1]?.impact, requiresAuxiliaryProbe ? 'auxiliary' : undefined)
+      assert.equal(blocked[0]?.delivery?.confirmation, confirmedRemote ? 'confirmed' : mode === 'submitted-remote' ? 'submitted' : undefined)
+    }
+    if (usesQQMail) assert.equal(occurrence.operations?.find(operation => operation.target === recipient)?.delivery?.confirmation,
+      mode === 'qqmail-rejected' ? undefined : 'submitted')
     if (redirect) assert.equal(blocked[0]?.reason, 'browser-redirect-unverified')
     assert.deepEqual((occurrence.operations ?? []).filter(item => item.target).map(item => [item.target, item.status]), expectedResults)
     if (mode === 'partial') {
@@ -415,9 +491,38 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     }
     if (mode === 'ambiguous') assert.equal(occurrence.operations?.[0]?.reason, 'target-unverified')
     assert.ok(occurrence.operations?.every(item => item.receipt === undefined) ?? true)
+    if (unknown) {
+      now = (await service.list()).definitions[0]!.nextRunAt!
+      await service.scan()
+      let next = (await service.list()).occurrences.at(-1)!
+      assert.notEqual(next.id, occurrence.id)
+      assert.equal(next.status, 'running')
+      const secondLimit = Date.now() + 5000
+      while (Date.now() < secondLimit && next.status === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 15))
+        await service.scan()
+        next = (await service.list()).occurrences.at(-1)!
+      }
+      assert.equal(next.status, 'completed')
+      assert.deepEqual((await storage.read(scope)).occurrences[0], occurrence)
+      await service.resume()
+      const retryId = await service.retryFailedRun(occurrence.id)
+      assert.equal(await service.rerunScheduledRun(occurrence.id, 'uncertain-send'), retryId)
+      await service.scan()
+      let retry = (await service.list()).occurrences.find(run => run.id === retryId)!
+      const retryLimit = Date.now() + 5000
+      while (Date.now() < retryLimit && ['pending', 'launching', 'running'].includes(retry.status)) {
+        await new Promise(resolve => setTimeout(resolve, 15))
+        await service.scan()
+        retry = (await service.list()).occurrences.find(run => run.id === retryId)!
+      }
+      assert.equal(retry.status, 'completed', JSON.stringify(retry.error))
+      assert.deepEqual(retry.operations?.map(item => item.status), ['succeeded', 'succeeded'])
+      assert.deepEqual((await storage.read(scope)).occurrences[0], occurrence)
+    }
     await service.recover()
     await service.scan()
-    assert.deepEqual(targets, expectedTargets)
+    assert.deepEqual(targets, unknown ? [...expectedTargets, ...expectedTargets, ...expectedTargets] : expectedTargets)
   })
 }
 
@@ -427,14 +532,16 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const insideWrite = mode === 'unattended-write-inside'
     const outsideWrite = mode === 'unattended-write-outside'
     const unattendedWrite = insideWrite || outsideWrite
+    const textDelivery = mode === 'text-delivery-id'
     const workspaceRoot = await realpath(root)
-    const dataRoot = unattendedWrite ? join(workspaceRoot, 'userData') : root
+    // Keep the app's private data separate from workspaces created under the selected directory.
+    const dataRoot = join(workspaceRoot, 'userData')
     const runs = new TaskRunStore(dataRoot)
     const tasks = new TaskManager(dataRoot, null, undefined, runs)
     const workPlans = new WorkPlanStore(dataRoot)
@@ -471,7 +578,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let requests = 0
     const eventTypes: string[] = []
     const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied' || outsideWrite
-    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite
+    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
     const reportContent = 'Verified research findings'
     let aliasAdvertised = false
@@ -479,6 +586,8 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let readSkillContent = false
     let sawMissingFile = false
     let sawExpandedDatePath = false
+    let textDeliveryRequests = 0
+    const textDeliveryToolResults: unknown[][] = []
     const queryCalls: string[][] = []
     const readResponses: string[] = []
     let recordedSkillLabel: unknown
@@ -489,7 +598,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let scheduledStarts = 0
     if (unattendedWrite) await writeFile(original, originalBytes, { flag: 'wx' })
     if (usePi) {
-      const outside = mode === 'skill-cache-path-denied' ? join(root, 'runtime', 'skills-v2', 'wrong-cache-id', 'report-research', 'SKILL.md') : join(root, 'not-the-run-workspace.txt')
+      const outside = mode === 'skill-cache-path-denied' ? join(dataRoot, 'runtime', 'skills-v2', 'wrong-cache-id', 'report-research', 'SKILL.md') : join(root, 'not-the-run-workspace.txt')
       if (mode === 'tool-path-denied') await writeFile(outside, 'Outside the run workspace')
       const skillDir = join(root, 'approved-skill')
       const skillEntry = join(skillDir, 'SKILL.md')
@@ -512,6 +621,11 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
         request.on('end', async () => {
           const payload = Buffer.concat(chunks).toString('utf8')
           const round = ++requests
+          if (textDelivery && round === 1 && payload.includes(`"name":"${SCHEDULED_TEXT_DELIVERY_TOOL}"`) && payload.includes('定时文本交付绑定')) textDeliveryRequests++
+          if (textDelivery && round === 2) {
+            const body = JSON.parse(payload) as { messages: { role: string; content: unknown }[] }
+            textDeliveryToolResults.push(body.messages.filter(message => message.role === 'tool').map(message => message.content))
+          }
           if (round === 1) {
             aliasAdvertised = payload.includes('@skill/report-research')
             leakedSkillPath = payload.includes('approved-skill')
@@ -526,7 +640,10 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           }
           const submission = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: dateDirectory ? dateManifest : [{ id: 'report', path: reportPath }] })
           // A write prepared before a denied read must not run in the same Pi tool batch.
-          const toolCalls = unattendedWrite ? round === 1 ? [{ name: 'write', args: { path: outsideWrite ? original : reportPath, content: reportContent } }] : []
+          const toolCalls = textDelivery ? round === 1 ? scheduledStarts === 3
+            ? [{ name: 'write', args: { path: join(workspaceRoot, reportPath), content: 'must not escape' } }]
+            : Array.from({ length: 2 }, () => ({ name: SCHEDULED_TEXT_DELIVERY_TOOL, args: { deliverableId: 'report', content: reportContent } })) : []
+            : unattendedWrite ? round === 1 ? [{ name: 'write', args: { path: outsideWrite ? original : reportPath, content: reportContent } }] : []
             : dateDirectory ? round === 1 ? dateManifest.map(({ path }) => ({ name: 'write', args: { path, content: reportContent } })) : []
             : liveSkill ? round === 1 && mode === 'skill-alias' ? [{ name: 'read', args: { path: '@skill/report-research/../private.txt' } }]
             : round <= 2 ? [{ name: 'read', args: { path: '@skill/report-research' } }]
@@ -658,16 +775,54 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       await writeFile(join(output, reportPath), 'previous report')
     }
     const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : 'Produce a report',
-      ...(mode === 'general-conflict' ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
+      ...(mode === 'general-conflict' || textDelivery ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
       scheduledAt, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input, undefined, async path => path)
     const planned = await service.plan(created.id, created.revision)
     await service.confirm(created.id, planned.revision)
+    if (textDelivery) {
+      await writeFile(join(workspaceRoot, reportPath), 'parent file')
+      await service.resume()
+    }
     now = scheduledAt
     await service.scan()
     let occurrence = (await service.list()).occurrences[0]
+    if (textDelivery) {
+      const finish = async (id: string, expected: 'completed' | 'failed') => {
+        const deadline = Date.now() + 15_000
+        while (Date.now() < deadline) {
+          await service.scan()
+          const recent = (await service.list()).occurrences.find(run => run.id === id)!
+          if (recent.status === 'completed' || recent.status === 'failed') {
+            assert.equal(recent.status, expected, `${recent.error?.message ?? ''} ${JSON.stringify(textDeliveryToolResults)}`)
+            assert.equal((await tasks.getTask(recent.taskId))?.workDir, join(workspaceRoot, `scheduled-${id}`))
+            return recent
+          }
+          await new Promise(resolve => setTimeout(resolve, 20))
+        }
+        throw new Error(`Timed out waiting for ${expected}`)
+      }
+      const first = await finish(occurrence.id, 'completed')
+      requests = 0
+      const rerun = await finish(await service.rerunScheduledRun(first.id, 'rerun-bound-text'), 'completed')
+      requests = 0
+      const denied = await finish(await service.rerunScheduledRun(first.id, 'rerun-legacy-path'), 'failed')
+      assert.equal(denied.error?.code, 'SCHEDULED_PATH_NOT_ALLOWED')
+      await assert.rejects(readFile(join(workspaceRoot, `scheduled-${denied.id}`, reportPath)), { code: 'ENOENT' })
+      requests = 0
+      const retry = await finish(await service.retryFailedRun(denied.id), 'completed')
+      assert.equal(new Set([first.id, rerun.id, denied.id, retry.id]).size, 4)
+      for (const run of [first, rerun, retry]) {
+        assert.equal(await readFile(join(workspaceRoot, `scheduled-${run.id}`, reportPath), 'utf8'), reportContent)
+      }
+      assert.equal(textDeliveryRequests, 4)
+      assert.deepEqual(textDeliveryToolResults, Array.from({ length: 3 }, () => Array(2).fill(JSON.stringify({ deliverableId: 'report', path: reportPath }))))
+      assert.equal(approvalRequests, 0)
+      assert.equal(await readFile(join(workspaceRoot, reportPath), 'utf8'), 'parent file')
+      return
+    }
     if (mode === 'legacy-path') {
       assert.equal(occurrence.status, 'blocked')
       assert.equal(occurrence.error?.code, 'SCHEDULED_PATH_NOT_ALLOWED')
@@ -681,7 +836,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     while (Date.now() < deadline) {
       const task = await tasks.getTask(occurrence.taskId)
       const current = (await service.list()).occurrences[0]
-      if (current?.status === 'review') break
+      if (current?.status === 'failed') break
       if (task && ['completed', 'failed'].includes(task.status) && !task.activeRunId) break
       await new Promise(resolve => setTimeout(resolve, 20))
     }
@@ -695,7 +850,8 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     }
     await service.scan()
     occurrence = (await service.list()).occurrences[0]
-    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : mode === 'admission-uncertain' || mode === 'publication-interrupted' ? 'review' : 'failed')
+    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : 'failed')
+    if (mode === 'admission-uncertain' || mode === 'publication-interrupted') assert.equal(occurrence.error?.outcomeUncertain, true)
     if (unattendedWrite) {
       const task = await tasks.getTask(occurrence.taskId)
       const workDir = join(workspaceRoot, `scheduled-${occurrence.id}`)
@@ -851,7 +1007,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     assert.equal((await restarted.list()).occurrences.length, 1)
     assert.equal(executions, 1)
     assert.equal(plannerCalls, 1)
-    const reloaded = new TaskManager(root)
+    const reloaded = new TaskManager(dataRoot)
     await reloaded.initialize(); await reloaded.setCurrentUser(scope.memberId, scope.enterpriseId)
     const receipt = await reloaded.getTask(occurrence.taskId)
     assert.equal(receipt?.scheduledOrigin?.occurrenceId, occurrence.id)

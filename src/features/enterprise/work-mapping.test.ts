@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { buildWorkItem, encodeWorkPrompt, getArrangementDisplayEvents } from './work-mapping'
+import { LEGACY_ATTACHMENT_ONLY_PROMPT } from './conversation-input'
 import type { ArrangementExecutionSnapshot, ArrangementPlanSnapshot, ClientTask, TaskExecutionEvent } from '../../shared/types'
 
 const prompt = encodeWorkPrompt('整理资料', {
@@ -14,6 +15,20 @@ const task: ClientTask = {
 }
 
 describe('arrangement retry display regressions', () => {
+  it('removes the old attachment placeholder without losing the file or hiding ordinary text', () => {
+    const attachment = { attachmentId: 'file-a', displayName: 'clip.mp4', mediaType: 'video/mp4', byteLength: 16, sha256: 'a'.repeat(64),
+      importSource: 'picker' as const, extractionStatus: 'not-required' as const, warnings: [] }
+    const legacyTask = { ...task, title: '附件消息', prompt: LEGACY_ATTACHMENT_ONLY_PROMPT }
+    const user = { id: 'user-a', role: 'user' as const, content: LEGACY_ATTACHMENT_ONLY_PROMPT, createdAt: 1, runId: 'run-a' }
+    const legacy = buildWorkItem({ task: legacyTask, employees: [], messages: [{ ...user, attachments: [attachment] }, { ...user, id: 'user-b' }] })
+    assert.equal(legacy.goal, '')
+    assert.equal(legacy.sharedContext.goal, '')
+    assert.equal(legacy.hasInitialAttachments, true)
+    assert.equal(legacy.messages[0]?.content, '')
+    assert.deepEqual(legacy.messages[0]?.attachments, [attachment])
+    assert.equal(legacy.messages[1]?.content, LEGACY_ATTACHMENT_ONLY_PROMPT)
+    assert.deepEqual(buildWorkItem({ task: legacyTask, employees: [] }).messages, [])
+  })
   it('shows the persisted model of the current conversation participant or general assistant', () => {
     const employeePlan = { mode: 'conversation', conversation: {
       participants: [{ subscriptionId: 'employee-a', modelId: 'model-a' }, { subscriptionId: 'employee-b', modelId: 'model-b' }],

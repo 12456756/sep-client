@@ -17,8 +17,9 @@ import { CREATE_SCHEDULED_TASK_TOOL } from '../../src/shared/scheduled-creation'
 import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../../src/shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
 import { connectorIdSchema } from '../../src/shared/connectors'
+import { WECHAT_SEND_FILE_TOOL, WECHAT_SEND_TOOL } from '../../src/shared/wechat-connector'
 
-export const SIDE_EFFECT_TOOLS: ReadonlySet<string> = new Set(['bash', 'write', 'edit', CREATE_SCHEDULED_TASK_TOOL, RUN_PYTHON_TOOL,
+export const SIDE_EFFECT_TOOLS: ReadonlySet<string> = new Set(['bash', 'write', 'edit', CREATE_SCHEDULED_TASK_TOOL, RUN_PYTHON_TOOL, WECHAT_SEND_TOOL, WECHAT_SEND_FILE_TOOL,
   ...SCHEDULE_MANAGEMENT_TOOLS.filter(name => !SCHEDULE_READ_TOOLS.has(name))])
 const connectorExecutors = new Set(connectorIdSchema.options.map(id => `${id}_execute`))
 

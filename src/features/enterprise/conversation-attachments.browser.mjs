@@ -15,7 +15,8 @@ let entry
 before(async () => {
   const executablePath = [process.env.SEP_PREVIEW_BROWSER, 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium'].find(path => path && existsSync(path))
   assert.ok(executablePath, 'Set SEP_PREVIEW_BROWSER to an installed Chromium executable')
-  server = await createServer({ configFile: resolve('vite.preview.config.ts'), server: { port: 0, strictPort: false } })
+  server = await createServer({ configFile: resolve('vite.preview.config.ts'), cacheDir: process.env.SEP_PREVIEW_CACHE_DIR,
+    server: { port: 0, strictPort: false } })
   await server.listen()
   base = server.resolvedUrls.local[0]
   const original = await (await fetch(new URL('main.tsx', base))).text()
@@ -35,6 +36,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
       let listener
       let items = []
       window.fixtureRewrites = []
+      window.fixturePasteFolder = () => window.fixturePasteBinding.onFolderPaste?.('folder-paste')
       window.completeFixtureImport = (composerId, source, name) => {
         const event = { composerId, sessionId: 'drop-session', operationId: name, source }
         listener({ ...event, status: 'started' })
@@ -44,7 +46,15 @@ test('all attachment composers show a file-only drop hint across the editor and 
         listener({ ...event, status: 'completed' })
       }
       window.electronAPI = {
+        platform: 'win32',
         beginAttachmentImport: async ({ target }) => ({ success: true, data: { target, sessionId: 'drop-session', status: 'open', attachments: [] } }),
+        bindAttachmentPaste: input => { window.fixturePasteBinding = input; return () => {} },
+        previewAttachmentFolder: async () => { throw new Error('Unexpected folder preview') },
+        importAttachmentFolder: async () => { throw new Error('Unexpected folder import') },
+        selectAttachments: async () => {
+          items = [{ attachmentId: 'picked-video', displayName: 'picked.mp4', sha256: 'a'.repeat(64), byteLength: 7, mediaType: 'video/mp4', extractionStatus: 'not-required' }]
+          return { success: true, data: items }
+        },
         cancelAttachmentImport: async () => ({ success: true }),
         onAttachmentPaste: callback => { listener = callback; return () => { listener = undefined } },
         listAttachments: async () => ({ success: true, data: items }),
@@ -88,7 +98,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
         if (params.has('home')) return React.createElement('div', { className: 'sep-home' }, React.createElement(HomeAssistantCard, { employees, busy, demo, draft: createHomeDraft(), onSubmit() {}, onCreate() {}, onManageConnectors() {} }));
         if (params.has('auto')) return React.createElement(GoalComposer, { ...shared, value, onChange, submitLabel: '开始编排', submitDisabled: !value, onSubmit() {} });
         if (params.has('manual')) return React.createElement(ManualArrange, { ...shared, seed: { steps: [{ id: 'step', employeeId: '', title: '', input: '', output: '', dependsOn: [] }] }, onSave() {}, onStart() {} });
-        if (params.has('existing')) return React.createElement(WorkConversation, { work: { id: 'work', status: 'completed', title: '工作', kind: 'conversation', currentEmployeeId: 'employee', currentEmployeeName: '员工', messages: [] }, workspace: { employees, myEmployees: [], busy, attachmentScopeKey: 'fixture' } });
+        if (params.has('existing')) return React.createElement(WorkConversation, { work: { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: 'employee', currentEmployeeName: '员工', messages: [] }, workspace: { employees, myEmployees: [], busy, attachmentScopeKey: 'fixture' } });
         if (params.has('legacy')) return React.createElement(WorkspaceComposer, { ...shared, mode: params.has('workflow') ? 'workflow' : 'conversation', draft: { employeeId: '', modelId: '', skillIds: [], workspace: { path: '', displayName: '', accessMode: 'read-write' } }, skills: [], workflows: [], onDraftChange() {}, onConversationSubmit() {}, onWorkflowSubmit() {} });
         return React.createElement(ChatArrange, { ...shared, employeeId: '', onEmployeeChange() {}, onStart() {} });
       }
@@ -112,6 +122,17 @@ test('all attachment composers show a file-only drop hint across the editor and 
       const editor = zone.locator('textarea').first()
       const isSkill = query.includes('skill')
       const addButton = zone.getByRole('button', { name: isSkill ? '引用文件' : '添加文件或连接器' })
+      if (query.includes('existing')) {
+        await page.waitForFunction(() => !!window.fixturePasteBinding)
+        await page.evaluate(() => window.fixturePasteFolder())
+        await addButton.click()
+        await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
+        const removeVideo = zone.getByRole('button', { name: '移除 picked.mp4' })
+        await removeVideo.waitFor()
+        assert.equal(await zone.getByRole('button', { name: '查看素材' }).count(), 0)
+        await removeVideo.click()
+        await removeVideo.waitFor({ state: 'detached' })
+      }
       await editor.fill('保留这段草稿')
       assert.equal(await drag(editor, 'dragover', false), false)
       assert.equal(await hint.count(), 0)
@@ -547,7 +568,7 @@ test('image mentions load visible thumbnails before hover and reuse them for vie
   } finally { await page.close() }
 })
 
-async function openFixture(page, { fail = false, deferred = false, assets = false } = {}) {
+async function openFixture(page, { fail = false, deferred = false, assets = false, attachmentOnly = false } = {}) {
   await page.addInitScript(({ fail, deferred }) => {
     const fixture = window.attachmentPreviewFixture = { calls: [], actions: [], created: [], revoked: [], fail, deferred }
     const create = URL.createObjectURL.bind(URL)
@@ -588,7 +609,7 @@ async function openFixture(page, { fail = false, deferred = false, assets = fals
     import { FileAttachmentTarget } from '/components/workspace/file-menu-actions.ts';
     import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
     const base = { byteLength: 2048, sha256: 'a'.repeat(64), importSource: 'picker', extractionStatus: 'not-required', warnings: [] };
-    const work = { id: 'task-images', messages: [{ id: 'message', role: 'user', content: 'Image reference', createdAt: 1, attachments: [
+    const work = { id: 'task-images', messages: [{ id: 'message', role: 'user', content: ${attachmentOnly ? "''" : "'Image reference'"}, createdAt: 1, attachments: [
       { ...base, attachmentId: 'image', displayName: 'reference-with-a-long-file-name-that-must-wrap.png', mediaType: 'image/png', width: 1600, height: 900 },
       { ...base, attachmentId: 'pdf', displayName: 'brief.pdf', mediaType: 'application/pdf' },
     ] }] };
@@ -639,6 +660,23 @@ async function seedTextClipboard(page) {
   await page.evaluate(() => window.navigator.clipboard.writeText('before-preview-copy'))
   await page.context().clearPermissions()
 }
+
+test('attachment-only messages keep files aligned right without a body bubble', async t => {
+  const page = await browser.newPage({ viewport: { width: 420, height: 800 } })
+  t.after(() => page.close())
+  await openFixture(page, { attachmentOnly: true })
+  const message = page.locator('.ent-say.user')
+  const file = message.locator('.ent-message-attachment.is-compact')
+  await file.waitFor()
+  assert.equal(await message.locator('p').count(), 0)
+  assert.equal(await file.innerText(), 'brief.pdf')
+  assert.equal(await file.locator('svg').count(), 1)
+  assert.equal(await message.locator('time').count(), 1)
+  await page.waitForFunction(() => document.querySelector('.ent-message-attachment-preview img')?.naturalWidth > 0)
+  const [fileBox, messageBox] = await Promise.all([file.boundingBox(), message.boundingBox()])
+  assert.ok(Math.abs(fileBox.x + fileBox.width - messageBox.x - messageBox.width) < 1)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
+})
 
 for (const width of [1280, 420]) {
   test(`image attachments open, zoom and close without overflow at ${width}px`, async t => {

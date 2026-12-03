@@ -1,5 +1,5 @@
 import { useConversationPermissionPreference } from '../../features/enterprise/conversation-permission-scope'
-import { FULL_FILE_ACCESS_CONFIRMATION, RUN_PERMISSIONS } from '../../features/enterprise/run-settings'
+import { CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION, RUN_PERMISSIONS } from '../../features/enterprise/run-settings'
 import type { ArrangementPermissionPreset } from '../../shared/types'
 import { useFeedback } from '../feedback/FeedbackProvider'
 import { useOperationFeedback } from '../feedback/use-operation-feedback'
@@ -14,10 +14,10 @@ export function DefaultConversationPermissionSettings() {
     if (next === 'full-local') {
       const notice = capture()
       const accepted = await feedback.confirm({
-        ...FULL_FILE_ACCESS_CONFIRMATION,
+        ...CONVERSATION_FULL_FILE_ACCESS_CONFIRMATION,
         key: 'default-conversation-full-file-access',
         title: '将新会话默认权限设为完全访问？',
-        message: '新会话首次运行可读取和修改本机文件（含附件原件），发送时无需再次确认完全访问权限。',
+        message: '采用此默认权限的新会话可读取和修改工作区外的本机文件（含附件原件），新建和续聊时无需再确认完全访问。不影响已有会话或定时任务。',
         actionLabel: '设为默认',
       })
       if (!accepted || !notice.isCurrent()) return

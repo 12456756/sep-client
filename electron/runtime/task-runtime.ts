@@ -86,6 +86,7 @@ function filePathFromInput(input: unknown): string | null {
 
 export interface TaskRuntimeOptions {
   wechatFiles?: ConversationExecutorOptions['wechatFiles']
+  wechatOutbound?: ConversationExecutorOptions['wechatOutbound']
   wechatScheduledResults?: ConversationExecutorOptions['wechatScheduledResults']
   scheduledOperations?: { bind: import('../domain/connectors').BindScheduledTools }
   beforeArtifact?: ConversationExecutorOptions['beforeArtifact']
@@ -141,6 +142,7 @@ export class TaskRuntime {
   private readonly authorizeScheduledEmployee: (subscriptionId: string, modelId: string) => Promise<EmployeeRuntimeConfig>
   private readonly authorizeScheduledModel: NonNullable<TaskRuntimeOptions['authorizeScheduledModel']>
   private readonly scheduledOperations: TaskRuntimeOptions['scheduledOperations']
+  private readonly wechatOutbound: TaskRuntimeOptions['wechatOutbound']
   private readonly connectorBinding: TaskRuntimeOptions['connectorBinding']
   private readonly authorizeModel: TaskRuntimeOptions['authorizeModel']
   private readonly taskRunStore: TaskRunStorePort | null
@@ -187,6 +189,7 @@ export class TaskRuntime {
     this.onEvent = options.onEvent
     this.beforeNodeCompletion = options.beforeNodeCompletion
     this.scheduledOperations = options.scheduledOperations
+    this.wechatOutbound = options.wechatOutbound
     this.connectorBinding = options.connectorBinding
     this.resolveEmployee = options.resolveEmployee
     this.authorizeModel = options.authorizeModel
@@ -293,6 +296,7 @@ export class TaskRuntime {
       knowledgeSearch: this.knowledgeSearch,
       attachmentInputs: this.attachmentInputs,
       wechatFiles: options.wechatFiles,
+      wechatOutbound: options.wechatOutbound,
       wechatScheduledResults: options.wechatScheduledResults,
     })
     this.startLifecycleAudit()
@@ -933,9 +937,12 @@ export class TaskRuntime {
     return this.approvals.getPending(requestId)
   }
 
-  readonly requestMediaApproval = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>): Promise<boolean> => {
-    return this.approvals.request(input)
+  readonly requestMediaApproval = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, signal?: AbortSignal): Promise<boolean> => {
+    return this.approvals.request(input, undefined, signal)
   }
+
+  readonly requestMediaApprovalDecision = (input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, signal: AbortSignal) =>
+    this.approvals.requestDecision(input, undefined, signal)
 
   private denyTaskApprovals(taskId: string, runId: string): void {
     this.approvals.denyRun(runId)
@@ -1076,9 +1083,12 @@ export class TaskRuntime {
       const origin = plan.scheduledOrigin
       const scheduledTools = scope && origin
         ? this.scheduledOperations?.bind(scope, origin, taskId, plan.planHash) : undefined
+      const wechatOutbound = scope && this.wechatOutbound && scheduledTools
+        ? this.wechatOutbound(scope, queued.signal) : undefined
       arrangement = new ArrangementExecutor({
         fullFileAccess: queued.fullFileAccess,
         scheduledTools,
+        wechatOutbound,
         resolveConnectorBinding: scheduledTools && scope && origin?.connectorRevision && !origin.localOnly && this.connectorBinding ? async () => {
           const binding = await this.connectorBinding!(scope)
           if (binding && binding.revision === origin.connectorRevision) return binding
@@ -1138,8 +1148,8 @@ export class TaskRuntime {
       this.reportMonitorStarted({ taskId, runId, startedAt: Date.now() })
       let result = await arrangement.execute(plan, taskId, runId)
       if (origin) {
-        const issue = await scheduledTools?.issue()
-        if (issue?.action === 'review' && (result.status === 'completed' || result.status === 'failed')) {
+        const issue = await scheduledTools?.issue(result.status === 'completed')
+        if (issue?.outcomeUncertain && (result.status === 'completed' || result.status === 'failed')) {
           result = { ...result, status: 'interrupted', error: issue.message }
         } else if (result.status === 'completed') {
           if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: issue.message }

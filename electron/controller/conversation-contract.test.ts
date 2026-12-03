@@ -55,9 +55,25 @@ test('conversation handoff validates employee and general targets and returns th
 })
 
 test('conversation accepts 128 attachment references and rejects 129', () => {
-  const input = { taskId: 'task', prompt: 'Inspect attachments', attachmentRefs: Array.from({ length: 128 }, (_, index) => ({ attachmentId: `attachment-${index}`, sha256: 'a'.repeat(64) })) }
+  const input = { taskId: 'task', prompt: 'Inspect attachments', attachmentSessionId: 'import-session',
+    attachmentRefs: Array.from({ length: 128 }, (_, index) => ({ attachmentId: `attachment-${index}`, sha256: 'a'.repeat(64) })) }
   assert.equal(route.schema.safeParse(input).success, true)
   assert.equal(route.schema.safeParse({ ...input, attachmentRefs: [...input.attachmentRefs, input.attachmentRefs[0]] }).success, false)
+})
+
+test('conversation accepts an explicit conversation file grant only as literal true and ignores the old per-turn flag', async () => {
+  const input = { taskId: 'chat', messageId: 'turn', prompt: 'send file' }
+  const context = { conversations: { async continue(value: Record<string, unknown>) {
+    assert.equal(value.approveConversationFullFileAccess, true)
+    assert.equal(value.messageId, 'turn')
+    return { queued: false }
+  } } } as unknown as RequestContext
+  await route.handle(context, route.schema.parse({ ...input, approveConversationFullFileAccess: true }) as never)
+  const legacy = route.schema.parse({ ...input, fullFileAccess: true })
+  assert.deepEqual(legacy, input)
+  for (const approveConversationFullFileAccess of [false, 1, 'true', null]) {
+    assert.equal(route.schema.safeParse({ ...input, approveConversationFullFileAccess }).success, false)
+  }
 })
 
 test('conversation accepts only the exact display text and valid version for a draft action', async () => {

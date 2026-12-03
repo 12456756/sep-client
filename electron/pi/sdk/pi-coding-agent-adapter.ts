@@ -76,7 +76,9 @@ import { CURRENT_TIME_TOOL_NAME, currentTimeToolDefinition } from './pi-current-
 import { CONVERSATION_ATTACHMENT_TOOL, conversationAttachmentTool, omitDuplicateAttachmentImages } from './pi-conversation-attachment'
 import { LOCAL_MEDIA_TOOL } from '../../domain/local-media-tools'
 import { localMediaTool } from './pi-local-media'
-import { WECHAT_SEND_FILE_TOOL, wechatSendFileTool } from './pi-wechat-file'
+import { wechatSendFileTool } from './pi-wechat-file'
+import { wechatSendTool } from './pi-wechat-send'
+import { WECHAT_SEND_FILE_TOOL, WECHAT_SEND_TOOL } from '../../../src/shared/wechat-connector'
 import { localMediaProgressSchema } from '../../../src/shared/local-media-progress'
 import { conversationScheduleManagementTools, conversationScheduleToolDefinition } from './pi-conversation-schedule'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
@@ -84,7 +86,8 @@ import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../../../src/sha
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
-import { managedFileTools } from './pi-managed-file-tools'
+import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
+import { managedFileTools, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
@@ -203,6 +206,7 @@ const videoJobResultSchema = z.object({
   error: z.string().max(8192).nullable().transform(value => value === null ? null : mediaFailureCodeSchema.safeParse(value).success ? value : 'MEDIA_FAILED'),
   createdAt: z.number().nonnegative().finite(), updatedAt: z.number().nonnegative().finite(),
   outputs: z.array(videoOutputSchema.strip()).max(4),
+  chainAssetIds: z.array(z.string().regex(/^vout_[a-f0-9]{64}$/)).max(4).optional(),
   artifacts: z.array(z.object({
     artifactId: z.string().regex(/^vout_[a-f0-9]{64}$/),
     sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -219,6 +223,7 @@ const videoTaskResultSchema = z.object({
     localAssetId: videoId, taskId: videoId, name: z.string().max(256),
     mime: z.enum(['video/mp4', 'video/quicktime']), size: z.number().int().positive().max(90 * 1024 * 1024),
     status: z.enum(['SAVED', 'MISSING']),
+    sourceJobId: videoId.optional(), sourceOutputId: videoId.optional(),
   })).max(100).optional(),
   referenceAssets: z.array(z.object({
     localAssetId: videoId, taskId: videoId, jobId: z.null(), outputId: z.null(), source: z.literal('reference'),
@@ -264,16 +269,17 @@ function videoToolDefinitions(config: PiAgentSessionConfig, names: readonly Vide
     const operation = name === 'video_from_video' ? 'video-to-video' : name === 'video_from_image' ? 'image-to-video' : 'text-to-video'
     return {
       name, label: name, executionMode: 'sequential',
-      description: name === 'video_from_video'
-        ? 'Edit videos using video-to-video, V3 only. First call video_get_job({}) to discover actual profiles, videoReferenceSupport, videoReferenceRules and SAVED referenceVideos. Supply their localAssetIds as localVideoAssetIds in the user-specified order; do not mix image references, remote URLs or paths. Respect the selected profile limits and preserve user requirements. Send protocolVersion:3, positive integer requestedSpec.durationSeconds, specRevision and parameterSources; preserve audio:false. Choose ordinary unspecified specifications from context and record model sources. The host automatically uploads only selected original references, validates the quote and permissions, submits once and waits for local save. Report actual generation, file and billing states and concrete errors. Never automatically retry a paid submission.'
+      description: (name === 'video_get_job' ? '' : 'Use only when the requested change needs new visual content. Do not generate for trimming, joining, reframing, or camera-only zoom/pan on a still image; use local_media_process for those. ') + (name === 'video_from_video'
+        ? 'Edit videos using video-to-video, V3 only. First call video_get_job({}) to discover authorized profiles, videoReferenceSupport and SAVED referenceVideos. Supply saved reference IDs, conversation video attachment IDs, or local video assetIds from this turn as localVideoAssetIds in the user-requested order. Do not mix image references, remote URLs or paths. Respect profile limits and preserve user requirements, including audio:false. Send protocolVersion:3, positive integer requestedSpec.durationSeconds, specRevision and parameterSources. Choose ordinary unspecified specifications from context and record model sources; clarify consequential ambiguity. The host uploads only authorized selected references, validates the quote and permissions, submits once and waits for local save. Use chainAssetIds to assemble a final video with local_media_process. Report actual generation, file and billing states. Never retry a paid submission automatically.'
         : name === 'video_get_job'
-        ? 'Read cached task-local video status by jobId, or call with {} to list VIDEO profiles, specifications, jobs, image referenceAssets and video referenceVideos. referenceSources maps conversation image attachment names and generated image sourceArtifactIds to usable image localAssetIds. Select actual user-requested assets in order and clarify ambiguous inputs. Use video_from_video with referenceVideos localAssetIds, never video_from_image. The host tracks and saves submitted jobs; generation tools wait for terminal status and local save. Never poll or sleep to wait. Image capabilities do not describe video availability.'
-        : `Generate a video using ${operation}. Inspect video_get_job({}) for actual authorization, profiles and protocol version. Preserve user specifications. When the user has not specified resolution or pixel dimensions, prefer the lowest resolution confirmed to be supported by the current model for the selected operation, duration and reference assets, while preserving the intended aspect ratio. Compare actual pixel specifications, using total pixel count when explicit width and height are available; never assume the first capability entry is the lowest resolution. If support or ordering is uncertain, do not invent or claim a minimum. Submit the selected resolution or width/height as structured specifications with model sources; preserve any explicit user resolution or pixel dimensions. Infer other ordinary unspecified specifications from purpose, context and reference assets, record them as model sources and execute in the current turn without requesting confirmation of routine specifications. Ask only about consequential ambiguity or conflicting requirements. For protocol 3 send requestedSpec, parameterSources, specRevision and protocolVersion:3. Capability hints are advisory, not specification whitelists. Legacy parameters require explicit complete decisions; missing fields are never filled by the host. Never silently change specifications, switch model or substitute script animation. ${name === 'video_from_image' ? 'Supply one or more SAVED task-local referenceAssets localAssetIds in the user-specified order; never invent IDs or file paths.' : 'No reference assets are needed.'} The host automatically uploads only the selected references and validates the quote and permissions before submitting. Report the actual generation and local save states and chosen specifications; distinguish submitted, generated and saved. Report tool error codes and their source, never invent a missing-profile diagnosis, and never automatically retry a paid submission.`,
+        ? 'Read cached task-local video status by jobId, or call with {} to list VIDEO profiles, specifications, jobs, image referenceAssets and video referenceVideos. Only discover profiles after determining that new visual content is needed. referenceSources maps conversation image attachment names and generated image sourceArtifactIds to usable image localAssetIds. Select user-requested assets in order and clarify ambiguous inputs. Use video_from_video for video references, never video_from_image. The host tracks and saves submitted jobs; generation tools wait for terminal status and local save. Never poll or sleep to wait. Image capabilities do not describe video availability.'
+        : `Generate a video using ${operation}. Inspect video_get_job({}) for actual authorization, profiles and protocol version. Preserve user specifications. When the user has not specified resolution or pixel dimensions, prefer the lowest resolution confirmed to be supported by the current model for the selected operation, duration and reference assets, while preserving the intended aspect ratio. Compare actual pixel specifications, using total pixel count when explicit width and height are available; never assume the first capability entry is the lowest resolution. If support or ordering is uncertain, do not invent or claim a minimum. Submit the selected resolution or width/height as structured specifications with model sources; preserve any explicit user resolution or pixel dimensions. Infer other ordinary unspecified specifications from purpose, context and reference assets, record them as model sources and execute in the current turn without requesting confirmation of routine specifications. Ask only about consequential ambiguity or conflicting requirements. For protocol 3 send requestedSpec, parameterSources, specRevision and protocolVersion:3. Capability hints are advisory, not specification whitelists. Legacy parameters require explicit complete decisions; missing fields are never filled by the host. Never silently change specifications, switch model or substitute script animation. ${name === 'video_from_image' ? 'Supply SAVED task-local referenceAssets IDs or the assetId of a local frame from this turn; never invent IDs or file paths.' : 'No reference assets are needed.'} The host uploads only the selected references with the required authorization and validates the quote and permissions before submitting. Report the actual generation and local save states and chosen specifications; distinguish submitted, generated and saved. Report tool error codes and their source, never invent a missing-profile diagnosis, and never automatically retry a paid submission.`
+      ),
       parameters: name === 'video_get_job' ? Type.Object({ jobId: Type.Optional(id) }, { additionalProperties: false })
         : Type.Object({
           profileId: Type.Optional(profileId), operation: Type.Optional(Type.Literal(operation)),
           localAssetIds: name === 'video_from_image' ? Type.Array(id, { minItems: 1, maxItems: 32 }) : Type.Optional(Type.Array(id, { maxItems: 0 })),
-          localVideoAssetIds: name === 'video_from_video' ? Type.Array(id, { minItems: 1, maxItems: 10, description: 'Select SAVED referenceVideos IDs from video_get_job({}) in user-specified order. Use profile videoReferenceSupport limits. Do not mix image references.' }) : Type.Optional(Type.Array(id, { maxItems: 0 })),
+          localVideoAssetIds: name === 'video_from_video' ? Type.Array(id, { minItems: 1, maxItems: 10, description: 'Select conversation video attachment IDs, verified local video assetIds from this turn, or SAVED referenceVideos IDs from video_get_job({}) in user-requested order. Use profile videoReferenceSupport limits. Do not mix image references or pass paths.' }) : Type.Optional(Type.Array(id, { maxItems: 0 })),
           creativeBrief: Type.String({ minLength: 1, maxLength: 4000 }), parameters: Type.Optional(parameters),
           requestedSpec: Type.Optional(parameters), ...mediaDecisionToolProperties(specFields),
         }, { additionalProperties: false }),
@@ -495,13 +501,15 @@ export function sessionToolOptions(
   pythonEnabled = false,
   scheduleManagementEnabled = false,
   wechatSendEnabled = false,
+  wechatOutboundEnabled = false,
+  scheduledTextDelivery = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -512,6 +520,8 @@ export function sessionToolOptions(
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
+    ...(wechatOutboundEnabled ? [WECHAT_SEND_TOOL] : []),
+    ...(scheduledTextDelivery ? [SCHEDULED_TEXT_DELIVERY_TOOL] : []),
     ...(scheduleManagementEnabled ? SCHEDULE_MANAGEMENT_TOOLS.filter(name => toolPolicy?.preset !== 'read-only' || SCHEDULE_READ_TOOLS.has(name)) : []),
     ...(pythonEnabled && pythonToolAllowed({ disableTools }) ? [RUN_PYTHON_TOOL] : []),
   ])] }
@@ -808,11 +818,14 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     const definitions = config.toolPolicy?.fileAccess ? [...managedReadTools(config, scheduledSkills?.resolve), ...managedFileTools(config)] : encodingToolDefinitions(config.workspaceDir, {
       createBashToolDefinition, createGrepToolDefinition, createReadToolDefinition, defineTool, getShellConfig,
     })
-    for (const tool of definitions) if (selected.includes(tool.name)) pi.registerTool(tool)
+    for (const tool of definitions) {
+      if (selected.includes(tool.name) || tool.name === SCHEDULED_TEXT_DELIVERY_TOOL && scheduledTextDeliveryEnabled(config)) pi.registerTool(tool)
+    }
     if (selected.includes(CURRENT_TIME_TOOL_NAME)) pi.registerTool(currentTimeToolDefinition())
     if (conversationAttachmentsEnabled(config) && config.conversationAttachments) pi.registerTool(conversationAttachmentTool(config.conversationAttachments))
     if (!config.disableTools && config.localMedia) pi.registerTool(localMediaTool(config.localMedia))
     if (!config.disableTools && config.sendWechatFile) pi.registerTool(wechatSendFileTool(config.sendWechatFile))
+    if (!config.disableTools && config.sendWechat) pi.registerTool(wechatSendTool(config.sendWechat))
     if (!config.disableTools && config.conversationSchedule) pi.registerTool(conversationScheduleToolDefinition(config.conversationSchedule))
     if (!config.disableTools && config.conversationScheduleManagement) {
       for (const tool of conversationScheduleManagementTools(config.conversationScheduleManagement, config.toolPolicy?.preset === 'read-only')) pi.registerTool(tool)
@@ -889,6 +902,14 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return { block: true, reason: '当前会话授权已失效，工具未执行。' }
       }
       const toolName = event.toolName ?? 'unknown'
+      if (toolName === SCHEDULED_TEXT_DELIVERY_TOOL) {
+        return scheduledTextDeliveryEnabled(config) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'Scheduled text delivery is not enabled for this node.' }
+      }
+      if (toolName === WECHAT_SEND_TOOL) {
+        return !config.disableTools && config.sendWechat && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: '本轮没有微信发送授权。' }
+      }
       if (toolName === WECHAT_SEND_FILE_TOOL) {
         return !config.disableTools && config.sendWechatFile && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: '本轮没有微信文件发送授权。' }
@@ -1609,7 +1630,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config)),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

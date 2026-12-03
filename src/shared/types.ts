@@ -99,6 +99,16 @@ export interface ClientTaskLog {
   level?: ClientTaskLogLevel
 }
 
+/** Host-confirmed positions in the task's append-only file list. */
+export interface ConversationFileDelivery {
+  runId: string
+  /** Absent for existing managed writes; present even for a native call with no installed files. */
+  callId?: string
+  fileIndexes: number[]
+  /** Host publication binding. Absent on legacy/live-only delivery rows. */
+  publication?: { planDigest: string; receiptDigest?: string }
+}
+
 /** Serialized task shape returned by Electron main. */
 export interface ClientTask {
   id: string
@@ -115,6 +125,7 @@ export interface ClientTask {
   completedAt: number | null
   error: string | null
   files: string[]
+  conversationFileDeliveries?: ConversationFileDelivery[]
   externalFileReceipts?: Record<string, import('./result-files').ExternalResultReceipt>
   fileSaveIntents?: Record<string, ResultSaveIntent>
   logs: ClientTaskLog[]
@@ -142,6 +153,8 @@ export interface ClientTask {
 
 export type TaskReadView = ClientTask & { workType: WorkTypeReadResult }
 
+export type RerunTaskOutcome = { task: TaskReadView } | { scheduledRetry: { definitionId: string; runId: string } }
+
 export type ClientTaskRunOutcome = 'running' | 'completed' | 'failed' | 'cancelled' | 'stopped' | 'interrupted'
 
 /** Renderer-safe summary of one persisted execution attempt. */
@@ -164,7 +177,8 @@ export interface ClientTaskMessage {
   role: 'user' | 'assistant'
   content: string
   createdAt: number
-  runId: string
+  /** The initial attachment message can be displayed before its run exists. */
+  runId?: string
   attachments?: import('./attachment-contracts').AttachmentView[]
 }
 
@@ -323,6 +337,8 @@ export interface ArrangementPermissionSnapshot {
 }
 
 export interface ArrangementPlanSnapshot {
+  conversationFullFileAccess?: true
+  inputSnapshot?: import('./attachment-contracts').InputSnapshotRef | null
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin & { execution?: 'general' | 'empty-text' }
   knowledge?: KnowledgeSelection
   id: string

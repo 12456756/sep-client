@@ -58,6 +58,7 @@ type Task = ClientTask
 
 function cloneTask(task: Task): Task {
   return { ...task,
+    ...(task.conversationFileDeliveries ? { conversationFileDeliveries: structuredClone(task.conversationFileDeliveries) } : {}),
     ...(task.scheduledOrigin ? { scheduledOrigin: { ...task.scheduledOrigin } } : {}),
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
@@ -262,6 +263,13 @@ export class TaskManager {
 
   getCurrentUserScope(): TaskOwnerScope | null {
     return this.currentUser ? { ...this.currentUser } : null
+  }
+
+  captureCurrentScopeAssertion(): () => void {
+    const scope = this.currentUser
+    if (!scope) throw new TaskScopeError()
+    const generation = this.generation
+    return () => this.assertCurrentScope(scope, generation)
   }
 
   /** Bounded, scope-local inspection of current admissions and execution snapshots. */

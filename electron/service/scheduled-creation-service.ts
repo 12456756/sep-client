@@ -16,6 +16,7 @@ import type { AttachmentService } from './attachment-service'
 import type { ConversationCreationReview } from '../runtime/conversation-schedule'
 import { redactText } from '../common/redact'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
+import { scheduledWechatRequestText } from '../../src/shared/scheduled-wechat-delivery'
 
 type CreationReview = ConversationCreationReview & { reissueSource?: ScheduledCreation; turnId?: string }
 const draftRef = (item: ScheduledCreation): ConversationScheduleDraft => ({ id: item.id, revision: item.revision })
@@ -497,7 +498,9 @@ export class ScheduledCreationService {
       guard()
       if (!linked || linked.stage === 'cancelled') throw new AppError('INVALID_STATE')
       record = linked
-      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard, { id: record.id, revision: record.revision }) }
+      // The direct composer has no separate review of the model's rewritten goal.
+      const wechatGoal = review ? undefined : scheduledWechatRequestText(record.messages)
+      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard, { id: record.id, revision: record.revision, wechatGoal }) }
       catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_ARGUMENT') throw error
         await change(item => {
@@ -515,7 +518,7 @@ export class ScheduledCreationService {
       await this.validateWorkspace(input.workDir, 'scheduled-creation-final-workspace')
       guard()
       await change(item => { item.stage = 'enabling' })
-      try { await this.options.schedules.confirmCreation(definition.id, definition.revision, record.id, record.revision, guard) }
+      try { await this.options.schedules.confirmCreation(definition.id, definition.revision, record.id, record.revision, guard, wechatGoal) }
       catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_ARGUMENT' || configured.recurrence?.frequency !== 'once') throw error
         await change(item => {
@@ -541,7 +544,7 @@ export class ScheduledCreationService {
         : error instanceof ScheduledPlanningTimeout ? (error.correctionPending ? 'PLANNING_CORRECTION_TIMEOUT' : 'PLANNING_TIMEOUT')
           : error instanceof AppError && error.code === 'PLANNING_FAILED' && error.details?.stage === 'fields' ? 'PLANNING_INVALID_FIELDS' : undefined
       const code = planningFailure ?? (error instanceof AppError ? error.code : 'CREATION_FAILED')
-      const message = error instanceof AppError && error.details?.stage === 'client-images'
+      const message = error instanceof AppError && (error.details?.stage === 'client-images' || error.details?.stage === 'wechat-delivery')
         ? `${error.userMessage} 任务未启用，草稿已保留。` : planningFailure ? planningFailureMessages[planningFailure]
         : code === 'MODEL_NOT_ALLOWED' ? '当前模型未获授权，或指定员工不能使用此模型，请调整模型后重试。'
           : code === 'EMPLOYEE_UNAVAILABLE' ? '指定员工不在当前可用员工中，请检查授权或补充员工信息。'

@@ -162,7 +162,8 @@ test('local stop is always distinguished from capability-gated upstream cancella
   assert.equal(mediaJobActions(running, false).stopTracking, true)
   assert.equal(mediaJobActions(running, false).cancelUpstream, false)
   const html = jobs(running)
-  assert.match(html, /停止跟踪/)
+  assert.match(html, /aria-describedby="[^"]+">.*停止本地跟踪<\/button>/)
+  assert.match(html, /不会取消平台任务.*平台任务可能继续生成.*费用以平台最终回执为准/)
   assert.doesNotMatch(html, /请求上游取消/)
   assert.match(jobs(job({ canCancelUpstream: true })), /请求上游取消/)
   assert.equal(mediaJobActions(job({ canCancelUpstream: true, generationStatus: 'SUBMISSION_UNKNOWN' }), false).cancelUpstream, false)
@@ -170,7 +171,7 @@ test('local stop is always distinguished from capability-gated upstream cancella
   assert.match(stopped, /本地跟踪已停止/)
   assert.match(stopped, /不会取消平台任务.*平台任务可能继续生成.*费用以平台最终回执为准/)
   assert.match(stopped, /恢复跟踪/)
-  assert.doesNotMatch(stopped, />停止跟踪</)
+  assert.doesNotMatch(stopped, />停止本地跟踪</)
   for (const generationStatus of ['CANCELLED', 'FAILED'] as const) {
     const terminal = job({ generationStatus, trackingStatus: 'STOPPED' })
     assert.equal(mediaJobActions(terminal, false).resumeTracking, false)

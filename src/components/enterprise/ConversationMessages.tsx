@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, CalendarClock, Clock, Copy, LoaderCircle, Maximize, MessageCircle, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowRight, CalendarClock, Clock, Copy, FileText, LoaderCircle, Maximize, MessageCircle, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
 import { buildConversationReplies, buildConversationTranscript, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
@@ -52,6 +52,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
   onExportDiagnostic?: ElectronAPI['exportWorkDiagnostic']
 }) {
   const { showMenu, menu } = useContentCopy()
+  const today = new Date(useLocalDayStart())
   const items = buildConversationReplies(work, preparing)
   const results = groupConversationResults(work, items, media)
   const byRun = new Map(runs.map(run => [run.runId, run]))
@@ -66,6 +67,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     if (item.kind === 'message') {
       const message = item.message
       if (message.role === 'system') return <p className="ent-talk-sys" key={item.id}>{message.content}</p>
+      const hasText = !!message.content.trim()
       const copyText = (event: React.MouseEvent<HTMLParagraphElement> | React.KeyboardEvent<HTMLParagraphElement>) => {
         if (!message.content.trim()) return
         const paragraph = event.currentTarget
@@ -76,11 +78,11 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         showMenu(event, { label: '复制文本', run: () => navigator.clipboard.writeText(selected || message.content) })
       }
       return <div className="ent-say user" key={item.id}>
-        <p tabIndex={message.content.trim() ? 0 : undefined} onContextMenu={copyText} onKeyDown={copyText}>{message.content}</p>
+        {hasText ? <p tabIndex={0} onContextMenu={copyText} onKeyDown={copyText}>{message.content}</p> : null}
         {message.attachments?.length ? <div className="ent-message-attachments" aria-label="本轮附件">{message.attachments.map(attachment =>
-          <MessageAttachment key={`${work.id}:${attachment.attachmentId}:${attachment.sha256}`} taskId={work.id} attachment={attachment} onCopyMenu={showMenu} />,
+          <MessageAttachment key={`${work.id}:${attachment.attachmentId}:${attachment.sha256}`} taskId={work.id} attachment={attachment} compact={!hasText} onCopyMenu={showMenu} />,
         )}</div> : null}
-        <MessageTime message={message} />
+        <MessageTime createdAt={message.createdAt} today={today} />
       </div>
     }
     const first = item.messages[0]
@@ -112,9 +114,11 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
-      <MessageTime message={{ createdAt: first?.createdAt ?? item.createdAt }} />
+      <MessageTime createdAt={first?.createdAt ?? item.createdAt} today={today} />
     </div>
-  })}<ConversationResultCards taskId={work.id} results={results.get('unassigned')} />
+  })}{results.get('unassigned')?.length && work.conversationFileDeliveries?.some(row => row.callId !== undefined)
+    ? <p className="ent-conversation-status">其他任务文件</p> : null}
+    <ConversationResultCards taskId={work.id} results={results.get('unassigned')} />
     {menu}
   </>
 }
@@ -167,18 +171,54 @@ function ConversationResultCards({ taskId, results }: { taskId: string; results?
   </div>
 }
 
-function MessageTime({ message }: { message: Pick<WorkMessage, 'createdAt'> }) {
-  return <time className="ent-message-time" dateTime={new Date(message.createdAt).toISOString()}>
-    {new Date(message.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+function useLocalDayStart() {
+  const [dayStart, setDayStart] = useState(() => new Date().setHours(0, 0, 0, 0))
+  useEffect(() => {
+    let timer: number | undefined
+    const refresh = () => {
+      window.clearTimeout(timer)
+      const now = new Date()
+      const nextDayStart = new Date(now).setHours(24, 0, 0, 0)
+      timer = window.setTimeout(refresh, nextDayStart - now.getTime())
+      setDayStart(now.setHours(0, 0, 0, 0))
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [])
+  return dayStart
+}
+
+const compactMessageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+const fullMessageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+
+function MessageTime({ createdAt, today }: { createdAt: number; today: Date }) {
+  const date = new Date(createdAt)
+  const isToday = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+  return <time className="ent-message-time" dateTime={date.toISOString()}>
+    {(isToday ? compactMessageTimeFormat : fullMessageTimeFormat).format(date)}
   </time>
 }
 
-function MessageAttachment({ taskId, attachment, onCopyMenu }: {
+function MessageAttachment({ taskId, attachment, compact, onCopyMenu }: {
   taskId: string
   attachment: NonNullable<WorkMessage['attachments']>[number]
+  compact: boolean
   onCopyMenu: CopyMenuHandler
 }) {
   const isPreviewableImage = ['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mediaType)
+  const compactFile = compact && !isPreviewableImage
+  const FileIcon = compactFile ? FileText : Paperclip
   const wordFormat = /\.(docx?)$/i.exec(attachment.displayName)?.[1]?.toLowerCase()
   const documentRequest = { taskId, attachmentId: attachment.attachmentId, sha256: attachment.sha256 }
   const commands = useFileMenuCommands(documentRequest, attachment.displayName)
@@ -204,7 +244,7 @@ function MessageAttachment({ taskId, attachment, onCopyMenu }: {
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
   }, [taskId, attachment.attachmentId, attachment.sha256, isPreviewableImage, attempt])
 
-  return <span className={`ent-message-attachment${isPreviewableImage ? ' is-image' : ''}`} title={`${attachment.mediaType} · ${attachment.sha256.slice(0, 12)}`}
+  return <span className={`ent-message-attachment${isPreviewableImage ? ' is-image' : compactFile ? ' is-compact' : ''}`} title={compactFile ? attachment.displayName : `${attachment.mediaType} · ${attachment.sha256.slice(0, 12)}`}
     tabIndex={isPreviewableImage ? undefined : 0} {...imageCopyHandlers(onCopyMenu, undefined, commands)}>
     {isPreviewableImage ? <button type="button" className="ent-message-attachment-preview" disabled={!preview && !failed}
       title={failed ? '重新读取图片' : `查看图片：${attachment.displayName}`} aria-label={failed ? '重新读取图片' : `查看图片：${attachment.displayName}`}
@@ -214,10 +254,10 @@ function MessageAttachment({ taskId, attachment, onCopyMenu }: {
         : <span className="ent-message-attachment-placeholder" role="status">{failed ? <RotateCcw size={18} aria-hidden /> : <LoaderCircle size={18} className="ent-spin" aria-hidden />}{failed ? '预览不可用' : '图片加载中…'}</span>}
     </button> : null}
     <span className="ent-message-attachment-details">
-      {!isPreviewableImage ? <Paperclip size={12} aria-hidden /> : null}
+      {!isPreviewableImage ? <FileIcon size={compactFile ? 15 : 12} aria-hidden /> : null}
       <span className="ent-message-attachment-name">{attachment.displayName}</span>
       {isPreviewableImage && attachment.width && attachment.height ? <small>{attachment.width} × {attachment.height}</small> : null}
-      <small>{formatAttachmentBytes(attachment.byteLength)}</small>
+      {!compactFile ? <small>{formatAttachmentBytes(attachment.byteLength)}</small> : null}
       {wordFormat ? <>
         <DocumentPreviewButton {...documentRequest} name={attachment.displayName} format={wordFormat} version={attachment.sha256} />
         <SaveWordCopyButton request={documentRequest} name={attachment.displayName} />

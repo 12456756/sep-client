@@ -18,6 +18,7 @@ import { ComposerAddMenu } from './ComposerAddMenu'
 import { CONNECTOR_CATALOG } from '../../../features/enterprise/connector-catalog'
 import type { ConnectorId } from '../../../shared/connectors'
 import { withComposerConnector } from '../../../features/enterprise/composer-connectors'
+import { hasConversationInput } from '../../../features/enterprise/conversation-input'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { resolveTaskModel } from '../../../shared/model-preferences'
 import { FileMentionChips, FileMentionPicker, useFileMention } from '../attachments/FileMentionPicker'
@@ -113,6 +114,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
   const disabled = busy || submitting || Boolean(attachment?.busy) || speech.busy
   const mention = useFileMention({ input, text: editor.text, update: editor.update, attachments: attachment?.attachments ?? [], attachmentSessionId: attachment?.sessionId, operations: attachment?.operations, disabled: disabled || demo, memory: draft.attachment.fileMentions ??= {} })
   const blocked = disabled || mention.pending
+  const canSend = !blocked && !mention.invalid && hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId)
   const selectionProblem = !employee ? '所选员工已不在当前授权列表，请重新选择。'
     : !demo && (employee.availability === 'unavailable' || employee.availability === 'needs-auth' || !employee.allowedModels.length) ? '该员工当前不可用，请检查授权或选择其他员工。' : null
   const models = employee?.allowedModels ?? []
@@ -130,7 +132,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
   }
   const selectModel = (nextModelId: string) => { draft.modelId = nextModelId; setModelId(nextModelId); setError(null) }
   const submit = async () => {
-    if (blocked || mention.invalid || submitLock.current || !editor.text.trim()) return
+    if (!canSend || submitLock.current) return
     if (demo) { setPanel('demo'); return }
     if (selectionProblem) { setError(selectionProblem); return }
     submitLock.current = true
@@ -141,7 +143,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
       const success = await onSubmit(employeeId, text, {
         modelId: selectedModel,
         permissions: defaultConversationRunSettings(permissionPreset).permissions,
-        attachmentSessionId: draft.attachment.session?.sessionId,
+        attachmentSessionId: mention.attachmentSessionId,
         attachmentRefs: mention.attachments.map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256 })),
       })
       if (success) {
@@ -181,7 +183,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
           <ModelSelector models={models} value={selectedModel} title={selectedModel || '模型'} allowEmpty={false} disabled={blocked} onChange={selectModel} />
         </div>
         {!demo && <RunPermissionSelect preset={permissionPreset} onChange={selectPermission} disabled={blocked} />}
-      </div><div className="sep-home-composer-send"><SpeechInputActions speech={speech} disabled={demo || busy || submitting || Boolean(attachment?.busy)} /><button type="button" className="sep-home-send" aria-label="发送需求" disabled={blocked || mention.invalid || !editor.text.trim()} onClick={() => { void submit() }}>{submitting || attachment?.busy ? <LoaderCircle size={19} aria-hidden /> : <Send size={19} aria-hidden />}</button></div></div>
+      </div><div className="sep-home-composer-send"><SpeechInputActions speech={speech} disabled={demo || busy || submitting || Boolean(attachment?.busy)} /><button type="button" className="sep-home-send" aria-label="发送需求" disabled={!canSend} onClick={() => { void submit() }}>{submitting || attachment?.busy ? <LoaderCircle size={19} aria-hidden /> : <Send size={19} aria-hidden />}</button></div></div>
     </AttachmentDropZone>
     {error || attachment?.error ? <p role="alert" className="sep-home-composer-error">{error ?? attachment?.error}</p> : null}
     <Dialog.Root open={panel !== null} onOpenChange={open => { if (!open) setPanel(null) }}><Dialog.Portal><Dialog.Overlay className="sep-home-dialog-overlay" />

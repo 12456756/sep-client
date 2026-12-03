@@ -2,13 +2,14 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 
 export interface BrowserWindowController {
+  readonly unavailable?: boolean
   setVisible(visible: boolean): Promise<boolean>
   raiseForHandoff?(): Promise<boolean>
   dispose(): Promise<void>
 }
 
 // Only windows belonging to the dedicated Playwright browser PID are touched.
-// The helper also hides newly opened windows; EOF restores them before exit.
+// The helper also hides newly opened windows. EOF must not reveal them.
 const windowsHelper = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
@@ -26,6 +27,21 @@ public static class SepBrowserWindow {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int index);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+  [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+  [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Area, Work; public uint Flags; }
+
+  static bool PlaceOnScreen(IntPtr window) {
+    const uint defaultToNull = 0, defaultToPrimary = 1;
+    if (MonitorFromWindow(window, defaultToNull) != IntPtr.Zero) return true;
+    var monitor = MonitorFromWindow(GetForegroundWindow(), defaultToPrimary);
+    var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+    const uint moveOnly = 0x0015; // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    return monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) &&
+      SetWindowPos(window, IntPtr.Zero, info.Work.Left, info.Work.Top, 0, 0, moveOnly);
+  }
+
   static bool IsBrowserWindow(IntPtr window, int pid) {
     uint owner; GetWindowThreadProcessId(window, out owner);
     if (owner != pid) return false;
@@ -35,7 +51,7 @@ public static class SepBrowserWindow {
   public static int Apply(int pid, bool visible) {
     int count = 0;
     EnumWindows((window, data) => {
-      if (IsBrowserWindow(window, pid)) {
+      if (IsBrowserWindow(window, pid) && (!visible || PlaceOnScreen(window))) {
         ShowWindow(window, visible ? 9 : 0); count++;
       }
       return true;
@@ -71,27 +87,25 @@ public static class SepBrowserWindow {
 }
 '@
 $visible = $true
-try {
-  [Console]::Out.WriteLine('ready')
-  $line = [Console]::In.ReadLineAsync()
-  while ($true) {
-    if ($line.Wait(100)) {
-      $value = $line.Result
-      if ($null -eq $value) { break }
-      $request = ConvertFrom-Json $value
-      if ($request.raiseForHandoff) {
-        $ok = $visible -and [SepBrowserWindow]::RaiseForHandoff(PID_VALUE)
-      } else {
-        $visible = [bool]$request.visible
-        $count = [SepBrowserWindow]::Apply(PID_VALUE, $visible)
-        $ok = (-not $visible) -or $count -gt 0
-      }
-      [Console]::Out.WriteLine((@{id=$request.id;ok=$ok} | ConvertTo-Json -Compress))
-      $line = [Console]::In.ReadLineAsync()
+[Console]::Out.WriteLine('ready')
+$line = [Console]::In.ReadLineAsync()
+while ($true) {
+  if ($line.Wait(100)) {
+    $value = $line.Result
+    if ($null -eq $value) { break }
+    $request = ConvertFrom-Json $value
+    if ($request.raiseForHandoff) {
+      $ok = $visible -and [SepBrowserWindow]::RaiseForHandoff(PID_VALUE)
+    } else {
+      $visible = [bool]$request.visible
+      $count = [SepBrowserWindow]::Apply(PID_VALUE, $visible)
+      $ok = (-not $visible) -or $count -gt 0
     }
-    if (-not $visible) { [void][SepBrowserWindow]::Apply(PID_VALUE, $false) }
+    [Console]::Out.WriteLine((@{id=$request.id;ok=$ok} | ConvertTo-Json -Compress))
+    $line = [Console]::In.ReadLineAsync()
   }
-} finally { [void][SepBrowserWindow]::Apply(PID_VALUE, $true) }
+  if (-not $visible) { [void][SepBrowserWindow]::Apply(PID_VALUE, $false) }
+}
 `
 
 class WindowsBrowserWindow implements BrowserWindowController {
@@ -134,6 +148,7 @@ class WindowsBrowserWindow implements BrowserWindowController {
     this.child.stdin.end()
   }
 
+  get unavailable(): boolean { return this.failed }
   setVisible(visible: boolean): Promise<boolean> { return this.request({ visible }) }
   raiseForHandoff(): Promise<boolean> { return this.request({ raiseForHandoff: true }) }
 

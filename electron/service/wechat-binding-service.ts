@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DEFAULT_WECHAT_PERMISSION, type WechatConnectorState, type WechatMediaInfo, type WechatMediaKind,
   type WechatPermissionPreset, type WechatScanDisplay, type WechatScanProgress } from '../../src/shared/wechat-connector'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -10,6 +10,7 @@ import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { AppError } from '../errors/app-error'
 import type { WechatIlinkScan } from '../runtime/wechat-ilink'
 import type { WechatMediaFile } from '../runtime/wechat-ilink-media'
+import { WechatOutboundUnavailableError } from '../errors/wechat-outbound-error'
 import { requireScope, type ScopeSource } from './scope-guard'
 import type { WechatChannel, WechatChannelStatus } from './wechat-channel'
 
@@ -22,6 +23,7 @@ interface WechatMediaPort {
 }
 type ChannelHandle = { channel: Pick<WechatChannel, 'start' | 'stop'>; settled(runId: string): Promise<void>; media?: WechatMediaPort;
   sendConversationMedia?(load: (signal: AbortSignal) => Promise<WechatMediaFile>, signal: AbortSignal, runId?: string): Promise<boolean>
+  sendText?(body: string, signal: AbortSignal): Promise<boolean>
   approve?(runId: string, summary: string, signal: AbortSignal): Promise<boolean>
   image?(runId: string, signal: AbortSignal): Promise<WechatConversationTurn['image']> }
 interface Session {
@@ -146,6 +148,30 @@ export class WechatBindingService {
         return file
       }, toolSignal ? AbortSignal.any([combined, toolSignal]) : combined, wechatRunId)
     } }
+  }
+
+  outbound(owner: TaskOwnerScope, signal?: AbortSignal) {
+    const session = this.session, live = session?.live, handle = live?.handle
+    const ready = () => {
+      signal?.throwIfAborted()
+      if (!session || !this.isCurrent(session) || !sameOwner(owner, session.owner)) throw new AppError('AUTH_REQUIRED')
+      if (session.state.status === 'rebind') throw new WechatOutboundUnavailableError('wechat-rebind')
+      if (session.state.status === 'unbound') throw new WechatOutboundUnavailableError('wechat-unbound')
+      if (!live || session.live !== live || !handle?.sendText || !handle.sendConversationMedia || !['online', 'retrying'].includes(session.state.status)) {
+        throw new AppError('INVALID_STATE', { message: '微信连接器当前不可用，请在连接器中检查绑定。' })
+      }
+      return { sendText: handle.sendText, sendMedia: handle.sendConversationMedia }
+    }
+    const withSignal = (toolSignal?: AbortSignal) => AbortSignal.any([...(signal ? [signal] : []), ...(toolSignal ? [toolSignal] : [])])
+    return {
+      recipientKey: live && createHash('sha256').update(live.binding.credentials.senderId).digest('hex'),
+      sendText: async (body: string, toolSignal?: AbortSignal) => ready().sendText(body, withSignal(toolSignal)),
+      send: async (load: (signal: AbortSignal) => Promise<WechatMediaFile>, toolSignal?: AbortSignal) => ready().sendMedia(async transferSignal => {
+        const file = await load(transferSignal)
+        ready()
+        return file
+      }, withSignal(toolSignal)),
+    }
   }
 
   workspaceChange(taskId: string): (selected: WechatWorkspaceLocation | undefined) => Promise<void> {

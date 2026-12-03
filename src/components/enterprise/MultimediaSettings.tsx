@@ -46,6 +46,51 @@ function ProfileDetails({ profile, isDefault }: { profile: MediaProfile | VideoR
   </div>
 }
 
+function MediaQuoteSetting() {
+  const id = useId()
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+  const [revision, setRevision] = useState(0)
+
+  useEffect(() => {
+    let active = true
+    const load = async () => {
+      setBusy(true)
+      setError('')
+      try {
+        const result = await window.electronAPI.mediaQuotePreference({ type: 'get' })
+        if (!result.success || typeof result.data?.enabled !== 'boolean') throw new Error()
+        if (active) setEnabled(result.data.enabled)
+      } catch { if (active) setError('无法读取报价确认设置。') }
+      finally { if (active) setBusy(false) }
+    }
+    void load()
+    return () => { active = false }
+  }, [revision])
+
+  const save = async (next: boolean) => {
+    if (busy || enabled === null) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await window.electronAPI.mediaQuotePreference({ type: 'set', enabled: next })
+      if (!result.success || typeof result.data?.enabled !== 'boolean') throw new Error()
+      setEnabled(result.data.enabled)
+    } catch { setError('无法保存报价确认设置，请重试。') }
+    finally { setBusy(false) }
+  }
+
+  return <div className="ent-multimedia-quote">
+    <label htmlFor={id}>生成前确认预估报价</label>
+    {enabled === null && error
+      ? <button type="button" className="ent-btn" disabled={busy} onClick={() => setRevision(value => value + 1)}>重试</button>
+      : <input id={id} type="checkbox" role="switch" className="ent-multimedia-quote-toggle" checked={enabled === true}
+        disabled={busy || enabled === null} aria-busy={busy} onChange={event => void save(event.target.checked)} />}
+    {error && <p className="ent-profile-error" role="alert">{error}</p>}
+  </div>
+}
+
 export function MultimediaSettings() {
   const id = useId()
   const [directory, setDirectory] = useState<DirectoryState>({ loading: true, employees: [], error: null })
@@ -110,6 +155,7 @@ export function MultimediaSettings() {
       </select>
       <button type="button" className="ent-settings-icon" title="刷新多媒体信息" aria-label="刷新多媒体信息" disabled={loading} onClick={() => setRevision(value => value + 1)}><RefreshCw size={16} className={loading ? 'ent-spin' : undefined} aria-hidden /></button>
     </div>
+    <MediaQuoteSetting />
     <fieldset className="ent-multimedia-switch" aria-label="媒体类型">
       {(['image', 'video'] as const).map(value => { const Icon = value === 'image' ? Image : Film; return <label key={value} className={kind === value ? 'active' : undefined}>
         <input type="radio" name={`${id}-kind`} value={value} checked={kind === value} onChange={() => { setKind(value); setProfileId('') }} /><Icon size={16} aria-hidden /><span>{value === 'image' ? '图片' : '视频'}</span>

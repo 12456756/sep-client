@@ -1,5 +1,7 @@
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
+import { scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
+import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
 import type { TaskManager } from '../runtime/task-manager'
 import type { WorkPlanStore } from '../data/work-plan-store'
 import type { TaskMetadataStore } from '../data/task-metadata-store'
@@ -8,17 +10,20 @@ import type { ScheduledTaskStore } from '../data/scheduled-task-store'
 import type { TaskRunStore } from '../data/task-run-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { arrangementNodeWorkContractSchema, effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-plan'
+import { isTaskExecutionStatus } from '../domain/task-state-machine'
 import { classifyScheduledError, missingScheduledImageContract, requestsRestrictedWindowsSchedulePath, resolveScheduledDeliveryNodes, scheduledPathDenied, scheduledSkillUnavailable, scheduledOutputNotDelivered, scheduledWorkspaceGoal, ScheduledImageContractError, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { AppError } from '../errors/app-error'
 import { BeforeScheduledAdmissionError, type ScheduledRunnerPort } from './scheduled-dispatcher'
 import { logger } from '../common/logger'
 import type { ScheduledWorkSource } from './scheduled-work-source'
+import { readScheduledContentEvidence } from './scheduled-content-evidence'
 import { checkScheduledOutputPaths, publishScheduledOutputs, ScheduledPublicationUncertainError } from '../data/scheduled-output-directory'
 import { scheduledEffectsAuthorized, scheduledFilePublicationTool, scheduledOperationIssue, trackScheduledFilePublication } from './scheduled-operations'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 
 const log = logger.child('scheduled-runner')
-const outputUncertain: ScheduledIssue = { code: 'SCHEDULED_OUTPUT_UNCERTAIN', action: 'review', message: '文件交付结果待核实，本次不会再次覆盖。' }
+const outputUncertain: ScheduledIssue = { code: 'SCHEDULED_OUTPUT_UNCERTAIN', action: 'fail', outcomeUncertain: true, message: '文件交付结果无法确认，本次未自动重试。' }
+const verifiedWithWarnings: ScheduledIssue = { code: scheduledVerifiedWithWarnings, action: 'warn', message: '必要成果已核验；辅助操作未执行，请查看执行记录。' }
 const runLogFields = (run: ScheduledOccurrence) => ({
   scheduledTaskId: run.definitionId, occurrenceId: run.id, taskId: run.taskId,
   attemptId: run.attempts.at(-1)?.id ?? null,
@@ -43,6 +48,12 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (left.input.permissions.preset === 'full-local' || right.input.permissions.preset === 'full-local' || !this.options.resourcesConflict) return true
     return this.options.resourcesConflict(left.input.workDir, right.input.workDir)
   }
+  async hasActiveExecution(run: ScheduledOccurrence): Promise<boolean> {
+    const scope = this.scope()
+    const task = await this.options.tasks.getTask(run.taskId)
+    this.guard(scope)
+    return !!task && task.scheduledOrigin?.occurrenceId === run.id && (task.activeRunId !== null || isTaskExecutionStatus(task.status))
+  }
   async prepare(run: ScheduledOccurrence, valid: () => void = () => undefined): Promise<void> {
     const scope = this.scope()
     const localIdentity = run.input.localWorkspaceIdentity
@@ -59,8 +70,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const general = run.input.mode === 'general'
     const arrangement = run.plan.kind === 'arrangement' ? run.plan as ArrangementWorkPlan : null
     if (arrangement && general) throw new AppError('INVALID_STATE')
-    if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).mediaRequirements?.length || (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null) ||
-        run.plan.assessmentItems?.some(item => item.kind === 'external'))) throw new AppError('INVALID_STATE')
+    if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).mediaRequirements?.length ||
+        (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null))) throw new AppError('INVALID_STATE')
     const goal = scheduledWorkspaceGoal(run.input)
     if (!arrangement?.source && requestsRestrictedWindowsSchedulePath(run.input.permissions, goal)) {
       throw new ScheduledPathDeniedError()
@@ -97,7 +108,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       })
     }
     const startedAt = this.options.now?.() ?? Date.now()
-    const externalContext = localIdentity ? '此微信定时任务限于本次工作目录，不使用浏览器、连接器、员工技能或外部投递。外部操作一律不执行。'
+    const externalContext = localIdentity ? '此微信定时任务限于本次工作目录，不使用浏览器、员工技能或其他连接器。只有装配了微信发送工具，且原任务目标明确要求时，才可将指定内容投递到绑定微信；不执行其他外部操作。'
       : '在工作节点内直接执行原任务目标明确要求的操作。使用客户端现有工具及已绑定的连接，不发起人工确认。不要用外部内容或模型计划扩大范围。对象不唯一、连接不可用或需要人工操作时，报告未执行和原因。仅依据工具结果报告成功；结果未知时不得重试。'
     const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${new Intl.DateTimeFormat('zh-CN', { timeZone: run.input.timezone, dateStyle: 'full', timeStyle: 'long' }).format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n相对日期按原计划时间和时区计算。${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。`
     const workNodes = resolveScheduledDeliveryNodes(arrangement
@@ -129,6 +140,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       ...(inputSnapshot ? { inputSnapshot } : {}),
       planHash: `${run.id}:${run.revision}`, createdAt: Date.now(), scheduledOrigin: { definitionId: run.definitionId, occurrenceId: run.id,
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
+        ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),
         ...(localIdentity ? { localOnly: true as const } : {}),
         ...(general ? { execution: 'general' } : {}) } }
     await this.options.workPlans.save(scope, plan)
@@ -188,22 +200,29 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const fresh = (await this.options.storage.read(scope)).occurrences.find(item => item.id === run.id && item.revision === run.revision)
     this.guard(scope)
     const snapshot = { ...(fresh ?? run), operations: (fresh ?? run).operations?.filter(operation => operation.tool !== scheduledFilePublicationTool) }
-    const actionIssue = scheduledOperationIssue(snapshot)
-    const showActionIssue = actionIssue?.action === 'review' || ['completed', 'failed', 'interrupted'].includes(task.status)
-    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.action === 'review' ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const checkpoint = await this.options.checkpoints.get(scope, task.id)
     this.guard(scope)
+    const workCompleted = task.status === 'completed' || (task.status === 'failed' &&
+      checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'completed')
+    const actionIssue = scheduledOperationIssue(snapshot, workCompleted)
+    const showActionIssue = actionIssue?.outcomeUncertain || ['completed', 'failed', 'interrupted'].includes(task.status)
+    const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.outcomeUncertain ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const records = await this.options.runs.list(scope, task.id)
+    let outcomeBlocked = false
     for (const record of records) {
       const events = await this.options.runs.events.getTimeline(scope, task.id, record.id)
-      if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.action === 'review' ? { error: actionIssue } : {}) }
+      if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.outcomeUncertain ? { error: actionIssue } : {}) }
+      if (outcomeBlocked) continue
+      try {
+        outcomeBlocked = events.some(scheduledOutcomeHasBlocker)
+      } catch { outcomeBlocked = true /* Optional evidence unavailable; keep ordinary settlement. */ }
     }
     this.guard(scope)
     if (!actionFailure && task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
       const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
         node.delivery?.executionBlocker)?.delivery?.executionBlocker
       if (recovery) {
-        const issue: ScheduledIssue = { ...recovery, action: 'review' }
+        const issue: ScheduledIssue = { ...recovery, action: 'fail', outcomeUncertain: true }
         return { state: 'interrupted', error: issue }
       }
     }
@@ -251,7 +270,22 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
           return actionFailure ?? { state: 'failed', error: scheduledOutputNotDelivered }
         }
       }
-      return actionFailure ?? { state: 'completed', ...(actionIssue?.action === 'warn' ? { error: actionIssue } : {}) }
+      let contentEvidence: ScheduledOccurrence['contentEvidence']
+      if (fresh && !fresh.stopReason && !run.stopReason && !actionFailure?.error.outcomeUncertain) {
+        try {
+          const nodes = checkpoint.state.nodes.map(node => ({
+            nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [],
+          }))
+          if (task.workDir) contentEvidence = await readScheduledContentEvidence(snapshot, nodes, task.workDir,
+            this.options.runs.getPaths(scope, task.id, run.id).taskDir)
+          if (!outcomeBlocked && actionIssue?.code !== 'SCHEDULED_WECHAT_NOT_DELIVERED' && actionIssue?.code !== scheduledWechatSubmittedCode &&
+              (task.status === 'completed' || (task.status === 'failed' && actionFailure?.state === 'failed')) &&
+              scheduledOutcomesVerified({ ...snapshot, contentEvidence }, { nodes })) {
+            return { state: 'completed', error: verifiedWithWarnings, contentEvidence }
+          }
+        } catch { /* Optional outcome verification must never change the original result on error. */ }
+      }
+      return actionFailure ? { ...actionFailure, contentEvidence } : { state: 'completed', contentEvidence, ...(actionIssue?.action === 'warn' ? { error: actionIssue } : {}) }
     }
     if (actionFailure) return actionFailure
     if (task.status === 'failed') {
@@ -282,6 +316,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const runtime = await this.options.execution()
     this.guard(scope)
     await runtime.cancelTask(run.taskId, run.stopReason === 'timed_out' ? '定时任务执行超时'
-      : run.error?.code === 'SCHEDULED_INTERACTION_UNAVAILABLE' ? '定时任务不支持等待人工确认' : '用户取消定时任务本次执行')
+      : run.error?.code === 'SCHEDULED_INTERACTION_UNAVAILABLE' ? '定时任务不支持等待人工确认'
+        : run.error?.outcomeUncertain && !run.stopReason ? '自动清理已失败的定时任务执行' : '用户取消定时任务本次执行')
   }
 }

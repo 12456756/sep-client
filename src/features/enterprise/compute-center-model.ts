@@ -1,5 +1,22 @@
+import { z } from 'zod'
 import type { ComputeAllowance, ComputeBreakdownDays, ComputeUsageBreakdown, PersonalWallet } from '../../shared/compute-credit-contracts'
 import { computeBreakdownRowSchema, type ComputeBreakdownRow } from '../../shared/compute-credit-contracts'
+
+const computeTimestampSchema = z.iso.datetime({ offset: true })
+const computeTimestampFormat = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
+
+export function formatComputeTimestamp(value: string | null | undefined): string {
+  const parsed = computeTimestampSchema.safeParse(value)
+  if (!parsed.success) return '—'
+  const timestamp = Date.parse(parsed.data)
+  if (!Number.isFinite(timestamp)) return '—'
+  const parts = computeTimestampFormat.formatToParts(timestamp)
+  const part = (name: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === name)?.value
+  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')}`
+}
 
 export interface ComputeTrendPoint {
   label: string

@@ -9,6 +9,7 @@
 export const INVOKE_CHANNELS = {
   MARKETPLACE_OPEN: 'marketplace:open',
   MULTIMEDIA_GET_SETTINGS: 'multimedia:get-settings',
+  MULTIMEDIA_QUOTE_PREFERENCE: 'multimedia:quote-preference',
   SKILL_IMPORT_STATE: 'skill-import:state',
   SKILL_IMPORT_CONSENT: 'skill-import:consent',
   SKILL_IMPORT_SELECT_ROOT: 'skill-import:select-root',
@@ -37,7 +38,6 @@ export const INVOKE_CHANNELS = {
   SCHEDULE_DELETE: 'schedule:delete',
   SCHEDULE_CHECK: 'schedule:check',
   SCHEDULE_RETRY_FAILED: 'schedule:retry-failed',
-  SCHEDULE_ACKNOWLEDGE: 'schedule:acknowledge',
   SCHEDULE_CANCEL: 'schedule:cancel',
   SCHEDULE_RESUME_SCHEDULER: 'schedule:resume-scheduler',
   ATTACHMENT_BEGIN: 'attachment:begin',

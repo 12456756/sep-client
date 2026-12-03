@@ -106,6 +106,25 @@ async function fixture(t: TestContext) {
     failNextStart() { rejectStart = true } }
 }
 
+test('account text requires the first inbound context, uses the bound recipient, and expires on -14', async t => {
+  const f = await fixture(t)
+  const signal = new AbortController().signal
+  const initial = f.newService()
+  await assert.rejects(initial.sendText('hello', signal), { reason: 'wechat-no-context' })
+  assert.equal(f.sends.length, 0)
+  assert.equal(await initial.step(), 'received')
+  initial.stop()
+  const service = f.newService()
+  assert.equal(await service.sendText('hello', signal), true)
+  assert.deepEqual(f.sends.map(value => (value as { to_user_id: string }).to_user_id), [binding.senderId])
+  assert.match(JSON.stringify(f.sends[0]), /integrated-example-context-token/)
+  f.setSend(async () => Response.json({ ret: -14 }))
+  await assert.rejects(service.sendText('expired', signal), /重新扫码/)
+  await assert.rejects(service.sendText('again', signal), /重新扫码/)
+  assert.equal(f.sends.length, 2)
+  assert.equal((await f.journal.read(owner))?.status, 'rebind')
+})
+
 test('encrypted inbox, real conversation queue and persisted final reply survive channel restart and redelivery', async t => {
   const f = await fixture(t)
   let service = f.newService()
@@ -191,7 +210,7 @@ test('desktop send uploads directly with the bound context and is fenced by bind
     async sendMedia(ctx, file, _clientId, signal) { signal.throwIfAborted(); calls.push({ ctx, file }) },
   } })
   const file = inspectWechatMedia('file', Buffer.from('fixture'), 'fixture.txt')
-  await assert.rejects(service.sendMedia(async () => { assert.fail('must establish context first') }), /先在微信/)
+  await assert.rejects(service.sendMedia(async () => { assert.fail('must establish context first') }), { reason: 'wechat-no-context' })
   assert.equal(await service.step(), 'received')
   assert.equal(await service.sendMedia(async () => file), true)
   const expected = [{ ctx: { id: incoming.message_id, botId: binding.botId, senderId: binding.senderId, token: incoming.context_token }, file }]

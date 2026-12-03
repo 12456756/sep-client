@@ -1,6 +1,7 @@
 import { localMediaMaxClips, localMediaTimeline, type LocalMediaCompose, type LocalMediaTimelineClip } from '../domain/local-media-tools'
+import { localMotionFps, resolveLocalMotionOverlay } from '../domain/local-motion-layers'
 
-export const compositionFps = 30
+export const compositionFps = localMotionFps
 export const compositionInputLimits = ['-threads', '2', '-max_pixels', '33554432']
 const sampleRate = 48000
 const samplesPerFrame = sampleRate / compositionFps
@@ -8,11 +9,12 @@ const frames = (seconds: number) => Math.round(seconds * compositionFps)
 const seconds = (count: number) => count / compositionFps
 const time = (count: number) => seconds(count).toFixed(6)
 export const compositionLoudness = 'loudnorm=I=-16:TP=-1.5:LRA=11'
+export const narrationFitError = '旁白超出成片时长或时长未知，请调整入点或先剪短旁白。'
 
 interface Source {
   name: string
   video?: { index: number; duration?: number; width?: number; height?: number }
-  audio?: { index: number }
+  audio?: { index: number; duration?: number }
   duration?: number
 }
 type ResolvedClip = { frames: number; videoIndex: number; name: string } & (Extract<LocalMediaTimelineClip, { kind: 'image' }> |
@@ -23,6 +25,7 @@ type ResolvedClip = { frames: number; videoIndex: number; name: string } & (Extr
 export function compositionInputs(op: LocalMediaCompose) {
   return [...localMediaTimeline(op).map(clip => ({ id: clip.attachmentId, kind: clip.kind, role: 'clip' as const })),
     ...(op.music ? [{ id: op.music.attachmentId, kind: 'audio' as const, role: 'music' as const }] : []),
+    ...(op.narration ? [{ id: op.narration.attachmentId, kind: 'audio' as const, role: 'narration' as const }] : []),
     ...(op.watermark ? [{ id: op.watermark.attachmentId, kind: 'image' as const, role: 'watermark' as const }] : []),
     ...(op.pip ? [{ id: op.pip.attachmentId, kind: 'video' as const, role: 'pip' as const }] : [])]
 }
@@ -66,11 +69,24 @@ export function resolveComposition(op: LocalMediaCompose, sources: readonly Sour
   const musicSource = op.music ? sources[inputIndex++] : undefined
   if (op.music && !musicSource?.audio) throw new Error('所选配乐没有可处理的音轨。')
   const music = op.music && musicSource?.audio ? { name: musicSource.name, input: musicInput, index: musicSource.audio.index, volume: op.music.volume ?? 0.2 } : undefined
+  const narrationInput = inputIndex
+  const narrationSource = op.narration ? sources[inputIndex++] : undefined
+  if (op.narration && !narrationSource?.audio) throw new Error('所选旁白没有可处理的音轨。')
+  const narration = op.narration && narrationSource?.audio ? {
+    name: narrationSource.name, input: narrationInput, index: narrationSource.audio.index,
+    atMs: op.narration.atMs ?? 0, volume: op.narration.volume ?? 1,
+    duration: narrationSource.audio.duration ?? narrationSource.duration ?? 0,
+  } : undefined
+  if (narration && (narration.duration <= 0 || narration.atMs / 1000 >= seconds(total) ||
+    narration.atMs / 1000 + narration.duration > seconds(total) + 0.001)) {
+    throw new Error(narrationFitError)
+  }
   const audio = { denoise: op.audio?.denoise === true, normalize: op.audio?.normalize === true, duckMusic: op.audio?.duckMusic === true }
   const hasVoiceTrack = clips.some(clip => clip.kind === 'video' && clip.audioIndex !== undefined && clip.volume !== 0)
-  if ((audio.denoise || audio.duckMusic) && !hasVoiceTrack) throw new Error('人声降噪或自动压低配乐需要至少一个保留原声的片段。')
+  if (audio.denoise && !hasVoiceTrack) throw new Error('原声降噪需要至少一个保留原声的片段。')
+  if (audio.duckMusic && !hasVoiceTrack && !narration?.volume) throw new Error('自动压低配乐需要原声或旁白音轨。')
   if (audio.duckMusic && (!music || music.volume === 0)) throw new Error('自动压低配乐需要启用配乐。')
-  if (audio.normalize && !hasVoiceTrack && !music?.volume) throw new Error('响度统一需要可处理的音轨。')
+  if (audio.normalize && !hasVoiceTrack && !music?.volume && !narration?.volume) throw new Error('响度统一需要可处理的音轨。')
   const overlaySource = (input: number) => {
     const asset = sources[input]
     if (!asset?.video?.width || !asset.video.height) throw new Error('叠加素材没有可处理的画面。')
@@ -86,6 +102,7 @@ export function resolveComposition(op: LocalMediaCompose, sources: readonly Sour
     pictureInPicture.atFrame + pictureInPicture.frames > total)) {
     throw new Error('画中画片段超出原素材或成片时长，请调整起止时间。')
   }
+  const motionOverlay = op.motionLayers && resolveLocalMotionOverlay(op.motionLayers, width, height, total)
   const summary = { aspect, resolution, durationSeconds: seconds(total),
     clips: clips.map((clip, i) => ({ name: clip.name, durationSeconds: seconds(clip.frames),
       ...(i === 0 && op.intro ? { role: 'intro' } : i === clips.length - 1 && op.outro ? { role: 'outro' } : {}),
@@ -94,17 +111,29 @@ export function resolveComposition(op: LocalMediaCompose, sources: readonly Sour
         ...(clip.speed !== 1 ? { speed: clip.speed } : {}), ...(clip.freezeFrames ? { freeze: seconds(clip.freezeFrames) } : {}) } : { motion: clip.motion }) })),
     transitions: overlaps.map(seconds), fadeIn: seconds(fadeIn), fadeOut: seconds(fadeOut),
     ...(music ? { music: { name: music.name, volume: music.volume } } : {}),
+    ...(narration ? { narration: { name: narration.name, atMs: narration.atMs, durationSeconds: narration.duration, volume: narration.volume } } : {}),
     ...(watermark ? { watermark: { name: watermark.name, position: watermark.position, size: watermark.size, opacity: watermark.opacity } } : {}),
     ...(pictureInPicture ? { pip: { name: pictureInPicture.name, position: pictureInPicture.position, size: pictureInPicture.size,
       at: seconds(pictureInPicture.atFrame), start: pictureInPicture.start, end: pictureInPicture.end } } : {}),
     ...(audio.denoise || audio.normalize || audio.duckMusic ? { audio } : {}),
+    ...(motionOverlay && { motionLayers: motionOverlay.layers.map(({ id, kind, startFrame, endFrame }) => ({
+      id, kind, startMs: Math.round(seconds(startFrame) * 1000), endMs: Math.round(seconds(endFrame) * 1000),
+    })) }),
   }
-  return { clips, width, height, total, overlaps, fadeIn, fadeOut, music, audio, watermark, pip: pictureInPicture, summary }
+  return { clips, width, height, total, overlaps, fadeIn, fadeOut, music, narration, audio, watermark, pip: pictureInPicture, motionOverlay, summary }
 }
 
 type Composition = ReturnType<typeof resolveComposition>
 
-export function compositionFilters({ clips, width, height, total, overlaps, fadeIn, fadeOut, music, audio: effects, watermark, pip }: Composition): string {
+export function narrationLengthCheck({ total, narration }: Composition) {
+  if (!narration) return undefined
+  const limit = total * samplesPerFrame - narration.atMs * (sampleRate / 1000)
+  return { input: narration.input, index: narration.index, sampleRate, limit,
+    filter: `aresample=${sampleRate},atrim=end_sample=${limit + 1},asetpts=N/SR/TB` }
+}
+
+export function compositionFilters({ clips, width, height, total, overlaps, fadeIn, fadeOut, music, narration, audio: effects, watermark, pip }: Composition,
+  motionInput?: number): string {
   const crop = (w: number, h: number) => `crop=w='min(iw,max(1,ih*${w}/${h}/if(gt(sar,0),sar,1)))':` +
     `h='min(ih,max(1,iw*if(gt(sar,0),sar,1)*${h}/${w}))':exact=1,scale=${w}:${h},setsar=1`
   const pad = `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,` +
@@ -157,6 +186,13 @@ export function compositionFilters({ clips, width, height, total, overlaps, fade
     audio = `ajoin${i}`
     elapsed += clips[i].frames - overlap
   }
+  if (narration) {
+    const delay = narration.atMs * (sampleRate / 1000)
+    filters.push(`[${narration.input}:${narration.index}]aresample=${sampleRate},${audioFormat},asetpts=N/SR/TB,volume=${narration.volume},` +
+      `adelay=delays=${delay}S:all=1,apad=whole_len=${total * samplesPerFrame},atrim=end_sample=${total * samplesPerFrame}[narration]`)
+    filters.push(`[${audio}][narration]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[withNarration]`)
+    audio = 'withNarration'
+  }
   if (music) {
     filters.push(`[${music.input}:${music.index}]aresample=${sampleRate}:async=1:first_pts=0,${audioFormat},volume=${music.volume},` +
       `apad=whole_len=${total * samplesPerFrame},atrim=end_sample=${total * samplesPerFrame},asetpts=N/SR/TB[bed]`)
@@ -183,6 +219,11 @@ export function compositionFilters({ clips, width, height, total, overlaps, fade
       `format=rgba,colorchannelmixer=aa=${watermark.opacity},format=yuva420p[logo]`)
     filters.push(`[${video}][logo]overlay=${place(watermark.position)}[branded]`)
     video = 'branded'
+  }
+  if (motionInput !== undefined) {
+    filters.push(`[${motionInput}:v:0]scale=${width}:${height},setsar=1,format=yuva420p,${videoClock}[motion]`)
+    filters.push(`[${video}][motion]overlay=alpha=straight:eof_action=pass:repeatlast=0[withmotion]`)
+    video = 'withmotion'
   }
   const vf = [fadeIn && `fade=t=in:s=0:n=${fadeIn}`, fadeOut && `fade=t=out:s=${total - fadeOut}:n=${Math.max(1, fadeOut - 1)}`].filter(Boolean)
   const af = [fadeIn && `afade=t=in:ss=0:ns=${fadeIn * samplesPerFrame}`,

@@ -2,6 +2,7 @@ import type { FeedbackOperation } from '../../src/shared/arrangement-feedback'
 import type { ErrorCode } from './error-codes'
 import { AppError } from './app-error'
 import { MEDIA_BUSINESS_MESSAGES } from '../../src/shared/media-feedback'
+import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 
 // Only exact, locally owned reasons may become user-visible business messages.
 const reasons: Readonly<Record<string, string>> = {
@@ -48,8 +49,11 @@ const reasons: Readonly<Record<string, string>> = {
   '对话成果文件已更新，请重新打开预览。': '文件在预览期间发生变化，请重新打开预览。',
 }
 
+const scheduledRetryReasons = new Set<string>(Object.values(scheduledRetryMessages))
+
 export function workFeedbackMessage(error: unknown, operation: FeedbackOperation, code?: ErrorCode): string | null {
   if (!operation.startsWith('work') && !operation.startsWith('image') && !operation.startsWith('video') && operation !== 'documentPreview') return null
+  if (operation === 'workRetry' && error instanceof AppError && scheduledRetryReasons.has(error.userMessage)) return error.userMessage
   if (error instanceof AppError && Object.hasOwn(reasons, error.userMessage)) return reasons[error.userMessage]
   const messages: Partial<Record<ErrorCode, string>> = {
     CONVERSATION_QUEUE_FULL: '任务队列已经满了',

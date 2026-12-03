@@ -20,14 +20,16 @@ const recoveryMode = z.enum(['strict', 'confirm_rebuild', 'auto_rebuild_from_tas
 const continueInput = z.object({
   messageId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   taskId: z.string().min(1),
-  prompt: z.string().trim().min(1),
+  prompt: z.string().trim(),
   recoveryMode: recoveryMode.optional(),
   confirmRecovery: z.boolean().optional(),
+  approveConversationFullFileAccess: z.literal(true).optional(),
   attachmentSessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
   attachmentRefs: z.array(attachmentRefSchema).max(attachmentImportLimits.maxFiles).optional(),
   knowledge: knowledgeSelectionSchema.optional(),
   scheduleDraftAction: conversationScheduleDraftActionSchema.optional(),
-}).refine(input => !input.scheduleDraftAction || (!input.attachmentRefs?.length && input.prompt === conversationScheduleDraftActionText(input.scheduleDraftAction)))
+}).refine(input => input.attachmentRefs?.length ? !!input.attachmentSessionId : !!input.prompt)
+  .refine(input => !input.scheduleDraftAction || (!input.attachmentRefs?.length && input.prompt === conversationScheduleDraftActionText(input.scheduleDraftAction)))
 
 const switchEmployeeInput = z.union([
   z.object({ taskId: z.string().min(1), kind: z.literal('general'), modelId: z.string().trim().min(1) }).strict(),
@@ -54,13 +56,14 @@ export const conversationRoutes = [
       attachmentRefs: input.attachmentRefs,
       recoveryMode: input.recoveryMode,
       confirmRecovery: input.confirmRecovery === true,
+      ...(input.approveConversationFullFileAccess ? { approveConversationFullFileAccess: true as const } : {}),
       ...(input.scheduleDraftAction ? { scheduleDraftAction: input.scheduleDraftAction } : {}),
       ...(input.knowledge ? { knowledge: input.knowledge } : {}),
       ...(input.attachmentSessionId ? { attachmentSessionId: input.attachmentSessionId } : {}),
       ...(input.attachmentRefs ? { attachmentRefs: input.attachmentRefs } : {}),
     })
     return { success: true, queued: result.queued }
-  }, { invalidMessage: '需要有效的任务与消息内容。' }),
+  }, { trustedMainFrame: true, invalidMessage: '需要有效的任务与消息内容。' }),
 
   route(INVOKE_CHANNELS.CONVERSATION_QUEUE, conversationQueueInputSchema, async (ctx, input) => ({
     success: true, queue: await ctx.conversations.queue(input),

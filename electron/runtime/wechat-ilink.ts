@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
+import { logger } from '../common/logger'
 import { wechatBotToken as botToken, wechatChannelVersion as channelVersion, wechatContextToken as contextToken, wechatCursor as cursor,
   wechatIlinkCredentials as binding, wechatLocalId as clientMessageId, wechatMessageId as messageId,
   wechatPeerId as peerId, wechatMediaReference, wechatReplyContext, wechatText as text, type WechatMediaReference, type WechatReplyContext } from '../domain/wechat-inbox'
@@ -9,6 +10,7 @@ const ORIGIN = 'https://ilinkai.weixin.qq.com'
 const MAX_RESPONSE_BYTES = 512 * 1024
 const MAX_POLL_MS = 60_000
 const MIN_POLL_MS = 5_000
+const log = logger.child('wechat-ilink')
 
 const apiStatus = z.object({ ret: z.number().int().optional(), errcode: z.number().int().optional() })
 const updates = apiStatus.extend({
@@ -262,6 +264,8 @@ export class WechatIlink {
     checkStatus(raw)
     const ack = validate(sent, raw, 'response_invalid')
     if (ack.ret !== 0 && ack.message_id === undefined) throw new WechatIlinkError('response_invalid')
+    log.info('WeChat send request accepted', { itemType: 'type' in item && typeof item.type === 'number' ? item.type : undefined,
+      serverMessageIdReturned: ack.message_id !== undefined })
     return ack.message_id
   }
 

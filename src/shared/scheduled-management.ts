@@ -69,7 +69,6 @@ export const scheduleManagementSchemas = {
   cancel_scheduled_creation: creation,
   delete_scheduled_creation: creation,
   resume_scheduled_run: run,
-  acknowledge_scheduled_run_review: run,
   cancel_scheduled_run: run,
   resume_scheduled_scheduler: z.strictObject({}),
 } as const
@@ -86,6 +85,7 @@ export const scheduleManagementApprovalSchema = z.object({
   timezone: z.string().min(1).max(128).refine(value => { try { new Intl.DateTimeFormat('en', { timeZone: value }); return true } catch { return false } }),
   newTitle: title.optional(),
   newGoal: goal.optional(),
+  delivery: z.string().max(4500).optional(),
   newTime: z.object({ firstRunAt: z.number().int().positive(), recurrence: recurrenceSchema }).strict().optional(),
 }).strict()
 export type ScheduleManagementApproval = z.infer<typeof scheduleManagementApprovalSchema>

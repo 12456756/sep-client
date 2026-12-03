@@ -36,6 +36,9 @@ void app.whenReady().then(async () => {
     { id: 'document', path: 'brief.md', format: 'md', bytes: Buffer.from('# Product brief\nAccepted final file.') },
   ]
   await Promise.all(files.map(file => writeFile(join(workspace, file.path), file.bytes)))
+  const motionPath = 'motion-preview.mp4'
+  const motionFixture = process.env.SEP_RESULT_TEST_MOTION_VIDEO
+  await writeFile(join(workspace, motionPath), motionFixture ? await readFile(motionFixture) : files[1]!.bytes)
   const scopeSource = { currentScope: () => scope }
   const archive = new ResultArchiveService(new ResultArchiveStore(root), scopeSource, () => root, () => 0)
   const generated = join(root, 'generated')
@@ -73,8 +76,11 @@ void app.whenReady().then(async () => {
     status: 'completed', createdAt: 1, startedAt: 1, completedAt: 2, error: null, logs: [], files: [],
     ownerId: owner.memberId, ownerEnterpriseId: owner.enterpriseId, subscriptionId: 'sub', activeRunId: null,
     workType: { state: 'resolved', kind: 'arrangement' } }
-  const store = new ResultFileStore(root, new DocumentPreviewStore(root, plans, checkpoints), async taskId => taskId === 'conversation-test'
-    ? { ...task, id: taskId, workType: { state: 'resolved', kind: 'conversation' } } : task, new MediaStore(root), new VideoStore(root, undefined, generatedMedia))
+  const store = new ResultFileStore(root, new DocumentPreviewStore(root, plans, checkpoints), async taskId => {
+    if (taskId === 'conversation-motion-test' || taskId === 'conversation-test') return { ...task, id: taskId,
+      files: taskId === 'conversation-motion-test' ? [motionPath] : [], workType: { state: 'resolved', kind: 'conversation' } }
+    return task
+  }, new MediaStore(root), new VideoStore(root, undefined, generatedMedia))
   const service = new ResultFileService({
     scope: scopeSource, store, archive,
     reveal: path => { revealed.push(path) },

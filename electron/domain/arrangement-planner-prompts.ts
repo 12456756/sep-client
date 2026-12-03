@@ -350,6 +350,7 @@ candidateMatches 中每项结构：
 ## 结构化媒体规格与来源
 
 - requiredSpec 保存用户明确规格，proposedSpec 保存模型按用途提出的规格；两者是对象，不能将用户要求降为 preferred，同字段冲突保留 requiredSpec。用户未指定时不能照抄 Profile 默认值或能力数组首项，不预设比例、秒数、分辨率、帧率或格式白名单。
+- 用户要求口播、旁白或配音时，为每个需要口播的生成片段分别设置 requiredSpec.audio: true 和 parameterSources.audio: 'user'，不要降为 proposedSpec 或 preferred；明确要求片段无声时填 false，来源同样为 user。仅有字幕要求不决定音频规格。同一成片的口播和无声要求冲突且无法从上下文消除时，先请用户确认。用户提供的逐字稿、屏幕字幕和时间点分开保留在对应节点的 instruction 中；分段生成时明确每段对应的台词与字幕，使用从该段 00:00 起算的时间点。
 - 未决定的字段省略，不能用 null、空字符串或字符串数字占位；关键歧义应询问用户，不能当作找不到员工。提供任一规格对象或 parameterSources 时，必须同时提供正安全整数 specRevision。
 - 图片生成规格只填写 width、height、aspectRatio、size、quality、count；需要确定 size 或完整的 width/height，以及 count 和 quality。图片交付格式记录在交付要求中，不因 .png 路径填写 outputFormat；用户明确要求由上游指定原生格式时，在任务指令中保留该要求，不承诺通道支持。视频规格只允许 width、height、aspectRatio、durationSeconds、resolution、frameRate、audio、outputFormat。
 - width、height、图片 count 及视频 durationSeconds 必须是正整数且不超过安全整数范围；frameRate 是有限正数，audio 是布尔值。preferred.durationSeconds 是历史正数偏好，不能替代用户明确的整数秒数规格。

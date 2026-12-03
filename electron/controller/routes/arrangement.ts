@@ -204,8 +204,8 @@ export const arrangementRoutes = [
     success: true,
     ...(await ctx.arrangements.confirmDraft(input.draftId, input.expectedRevision, input.idempotencyKey)),
   })),
-  route(INVOKE_CHANNELS.ARRANGE_CONFIRM_AND_START, confirmInput.extend({ fullFileAccess: z.literal(true).optional() }), async (ctx, input) => {
-    const result = await ctx.arrangements.confirmAndStart(input.draftId, input.expectedRevision, input.idempotencyKey, input.fullFileAccess)
+  route(INVOKE_CHANNELS.ARRANGE_CONFIRM_AND_START, confirmInput.extend({ fullFileAccess: z.literal(true).optional(), approveConversationFullFileAccess: z.literal(true).optional() }), async (ctx, input) => {
+    const result = await ctx.arrangements.confirmAndStart(input.draftId, input.expectedRevision, input.idempotencyKey, input.fullFileAccess, input.approveConversationFullFileAccess)
     return { success: true, ...result, task: await ctx.tasks.get(result.plan.id) }
   }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.ARRANGE_PLAN_DRAFT, planInput, async (ctx, input) => ({

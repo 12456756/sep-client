@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FileText, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import type { ScheduledWorkPlan, ScheduledDefinition, ScheduledOccurrence } from '../../../shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage } from '../../../shared/scheduled-tasks'
+import { describeScheduledWechatIntent, previewScheduledWechatIntent } from '../../../shared/scheduled-wechat-delivery'
 import { isManualRetryStatus, manualRetryRestriction, scheduledRunRecordedAt, scheduledTaskState } from '../../../shared/scheduled-task-state'
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
@@ -23,6 +24,10 @@ function RunStatus({ run }: { run: ScheduledOccurrence }) {
   return <span className={`ent-sch-status ${tone}`}>{label}</span>
 }
 
+function manualRunSuffix(run: ScheduledOccurrence): string {
+  return run.manualRetry?.kind === 'rerun' ? ' · 重新执行' : run.manualRetry ? ' · 手动重试' : ''
+}
+
 export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: { definition: ScheduledDefinition; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; onDelete(definition: ScheduledDefinition): void }) {
   const route = workspace.route.name === 'scheduled' ? workspace.route : { name: 'scheduled' as const }
   const tab = route.view === 'configuration' ? 'configuration' : 'history'
@@ -30,19 +35,20 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const selection = JSON.stringify([route.view, route.taskId, route.runId])
   const latestSelection = useRef(selection)
   useEffect(() => { latestSelection.current = selection }, [selection])
-  const [confirming, setConfirming] = useState<'review' | 'cancel' | null>(null)
   const [confirmedRun, setConfirmedRun] = useState<string | null>(null)
   const confirmationRef = useRef<HTMLDivElement>(null)
   const runListRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (!confirming) return
+    if (!confirmedRun) return
     confirmationRef.current?.focus({ preventScroll: true })
     confirmationRef.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
-  }, [confirming])
+  }, [confirmedRun])
 
   const employee = workspace.myEmployees.find(item => item.id === definition.input.subscriptionId)
   const local = definition.input.mode === 'empty-text', general = definition.input.mode === 'general'
+  const wechatPreview = local ? {} : previewScheduledWechatIntent(definition.input.goal)
+  const wechatIntent = definition.wechatIntent ?? wechatPreview.intent
   const executor = local ? '旧版空白文本动作' : general ? '通用助手' : definition.input.mode === 'auto' ? '自动编排' : employee?.name ?? '员工暂不可用'
   const filename = definition.input.emptyText?.naming === 'fixed' ? definition.input.emptyText.filename
     : definition.input.emptyText?.naming === 'started' ? 'yyyyMMdd-HHmm.txt（启动时间）' : 'yyyyMMdd-HHmm.txt（计划时间）'
@@ -57,7 +63,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const topRetryId = selected?.manualRetry && selected.id === runs[0]?.id ? selected.id : null
   useEffect(() => { if (topRetryId && runListRef.current) runListRef.current.scrollTop = 0 }, [tab, topRetryId])
   const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)
-  const retried = selected && runs.find(run => run.manualRetry?.sourceRunId === selected.id)
+  const retried = selected && runs.find(run => run.manualRetry?.sourceRunId === selected.id && run.manualRetry.kind !== 'rerun')
+  const actions = selected ? runActions(selected) : []
   const retryableRun = !definition.deleted && selected && isManualRetryStatus(selected.status) ? selected : undefined
   const retryReason = retryableRun ? busyReason ?? manualRetryRestriction(retryableRun)
     ?? (model.data?.schedulerState !== 'running' ? '请先恢复调度器。' : undefined) : undefined
@@ -65,9 +72,9 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const showActions = tab === 'configuration' && !creation && !definition.deleted
   const canConfirm = showActions && status.group === 'disabled' && canResumeSchedule(definition, seenTime)
   const commandError = command?.action !== 'save' && route.view !== 'edit' ? command?.error : undefined
-  const goTab = (view: 'configuration' | 'history') => { setConfirming(null); workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view, runId: route.runId }) }
+  const goTab = (view: 'configuration' | 'history') => { setConfirmedRun(null); workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view, runId: route.runId }) }
   const openWork = (run: ScheduledOccurrence) => workspace.navigate({ name: 'work', workId: run.taskId })
-  const openRun = (id: string) => { setConfirming(null); workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'history', runId: id }) }
+  const openRun = (id: string) => { setConfirmedRun(null); workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'history', runId: id }) }
   const retryRun = async (run: ScheduledOccurrence) => {
     const feedback = capture()
     const result = await model.retry(run)
@@ -80,9 +87,9 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   }
   const perform = async () => {
     const run = runs.find(item => item.id === confirmedRun)
-    if (!run || !confirming) return
-    const result = confirming === 'review' ? await model.acknowledge(run) : await model.cancel(run)
-    if (result?.success) { setConfirming(null); setConfirmedRun(null) }
+    if (!run || !runActions(run).includes('cancel')) { setConfirmedRun(null); return }
+    const result = await model.cancel(run)
+    if (result?.success) setConfirmedRun(null)
   }
 
   return <div className="ent-sch-detail">
@@ -102,6 +109,8 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
     <div key={tab} className="ent-sch-detail-scroll" role="region" aria-label="定时任务详情内容" tabIndex={0}>
       {tab === 'configuration' ? <div className="ent-sch-config" role="tabpanel" aria-label="任务配置">
         {canConfirm && status.state === 'pending' && <p className="ent-sch-help">配置已保存，确认启用前不会执行。</p>}
+        {wechatIntent && <p className="ent-sch-help">{describeScheduledWechatIntent(wechatIntent)}{!definition.wechatIntent && (definition.enabled || definition.pausedAt != null ? '（尚未生效，需重新保存配置并确认启用）' : '（待确认启用）')}</p>}
+        {wechatPreview.ambiguous && <p className="ent-sch-help" role="status">微信投递内容待明确，请在任务目标中补充要发送的正文或文件。</p>}
         <section className="ent-sch-card"><h3>任务配置</h3><dl className="ent-sch-facts"><div><dt>工作目标</dt><dd>{definition.input.goal}</dd></div><div><dt>执行时间</dt><dd>{scheduleTime(definition.input.scheduledAt, definition.input.timezone)} · {definition.input.timezone}</dd></div>{local ? <div><dt>文件名</dt><dd>{filename}</dd></div> : <div><dt>模型</dt><dd>{definition.input.modelId}</dd></div>}<div><dt>工作目录</dt><dd className="ent-sch-path" title={definition.input.workDir}>{definition.input.workDir}</dd></div>{definition.input.outputDirectory && <div><dt>产出目录（仅交付）</dt><dd className="ent-sch-path" title={definition.input.outputDirectory.path}>{definition.input.outputDirectory.path}</dd></div>}<div><dt>权限</dt><dd>{definition.input.permissions.preset === 'full-local' ? '旧版权限已停用，请重新保存任务' : local ? '仅创建新文件，不覆盖' : '在工作目录内创建文件，不修改已有文件'}</dd></div>{!local && <div><dt>技能</dt><dd>{general ? '不加载员工技能' : '执行时使用员工当前选择且有权使用的版本'}</dd></div>}<div><dt>配置版本</dt><dd>第 {definition.revision} 版 · 历史执行保留当时的快照</dd></div></dl></section>
         {definition.input.outputDirectory && !local && definition.input.permissions.preset !== 'full-local' && <p className="ent-sch-help">产出目录：同名文件先备份再覆盖，原件副本保存在同一目录。</p>}
         {local && !definition.deleted && <p className="ent-sch-help">{retiredScheduledExecutionMessage}</p>}
@@ -113,27 +122,26 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
         {!creation && (active ? <p className="ent-sch-help">请先处理或停止当前执行，再修改或删除配置。暂停后续调度不会停止已经生成的执行。</p> : !recurring && seenTime ? <p className="ent-sch-help">这个时间点已经执行过。再次安排请编辑原任务，选择未来时间并重新启用。</p> : !recurring && definition.input.scheduledAt <= Date.now() && !definition.enabled ? <p className="ent-sch-help">原执行时间已过，请编辑为未来时间后启用。</p> : null)}
       </div> : <div role="tabpanel" aria-label="执行记录">
         {!runs.length ? <div className="ent-sch-empty"><h3>还没有执行记录</h3>{!definition.deleted && !creation && <p>{definition.enabled ? '到达执行时间后会自动生成记录。' : '先在任务配置中生成工作计划并确认启用。'}</p>}<button type="button" className="ent-btn" onClick={() => goTab('configuration')}>查看任务配置</button></div> : <div className="ent-sch-history">
-          <div ref={runListRef} className="ent-sch-timepoints" role="group" aria-label="执行时间点">{runs.map(run => <button type="button" key={run.id} className={selected?.id === run.id ? 'selected' : ''} aria-pressed={selected?.id === run.id} onClick={() => openRun(run.id)}><strong>{scheduleTime(scheduledRunRecordedAt(run), run.input.timezone)}{run.manualRetry ? ' · 手动重试' : ''}</strong><RunStatus run={run} /><small>{run.attempts.length} 次启动尝试</small></button>)}</div>
-          {selected ? <section className="ent-sch-run" aria-label="本次执行详情"><header><h3>{scheduleTime(scheduledRunRecordedAt(selected), selected.input.timezone)}{selected.manualRetry ? ' · 手动重试' : ''}</h3><RunStatus run={selected} /></header><dl className="ent-sch-facts">{selected.manualRetry ? <div><dt>原计划时间</dt><dd>{scheduleTime(selected.scheduledAt, selected.input.timezone)}</dd></div> : null}<div><dt>开始时间</dt><dd>{scheduleTime(selected.startedAt, selected.input.timezone)}</dd></div><div><dt>结束时间</dt><dd>{scheduleTime(selected.finishedAt, selected.input.timezone)}</dd></div><div><dt>下次重试</dt><dd>{scheduleTime(selected.nextRetryAt, selected.input.timezone)}</dd></div><div><dt>原配置版本</dt><dd>第 {selected.revision} 版</dd></div></dl>
-            {selected.error ? <div className={`ent-sch-notice ${selected.status === 'failed' ? 'error' : ''}`}><strong>{selected.error.message}</strong></div> : null}
-            {selected.status === 'review' ? <p className="ent-sch-help">请核查已有文件和外部操作结果。确认关闭只结束记录，不会重新执行。</p> : selected.status === 'waiting_auth' ? <p className="ent-sch-help">请恢复登录与授权后重新检查。尚未启动的任务仍受启动期限限制。</p> : selected.status === 'waiting_approval' ? <p className="ent-sch-help">旧版执行进入了等待审批状态，调度器会停止本次等待，不会自动放行。</p> : null}
+          <div ref={runListRef} className="ent-sch-timepoints" role="group" aria-label="执行时间点">{runs.map(run => <button type="button" key={run.id} className={selected?.id === run.id ? 'selected' : ''} aria-pressed={selected?.id === run.id} onClick={() => openRun(run.id)}><strong>{scheduleTime(scheduledRunRecordedAt(run), run.input.timezone)}{manualRunSuffix(run)}</strong><RunStatus run={run} /><small>{run.attempts.length} 次启动尝试</small></button>)}</div>
+          {selected ? <section className="ent-sch-run" aria-label="本次执行详情"><header><h3>{scheduleTime(scheduledRunRecordedAt(selected), selected.input.timezone)}{manualRunSuffix(selected)}</h3><RunStatus run={selected} /></header><dl className="ent-sch-facts">{selected.manualRetry ? <div><dt>原计划时间</dt><dd>{scheduleTime(selected.scheduledAt, selected.input.timezone)}</dd></div> : null}<div><dt>开始时间</dt><dd>{scheduleTime(selected.startedAt, selected.input.timezone)}</dd></div><div><dt>结束时间</dt><dd>{scheduleTime(selected.finishedAt, selected.input.timezone)}</dd></div><div><dt>下次重试</dt><dd>{scheduleTime(selected.nextRetryAt, selected.input.timezone)}</dd></div><div><dt>原配置版本</dt><dd>第 {selected.revision} 版</dd></div></dl>
+            {selected.error ? <div className={`ent-sch-notice ${scheduledRunPresentation(selected).tone === 'failed' ? 'error' : ''}`}><strong>{selected.error.message}</strong></div> : null}
+            {selected.status === 'waiting_auth' ? <p className="ent-sch-help">请恢复登录与授权后重新检查。尚未启动的任务仍受启动期限限制。</p> : selected.status === 'waiting_approval' ? <p className="ent-sch-help">旧版执行进入了等待审批状态，调度器会停止本次等待，不会自动放行。</p> : null}
+            <ScheduledAssessment run={selected} execution={workspace.works.find(work => work.id === selected.taskId)?.arrangementExecution} scopeKey={workspace.attachmentScopeKey} />
             <div className="ent-sch-actions">
               {workspace.works.some(work => work.id === selected.taskId) ? <button type="button" className="ent-btn primary" onClick={() => openWork(selected)}>查看工作详情与成果</button> : <span className="ent-sch-help">尚无可查看的工作详情</span>}
               {retryableRun && (retried
                 ? <button type="button" className="ent-btn" onClick={() => openRun(retried.id)}>查看重试记录</button>
                 : <button type="button" className="ent-btn" disabled={Boolean(retryReason)} title={retryReason} onClick={() => void retryRun(retryableRun)}><RotateCcw size={16} aria-hidden />立即重试</button>)}
-              {runActions(selected.status).includes('check') ? <button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => void model.check(selected)}>重新检查执行条件</button> : null}
-              {runActions(selected.status).includes('acknowledge') ? <button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => { setConfirmedRun(selected.id); setConfirming('review') }}>核查后关闭本次执行</button> : null}
-              {runActions(selected.status).includes('cancel') ? <button type="button" className="ent-btn danger ghost" disabled={Boolean(busyReason)} onClick={() => { setConfirmedRun(selected.id); setConfirming('cancel') }}>停止本次执行</button> : null}
+              {actions.includes('check') ? <button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => void model.check(selected)}>重新检查执行条件</button> : null}
+              {actions.includes('cancel') ? <button type="button" className="ent-btn danger ghost" disabled={Boolean(busyReason)} onClick={() => setConfirmedRun(selected.id)}>停止本次执行</button> : null}
             </div>
-            <ScheduledAssessment run={selected} execution={workspace.works.find(work => work.id === selected.taskId)?.arrangementExecution} scopeKey={workspace.attachmentScopeKey} />
             <ScheduledOperationResults key={selected.id} run={selected} />
             <h4>启动尝试</h4>{!selected.attempts.length ? <p className="ent-sch-help">尚未开始启动检查。</p> : <ol className="ent-sch-attempts">{selected.attempts.map(attempt => <li key={attempt.id}><strong>第 {attempt.number} 次 · {({ preparing: '准备中', admitted: '已进入运行时', failed: selected.startedAt !== null && attempt.id === selected.attempts.at(-1)?.id ? '执行失败' : '启动失败', completed: scheduledRunPresentation({ status: 'completed', error: attempt.error }).label, interrupted: '已中断' })[attempt.status]}</strong><small>{scheduleTime(attempt.startedAt, selected.input.timezone)} → {scheduleTime(attempt.finishedAt, selected.input.timezone)}</small>{attempt.error ? <p>{attempt.error.message}</p> : null}</li>)}</ol>}
             <details><summary>本次执行的配置快照</summary><p className="ent-sch-instruction">{selected.input.goal}</p><p className="ent-sch-path">{selected.input.workDir}</p><p className="ent-sch-help">{selected.input.mode === 'empty-text' ? '本地动作' : selected.input.mode === 'general' ? `通用助手 · ${selected.input.modelId}` : selected.input.modelId} · {selected.input.timezone}</p><Plan plan={selected.plan} /></details>
           </section> : null}
         </div>}
       </div>}
-      {confirming ? <div ref={confirmationRef} tabIndex={-1} className="ent-sch-confirm" role="alertdialog" aria-label={confirming === 'review' ? '核查确认' : '停止执行'}><p>{confirming === 'review' ? '我已核查现有文件和外部操作，并确认关闭本次执行。此操作不会重跑任务。' : '停止本次执行？已产生的文件和外部操作不会自动撤回。'}</p><div className="ent-sch-actions"><button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => setConfirming(null)}>返回</button><button type="button" className="ent-btn danger" disabled={Boolean(busyReason)} onClick={() => void perform()}>{confirming === 'review' ? '已核查，关闭记录' : '确认停止'}</button></div></div> : null}
+      {confirmedRun ? <div ref={confirmationRef} tabIndex={-1} className="ent-sch-confirm" role="alertdialog" aria-label="停止执行"><p>停止本次执行？已产生的文件和外部操作不会自动撤回。</p><div className="ent-sch-actions"><button type="button" className="ent-btn" disabled={Boolean(busyReason)} onClick={() => setConfirmedRun(null)}>返回</button><button type="button" className="ent-btn danger" disabled={Boolean(busyReason)} onClick={() => void perform()}>确认停止</button></div></div> : null}
     </div>
   </div>
 }

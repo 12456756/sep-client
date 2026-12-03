@@ -53,7 +53,9 @@ test('video-to-video freezes ordered reference IDs, recovers a lost submission a
   const input: VideoGenerationInput = { profileId: 'video_example', operation: 'video-to-video', localAssetIds: [], localVideoAssetIds: order,
     creativeBrief: 'Change to a night scene', protocolVersion: 3, requestedSpec: { durationSeconds: 5, audio: false }, parameters: { durationSeconds: 5, audio: false },
     specRevision: 1, parameterSources: { durationSeconds: 'user', audio: 'user' } }
-  const run = { runId: 'v2v-run' }
+  const run = { runId: 'v2v-run', assertConversationSubmission: () => {
+    assert.deepEqual({ uploads, quotes, submits }, { uploads: 2, quotes: 1, submits: 0 })
+  } }
   const unknown = await host.generate('task-a', input, undefined, run)
   assert.equal(unknown.generationStatus, 'SUBMISSION_UNKNOWN')
   assert.deepEqual((await f.store.getJob(scope, 'task-a', unknown.jobId))?.localReferenceIds, order)
@@ -349,28 +351,72 @@ test('lost real submit response recovers original request and never repeats subm
   await restored.stopAll()
 })
 
-for (const declined of ['upload', 'submit'] as const) test(`conversation video ${declined} refusal blocks the corresponding external operation`, async t => {
+test('a valid paid video quote proceeds directly to one submission after reference upload', async t => {
   const f = await realSetup()
   t.after(() => f.host.stopAll())
-  const stages: string[] = []
-  const run: NonNullable<Parameters<MockVideoHostService['generate']>[3]> = { runId: 'approval-run', approveGeneration: async approval => {
-    stages.push(approval.stage)
-    assert.equal(approval.durationSeconds, 5)
-    assert.equal(approval.referenceCount, 1)
-    if (approval.stage === 'submit') assert.equal(approval.amountCny, '0.900000')
-    return approval.stage !== declined
-  } }
-  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'PERMISSION_DENIED' })
-  assert.deepEqual(stages, declined === 'upload' ? ['upload'] : ['upload', 'submit'])
-  assert.equal(f.state.uploads, declined === 'upload' ? 0 : 1)
-  assert.equal(f.gateway.calls.quote, declined === 'upload' ? 0 : 1)
-  assert.equal(f.gateway.calls.submit, 0)
-  if (declined === 'submit') {
-    assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
-    await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
-    assert.deepEqual(stages, ['upload', 'submit'])
+  const run = { runId: 'billing-run', assertConversationSubmission: () => {} }
+  const job = await f.host.generate('task-a', input(), undefined, run)
+  assert.equal((await f.host.generate('task-a', input(), undefined, run)).jobId, job.jobId)
+  assert.equal(f.state.uploads, 1)
+  assert.equal(f.gateway.calls.quote, 1)
+  assert.equal(f.gateway.calls.submit, 1)
+  assert.equal(job.amountCny, '0.900000')
+})
+
+for (const allow of [true, false]) test(`interactive paid video submits only when quote approval allows it: ${allow}`, async t => {
+  const f = await realSetup()
+  let confirmations = 0
+  const host = new MockVideoHostService({ ...f.options, confirmQuote: async (_scope, binding, quote) => {
+    confirmations++
+    assert.equal(binding.runId, 'interactive-quote')
+    assert.equal(quote.kind, 'video')
+    assert.equal(quote.amount, '0.900000')
+    assert.equal(f.state.uploads, 1)
     assert.equal(f.gateway.calls.submit, 0)
-  }
+    if (!allow) throw new AppError('PERMISSION_DENIED')
+    return true
+  } })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const run = { runId: 'interactive-quote', interactiveQuote: true, assertConversationSubmission: () => {} }
+  const generation = host.generate('task-a', input(), undefined, run)
+  if (allow) await generation
+  else await assert.rejects(generation, { code: 'PERMISSION_DENIED' })
+  assert.equal(confirmations, 1)
+  assert.equal(f.gateway.calls.submit, Number(allow))
+})
+
+test('an expired video quote is never submitted or requested again in the same run', async t => {
+  const f = await realSetup()
+  let now = Date.now()
+  const host = new MockVideoHostService({ ...f.options, now: () => now })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const run = { runId: 'expired-billing', assertConversationSubmission: () => {}, onJobCreated: async ({ jobId }: { jobId: string }) => {
+    const job = await f.store.getJob(scope, 'task-a', jobId)
+    assert.ok(job)
+    now = job.quote.expiresAt + 1
+  } }
+  await assert.rejects(host.generate('task-a', input(), undefined, run), { code: 'QUOTE_EXPIRED' })
+  await assert.rejects(host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
+  assert.equal(f.gateway.calls.quote, 1)
+  assert.equal(f.gateway.calls.submit, 0)
+  assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
+})
+
+test('conversation invalidation after quote blocks submission and prevents reuse of the unsubmitted quote', async t => {
+  const f = await realSetup()
+  t.after(() => f.host.stopAll())
+  const run = { runId: 'inactive-run', assertConversationSubmission: () => {
+    assert.equal(f.state.uploads, 1)
+    assert.equal(f.gateway.calls.quote, 1)
+    assert.equal(f.gateway.calls.submit, 0)
+    throw new AppError('INVALID_STATE')
+  } }
+  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'INVALID_STATE' })
+  assert.equal((await f.store.listJobs(scope))[0]?.submission, 'NOT_SENT')
+  await assert.rejects(f.host.generate('task-a', input(), undefined, run), { code: 'CONFLICT' })
+  assert.equal(f.state.uploads, 1)
+  assert.equal(f.gateway.calls.quote, 1)
+  assert.equal(f.gateway.calls.submit, 0)
 })
 
 test('an unknown conversation submission blocks changed prompts and recovers the original', async t => {
@@ -380,7 +426,7 @@ test('an unknown conversation submission blocks changed prompts and recovers the
     submit: async (request, signal) => { await gateway.submit(request, signal); throw new Error('lost response') },
   }) })
   t.after(() => host.stopAll())
-  const run = { runId: 'unknown-run', approveGeneration: async () => true }
+  const run = { runId: 'unknown-run', assertConversationSubmission: () => {} }
   const unknown = await host.generate('task-a', input(), undefined, run)
   assert.equal(unknown.generationStatus, 'SUBMISSION_UNKNOWN')
   assert.equal((await host.generate('task-a', input(), undefined, run)).jobId, unknown.jobId)
@@ -1252,6 +1298,65 @@ test('V3 tool preserves partial model specifications outside advisory capability
   await assert.rejects(host.generateTool('task-a', 'video_generate', { ...raw, parameterSources: { frameRate: 'model' } }), (error: unknown) => error instanceof AppError && error.code === 'SPEC_CONFLICT')
   assert.equal(quotes, 1)
   await host.stopAll()
+})
+
+for (const scenario of [
+  { name: 'defaults omitted audio in a text video tool call', operation: 'text-to-video', modes: [false, true], expected: true, modesOnRetry: [false] },
+  { name: 'defaults omitted audio in a direct image video request', operation: 'image-to-video', modes: [false, true], expected: true },
+  { name: 'preserves explicit silence on an audio-capable profile', operation: 'text-to-video', modes: [false, true], audio: false, expected: false },
+  { name: 'preserves an omitted field when only silent video is advertised', operation: 'text-to-video', modes: [false], expected: undefined, modesOnRetry: [false, true] },
+  { name: 'does not enable audio for an operation without declared support', operation: 'image-to-video', modes: [false, true], textOnly: true, expected: undefined },
+] as const) test(`V3 ${scenario.name}`, async t => {
+  const f = await realSetup()
+  const wire = sepRuntimeV3Fixture('video')
+  const configureAudio = (modes: readonly boolean[]) => {
+    const profile = wire.profiles[0]!
+    const { parameters } = profile
+    assert.ok('audio' in parameters && parameters.audio)
+    const audio = { ...parameters.audio, values: [...modes], operations: 'textOnly' in scenario ? ['text-to-video'] : parameters.audio.operations }
+    f.state.runtime = videoRuntimeSchema.parse({ ...wire, profiles: [{ ...profile, parameters: { ...parameters, audio } }] })
+  }
+  configureAudio(scenario.modes)
+  const quoted: Array<Omit<VideoRequest, 'quoteId' | 'clientRequestId'>> = [], submitted: VideoRequest[] = []
+  const host = new MockVideoHostService({ ...f.options, gateway: () => ({ ...f.options.gateway(scope),
+    quote: async request => {
+      quoted.push(request)
+      return { protocolVersion: 3, specRevision: 1, effectiveSpec: request.requestedSpec, quoteId: 'audio-quote',
+        requestHash: 'a'.repeat(64), expiresAt: Date.now() + 60_000, status: 'quoted', amount: '0.900000', currency: 'CNY' }
+    },
+    submit: async request => {
+      submitted.push(request)
+      return videoReceiptSchema.parse({ ...fixture.receipt, mock: false, protocolVersion: 3, specRevision: 1, effectiveSpec: request.requestedSpec,
+        billingStatus: 'RESERVED', receiptId: 'audio-receipt', clientRequestId: request.clientRequestId,
+        profileId: request.profileId, configVersion: request.configVersion, operation: request.operation })
+    },
+  }) })
+  t.after(async () => { await host.stopAll(); await f.host.stopAll() })
+  const requestedSpec = { durationSeconds: 4, resolution: '720p', ...('audio' in scenario ? { audio: scenario.audio } : {}) }
+  const request = { creativeBrief: 'Product narration', protocolVersion: 3 as const, specRevision: 1,
+    parameterSources: { durationSeconds: 'user' as const, ...('audio' in scenario ? { audio: 'user' as const } : {}) }, requestedSpec }
+  const run = { runId: 'audio-run' }
+  const generate = () => scenario.operation === 'image-to-video'
+    ? host.generate('task-a', { ...request, profileId: 'video_example', operation: scenario.operation, localAssetIds: ['asset-a'], parameters: requestedSpec }, undefined, run)
+    : host.generateTool('task-a', 'video_generate', request, undefined, run)
+  const job = await generate()
+  const expectedSpec = { durationSeconds: 4, resolution: '720p', ...(scenario.expected === undefined ? {} : { audio: scenario.expected }) }
+  assert.deepEqual(job.requestedSpec, expectedSpec)
+  assert.deepEqual(job.effectiveSpec, expectedSpec)
+  const stored = await f.store.getJob(scope, 'task-a', job.jobId)
+  for (const stage of [quoted[0], submitted[0], stored?.request]) {
+    assert.deepEqual(stage?.requestedSpec, expectedSpec)
+    assert.deepEqual(stage?.parameters, expectedSpec)
+    const source = stage?.parameterSources?.audio
+    if (scenario.expected === true) assert.equal(typeof source === 'object' && source.source, 'model')
+    else assert.equal(source, scenario.expected === false ? 'user' : undefined)
+  }
+  if (scenario.modesOnRetry) {
+    configureAudio(scenario.modesOnRetry)
+    assert.equal((await generate()).jobId, job.jobId)
+  }
+  assert.equal(quoted.length, 1)
+  assert.equal(submitted.length, 1)
 })
 
 test('legacy video tools require complete explicit specifications and reject V3 negotiation', async () => {

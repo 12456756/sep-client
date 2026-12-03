@@ -31,14 +31,17 @@ interface DirectoryProps {
 
 type PermissionPreset = RunSettings['permissions']['preset'];
 
-export function RunPermissionSelect({ preset, onChange, allowedPresets, disabled }: {
+export function RunPermissionSelect({ preset, onChange, allowedPresets, disabled, conversation }: {
   preset: PermissionPreset;
   onChange: (preset: PermissionPreset) => void;
   allowedPresets?: PermissionPreset[];
   disabled?: boolean;
+  conversation?: boolean;
 }) {
   const permission = RUN_PERMISSIONS.find(item => item.id === preset);
-  return <label className="ent-rs-compact ent-rs-permission" title={permission?.hint ?? '访问权限'}>
+  const hint = conversation && preset === 'full-local' ? '授权后，此会话及其续聊可访问工作区外的本机文件。'
+    : permission?.hint ?? '访问权限';
+  return <label className="ent-rs-compact ent-rs-permission" title={hint}>
     <ShieldCheck size={14} aria-hidden />
     <select aria-label="访问权限" value={preset} disabled={disabled} onChange={event => {
       const selected = RUN_PERMISSIONS.find(item => item.id === event.target.value);
@@ -117,7 +120,7 @@ export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allow
         <span>{directoryLabel(displayPath)}</span>
       </button>
 
-      <RunPermissionSelect preset={settings.permissions.preset} onChange={preset => void choosePermission(preset)} allowedPresets={allowedPresets} disabled={disabled} />
+      <RunPermissionSelect preset={settings.permissions.preset} onChange={preset => void choosePermission(preset)} allowedPresets={allowedPresets} disabled={disabled} conversation={confirmOnStart} />
 
     </div>
   );

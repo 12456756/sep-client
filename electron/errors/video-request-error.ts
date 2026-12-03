@@ -4,7 +4,7 @@ import { isErrorCode, type ErrorCode } from './error-codes'
 import type { ApiDiagnostic } from '../../src/shared/api-diagnostic'
 import { mediaErrorHasSubmissionState, type MediaSubmissionEvidence } from '../common/platform/media-submission-evidence'
 
-export type VideoRequestStage = 'video-authorization' | 'video-quote' | 'video-submit' | 'video-query' | 'video-save'
+export type VideoRequestStage = 'video-authorization' | 'video-reference-upload' | 'video-quote' | 'video-submit' | 'video-query' | 'video-save'
 export type VideoErrorSource = 'platform' | 'upstream' | null
 
 export interface VideoRequestErrorOptions {

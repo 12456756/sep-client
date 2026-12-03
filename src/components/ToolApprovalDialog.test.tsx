@@ -10,6 +10,7 @@ import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
+import { MEDIA_QUOTE_CONFIRMATION } from '../shared/media-quote-confirmation'
 import type { ToolApprovalDialog } from './ToolApprovalDialog'
 
 type Props = Parameters<typeof ToolApprovalDialog>[0]
@@ -43,6 +44,31 @@ function mount(toolName: string, input: unknown, expiresAt: number | null = Date
   let cleanup = effect()
   return { feedback, decisions, replay() { cleanup?.(); cleanup = effect() }, cleanup() { cleanup?.(); feedback.clear() } }
 }
+
+test('the host quote dialog shows the exact estimate and waits for confirmation', async () => {
+  for (const kind of ['image', 'video'] as const) {
+    const details = kind === 'image' ? { count: 2 } : { durationSeconds: 5, personalCny: '0.250000' }
+    const input = { kind, ...details, amount: '1.250000', currency: 'CNY' }
+    const ui = mount(MEDIA_QUOTE_CONFIRMATION, input, Date.now() + 60_000, undefined, { registeredTool: true })
+    try {
+      const dialog = ui.feedback.getSnapshot()!
+      assert.equal(dialog.title, kind === 'image' ? '确认图片生成费用？' : '确认视频生成费用？')
+      assert.equal(dialog.actionLabel, '确认并生成')
+      assert.match(dialog.message, /预估报价：¥1\.250000/)
+      if (kind === 'video') assert.match(dialog.message, /个人钱包预计承担：¥0\.250000/)
+      assert.deepEqual(ui.decisions, [])
+      if (kind === 'image') await ui.feedback.accept(dialog.id)
+      else ui.feedback.dismiss(dialog.id)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      assert.deepEqual(ui.decisions, [kind === 'image'])
+    } finally { ui.cleanup() }
+  }
+  const stale = mount(MEDIA_QUOTE_CONFIRMATION, { kind: 'video', amount: '1.250000', currency: 'CNY' }, Date.now() - 1, undefined, { registeredTool: true })
+  try {
+    assert.equal(stale.feedback.getSnapshot(), null)
+    assert.deepEqual(stale.decisions, [])
+  } finally { stale.cleanup() }
+})
 
 test('Python asks for specific consent and shows its purpose without showing source', () => {
   const ui = mount(RUN_PYTHON_TOOL, { purpose: '汇总 CSV', code: 'PRIVATE_SOURCE' })
@@ -223,6 +249,16 @@ test('schedule confirmation separates generated and reference-edited image count
   } finally { ui.cleanup() }
 })
 
+test('schedule confirmation displays the WeChat delivery on the existing review', () => {
+  const delivery = '发送到绑定微信：日报.pdf'
+  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '日报', goal: '生成日报并发送', timezone: 'Asia/Shanghai',
+    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', delivery })
+  try {
+    assert.deepEqual(ui.feedback.getSnapshot()?.review?.facts.find(fact => fact.label === '投递'), { label: '投递', value: delivery })
+    assert.deepEqual(ui.decisions, [])
+  } finally { ui.cleanup() }
+})
+
 test('scheduled tasks require explicit confirmation showing the task and first execution time', async () => {
   const goal = '汇总昨天的销售数据\n\n发送统计文档给指定收件人。'
   const deliverables = '- 销售统计文档\n- 钉钉发送结果'
@@ -314,19 +350,16 @@ test('stale generation approvals cannot authorize a request or open a dialog', (
   }
 })
 
-test('conversation video distinguishes permission to upload from approval of the quoted generation', () => {
+test('legacy video upload and generation requests do not open an approval dialog', () => {
   const shared = { operation: 'image-to-video', durationSeconds: 5, referenceCount: 1 }
   const upload = mount(CONVERSATION_VIDEO_UPLOAD, { ...shared, stage: 'upload' })
   const submit = mount(CONVERSATION_VIDEO_SUBMIT, { ...shared, stage: 'submit', amountCny: '1.250000' })
-  const invalid = mount(CONVERSATION_VIDEO_SUBMIT, { ...shared, stage: 'upload' })
   try {
-    assert.match(upload.feedback.getSnapshot()!.message, /1 份参考图片.*仅授权上传/s)
-    assert.equal(upload.feedback.getSnapshot()!.actionLabel, '允许上传')
-    assert.match(submit.feedback.getSnapshot()!.message, /5 秒.*¥1\.250000/s)
-    assert.equal(submit.feedback.getSnapshot()!.actionLabel, '确认生成')
-    assert.equal(invalid.feedback.getSnapshot(), null)
-    assert.deepEqual(invalid.decisions, [false])
-  } finally { upload.cleanup(); submit.cleanup(); invalid.cleanup() }
+    for (const ui of [upload, submit]) {
+      assert.equal(ui.feedback.getSnapshot(), null)
+      assert.deepEqual(ui.decisions, [false])
+    }
+  } finally { upload.cleanup(); submit.cleanup() }
 })
 
 test('local commands and other tools retain explicit approval', async () => {
@@ -368,6 +401,16 @@ test('local composition asks before saving and shows the resolved plan in order'
   } finally { ui.cleanup() }
 })
 
+test('motion approval shows preview acceptance but not obsolete render requests', () => {
+  const approvedPreview = mount('local_media_process', { operation: 'motion_confirm_preview', previewFile: 'motion-preview-abcdef01-abc.mp4' })
+  const batch = mount('local_media_process', { operation: 'motion_render_variants', labels: ['A', 'B', 'C'], durationSeconds: 3 })
+  try {
+    assert.match(approvedPreview.feedback.getSnapshot()!.message, /已经查看样片.*不会开始渲染/)
+    assert.equal(batch.feedback.getSnapshot(), null)
+    assert.deepEqual(batch.decisions, [false])
+  } finally { approvedPreview.cleanup(); batch.cleanup() }
+})
+
 test('local batch approval names the files and displays the individual byte limit', () => {
   const ui = mount('local_media_process', { operation: 'batch_transcode', files: ['甲.mp4', '乙.mp4'], maxBytes: 250_000 })
   try {
@@ -382,7 +425,8 @@ test('local enhanced composition approval shows timing, overlays and audio proce
     clips: [{ name: '片头.png', role: 'intro', crops: false, durationSeconds: 0.5 },
       { name: '正文.mp4', crops: false, start: 0, end: 4, speed: 2, freeze: 0.5, durationSeconds: 2.5 },
       { name: '片尾.png', role: 'outro', crops: false, durationSeconds: 0.5 }],
-    music: { name: '配乐.wav', volume: 0.4 }, watermark: { name: '标志.png', position: 'top-left', size: 0.2, opacity: 0.8 },
+    music: { name: '配乐.wav', volume: 0.4 }, narration: { name: '讲解.wav', atMs: 1200, durationSeconds: 1, volume: 0.5 },
+    watermark: { name: '标志.png', position: 'top-left', size: 0.2, opacity: 0.8 },
     pip: { name: '小窗.mp4', position: 'bottom-right', size: 0.3, at: 0.8, start: 0, end: 0.5 },
     audio: { denoise: true, normalize: true, duckMusic: true },
   } })
@@ -391,6 +435,7 @@ test('local enhanced composition approval shows timing, overlays and audio proce
     assert.match(message, /片头：片头\.png[\s\S]*2 倍速，静音定格 0\.5 秒[\s\S]*片尾：片尾\.png/)
     assert.match(message, /水印：标志\.png（左上，尺寸上限 20%，不透明度 80%）/)
     assert.match(message, /画中画：小窗\.mp4.*成片第 0\.8 秒开始.*无原声/)
+    assert.match(message, /旁白：讲解\.wav（成片第 1\.2 秒开始，时长 1 秒，音量 50%）/)
     assert.match(message, /原声降噪、响度统一.*自动压低配乐/)
     assert.deepEqual(ui.decisions, [])
   } finally { ui.cleanup() }

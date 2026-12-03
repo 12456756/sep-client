@@ -1,10 +1,9 @@
 import { Type } from 'typebox'
 import { z } from 'zod'
+import { WECHAT_SEND_FILE_TOOL } from '../../../src/shared/wechat-connector'
 import { AppError } from '../../errors/app-error'
 import type { SendWechatFile } from '../../runtime/conversation-wechat-files'
 import type { PiToolDefinition } from './pi-coding-agent-adapter'
-
-export const WECHAT_SEND_FILE_TOOL = 'wechat_send_file'
 
 const inputSchema = z.union([
   z.strictObject({ path: z.string().min(1).max(4096) }),
@@ -28,7 +27,7 @@ export function wechatSendFileTool(send: SendWechatFile): PiToolDefinition {
       try {
         const receipt = await send(parsed.data, signal)
         if (!receipt.sent) throw new AppError('INVALID_STATE', { message: '无法确认微信是否收到附件，请先查看微信会话。' })
-        return { content: [{ type: 'text', text: JSON.stringify(receipt) }], details: undefined }
+        return { content: [{ type: 'text', text: JSON.stringify({ ...receipt, deliveryStatus: 'submitted' }) }], details: undefined }
       } catch (error) {
         // Do not surface native filesystem paths or upstream payloads to the model.
         if (error instanceof AppError) throw error

@@ -10,6 +10,8 @@ import { describeConversationResult, ResultFileStore } from '../data/result-file
 import { ResultArchiveStore, type GeneratedMediaOutput } from '../data/result-archive-store'
 import { ResultArchiveService } from '../service/result-archive-service'
 import { LocalMediaSettingsStore } from '../data/local-media-settings-store'
+import { MediaQuotePreferenceStore } from '../data/media-quote-preference-store'
+import { MediaQuoteApproval } from '../service/media-quote-approval'
 import { LocalMediaSettingsService } from '../service/local-media-settings-service'
 import { localMediaTarget } from '../domain/local-media-platform'
 import { finalDeliveryFileSchema } from '../domain/arrangement-delivery'
@@ -171,6 +173,7 @@ class BackendRuntime {
   readonly scheduledTasks: ScheduledTaskService
   readonly scheduledCreations: ScheduledCreationService
   readonly media: MediaService
+  readonly mediaQuoteApproval: MediaQuoteApproval
   readonly speech: SpeechService
   private readonly speechRuntime: LazyAsync<SpeechRuntimePort>
   readonly video?: MockVideoHostService
@@ -340,7 +343,11 @@ class BackendRuntime {
       path: (owner, file, subscriptionId) => archiveStore.generatedMediaPath(owner, file, subscriptionId, this.resultArchive.assertOwner(owner)),
     }
     const mediaStore = new MediaStore(userDataDir, undefined, generatedMedia)
+    this.mediaQuoteApproval = new MediaQuoteApproval({ source: this, revision: () => this.authSession.getSessionRevision(),
+      store: new MediaQuotePreferenceStore(new ScopePath(userDataDir)),
+      request: async (input, signal) => (await this.getTaskRuntime()).requestMediaApprovalDecision(input, signal) })
     this.media = new MediaService({
+      confirmQuote: this.mediaQuoteApproval.confirm,
       scope: this,
       store: mediaStore,
       onOutputSaved: (owner, taskId, assetId) => { void this.resultFiles.saveQueuedArchive(owner, { taskId, assetId }) },
@@ -372,6 +379,7 @@ class BackendRuntime {
       const store = videoStore
       const videoOptions: MockVideoHostOptions = {
         mock: !config.SEP_VIDEO_REAL_ENABLED, scope: this, store,
+        confirmQuote: this.mediaQuoteApproval.confirm,
         onOutputSaved: (owner, taskId, jobId, outputId) => { void this.resultFiles.saveQueuedArchive(owner, { taskId, jobId, outputId }) },
         arrangementMediaLinks: new ArrangementMediaLinkStore(userDataDir),
         getTask: taskId => this.taskManager.getTask(taskId),
@@ -431,7 +439,7 @@ class BackendRuntime {
       } },
     ])
     const mediaAssets = new ArrangementMediaAssets(userDataDir, mediaStore, videoStore, this.attachments)
-    this.conversationMedia = new ConversationMediaService({ scope: this, images: mediaStore, assets: mediaAssets, media: this.media, videoReferences: videoReferenceStore,
+    this.conversationMedia = new ConversationMediaService({ scope: this, images: mediaStore, videos: videoStore, videoReferences: videoReferenceStore, assets: mediaAssets, media: this.media,
       getTask: taskId => this.taskManager.getTask(taskId) })
     this.arrangementMedia = new ArrangementMediaService({
       scope: this, plans: this.workPlans, checkpoints: this.arrangementCheckpoints, runs: this.taskRunStore,
@@ -471,6 +479,10 @@ class BackendRuntime {
     }
     this.conversationQueue = new ConversationQueueService({ scope: this, store: new ConversationQueueStore(userDataDir),
       getTask: taskId => this.taskManager.getTask(taskId),
+      hasInitialAttachments: async (scope, taskId) => {
+        const plan = await this.workPlans.get(scope, taskId)
+        return plan?.mode === 'conversation' && !!plan.inputSnapshot?.attachments.length
+      },
       isBusy: taskId => this.runtime.peek()?.hasConversationRun(taskId) ?? false,
       interruptCurrent: async (taskId, runId) => {
         const runtime = await this.getTaskRuntime()
@@ -514,6 +526,7 @@ class BackendRuntime {
       onFailure: (taskId, entry, error, scope, subscriptionId) => this.renderer.taskEvent(runtimeFailureEvent({ taskId, runId: entry.runId, subscriptionId, owner: scope }, error)),
     })
     this.tasks = new TaskService({ ...shared, taskRunStore: this.taskRunStore, workPlans: this.workPlans, creationGate,
+      rerunScheduledRun: (runId, requestId) => this.scheduledTasks.rerunScheduledRun(runId, requestId),
       releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
@@ -921,11 +934,18 @@ class BackendRuntime {
     }
     const { TaskRuntime } = await import('../runtime/task-runtime')
     const mediaTarget = localMediaTarget(process.platform, process.arch)
-    const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) =>
-      new LocalMediaRuntime(app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget),
-        () => this.localMediaSettings.prepare(), async () => (await import('./create-speech-runtime')).createSpeechRuntime())) : undefined
+    const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(async ({ LocalMediaRuntime }) => {
+      const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
+      const brandMotion = app.isPackaged
+        ? await (await import('../runtime/openmotion-renderer')).createPackagedBrandMotion(process.resourcesPath, binDir)
+        : process.env.SEP_OPENMOTION_DEV === '1'
+          ? await (await import('../runtime/openmotion-renderer')).createDevelopmentBrandMotion(false, binDir) : undefined
+      return new LocalMediaRuntime(binDir, () => this.localMediaSettings.prepare(),
+        async () => (await import('./create-speech-runtime')).createSpeechRuntime(), brandMotion)
+    }) : undefined
     const runtime = new TaskRuntime({
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
+      wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),

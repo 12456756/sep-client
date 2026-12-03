@@ -311,6 +311,16 @@ export class AttachmentService {
     return this.store.readTaskSnapshot(scope, taskId)
   }
 
+  async listTaskInputViews(scope: TaskOwnerScope, taskId: string, refs: readonly AttachmentRef[]): Promise<AttachmentView[]> {
+    const { items } = await this.store.readTaskMetadata(scope, taskId)
+    return refs.flatMap(ref => {
+      const item = items.find(item => item.attachmentId === ref.attachmentId && item.sha256 === ref.sha256)
+      if (!item) return []
+      const { attachmentId, sha256, displayName, mediaType, byteLength, width, height, importSource, extractionStatus } = item
+      return [{ attachmentId, sha256, displayName, mediaType, byteLength, width, height, importSource, extractionStatus, warnings: [] }]
+    })
+  }
+
   async describeTaskInputs(scope: TaskOwnerScope, taskId: string, refs: readonly AttachmentRef[]): Promise<ResolvedAttachmentInput[]> {
     return this.describeInputs(scope, taskId, refs, (await this.store.readTaskMetadata(scope, taskId)).items)
   }

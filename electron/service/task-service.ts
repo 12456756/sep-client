@@ -7,7 +7,7 @@
  *
  * 参数形状由控制层校验；这里负责业务前置条件和错误语义。
  */
-import type { ClientTask, ClientTaskMessage, ClientTaskStats, TaskExecutionEvent, TaskReadView } from '../../src/shared/types'
+import type { ClientTask, ClientTaskMessage, ClientTaskStats, RerunTaskOutcome, TaskExecutionEvent, TaskReadView } from '../../src/shared/types'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { TaskMetadata, TaskMetadataStore } from '../data/task-metadata-store'
 import type { TaskRunRecord, TaskRunStore } from '../data/task-run-store'
@@ -71,6 +71,7 @@ export interface TaskServiceDependencies {
   runSnapshots?: Pick<MediaStore, 'getSnapshot'>
   attachments?: AttachmentService
   conversationQueue?: import('./conversation-queue-service').ConversationQueueService
+  rerunScheduledRun?: (runId: string, requestId: string) => Promise<string>
   releaseTaskResources?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
 }
 
@@ -170,11 +171,13 @@ export class TaskService {
     if (task.wechatOrigin) throw new AppError('INVALID_STATE', { message: '微信会话只接收已绑定的微信消息。' })
     if (task.scheduledOrigin) throw new AppError('INVALID_STATE', { message: '定时任务由调度器执行，请在定时任务记录中处理。' })
     const conversation = await this.isConversation(taskId)
-    if (conversation && !task.prompt.trim()) throw new AppError('INVALID_STATE', { message: '请先在会话中发送消息。' })
     const scope = this.scope()
     const metadata = await this.deps.taskMetadataStore.load(scope, taskId)
     const workPlan = await this.deps.workPlans?.get(scope, taskId)
     this.assertScope(scope)
+    if (conversation && !task.prompt.trim() && !workPlan?.inputSnapshot?.attachments.length) {
+      throw new AppError('INVALID_STATE', { message: '请先在会话中发送消息。' })
+    }
     try {
       await (await this.deps.execution()).executeTask(taskId, {
         conversation,
@@ -218,8 +221,8 @@ export class TaskService {
     }
   }
 
-  /** Start a complete execution from an immutable confirmed plan, without planning again. */
-  async rerun(taskId: string, requestId: string): Promise<TaskReadView> {
+  /** Retry scheduled work through the scheduler; otherwise start from the confirmed plan. */
+  async rerun(taskId: string, requestId: string): Promise<RerunTaskOutcome> {
     const scope = this.scope()
     const source = await this.requireTask(taskId)
     if (source.wechatOrigin) throw new AppError('INVALID_STATE')
@@ -230,17 +233,26 @@ export class TaskService {
       this.assertScope(scope)
       const members = await this.executionMembers(scope, rootTaskId)
       this.assertScope(scope)
+      if (!members.some(item => item.task.id === taskId)) throw new AppError('NOT_FOUND')
+      const plan = source.scheduledOrigin ? null : await this.deps.workPlans?.get(scope, taskId)
+      this.assertScope(scope)
+      // Older failed copies only retained the scheduled origin on their plan.
+      const origin = source.scheduledOrigin ?? plan?.scheduledOrigin
+      if (origin) {
+        if (!this.deps.rerunScheduledRun) throw new AppError('SERVICE_UNAVAILABLE')
+        const runId = await this.deps.rerunScheduledRun(origin.occurrenceId, requestId)
+        this.assertScope(scope)
+        return { scheduledRetry: { definitionId: origin.definitionId, runId } }
+      }
       const existing = members.find(item => item.metadata?.executionGroup?.requestId === requestId)
       if (existing) {
         const projected = await this.projectTask(scope, existing.task)
         this.assertScope(scope)
-        return projected
+        return { task: projected }
       }
-      if (!members.some(item => item.task.id === taskId)) throw new AppError('NOT_FOUND')
       if (members.some(({ task }) => task.activeRunId || task.status === 'running' || task.status === 'waiting_approval' || (task.status === 'pending' && task.executionHealth !== 'start-failed'))) {
         throw new AppError('INVALID_STATE', { message: '这项工作有尚未结束的运行，请先结束后再重新执行。' })
       }
-      const plan = await this.deps.workPlans?.get(scope, taskId)
       if (sourceMetadata?.kind !== 'arrangement' || !plan || plan.mode === 'conversation' || plan.nodes.length === 0) {
         throw new AppError('INVALID_STATE', { message: '只有已确认计划的流程工作支持重新执行。' })
       }
@@ -280,7 +292,7 @@ export class TaskService {
       this.assertScope(scope)
       const projected = await this.projectTask(scope, await this.requireTask(createdId!))
       this.assertScope(scope)
-      return projected
+      return { task: projected }
     })
   }
 
@@ -302,11 +314,11 @@ export class TaskService {
     else await stop()
   }
 
-  async cancel(taskId: string, reason?: string): Promise<void> {
+  async cancel(taskId: string, reason?: string, confirmationToken?: string | null): Promise<import('../../src/shared/conversation-queue').ConversationStopConfirmation | undefined> {
     await this.requireTask(taskId)
     const stop = async () => (await this.deps.execution()).cancelTask(taskId, reason)
-    if (await this.isConversation(taskId) && this.deps.conversationQueue) await this.deps.conversationQueue.cancel(taskId, stop)
-    else await stop()
+    if (await this.isConversation(taskId) && this.deps.conversationQueue) return this.deps.conversationQueue.cancel(taskId, stop, confirmationToken)
+    await stop()
   }
 
   /** Media records retain receipts; ordinary running-task deletion is guarded inside TaskManager's commit. */
@@ -398,20 +410,29 @@ export class TaskService {
   }
 
   async messages(taskId: string): Promise<ClientTaskMessage[]> {
-    const scope = this.scope()
-    const task = await this.requireTask(taskId)
-    this.assertScope(scope)
-    if (task.wechatOrigin) {
-      const store = new ConversationContextStore(this.deps.taskRunStore.getTaskDir(scope, taskId))
-      const messages = await store.listMessages()
+    return this.stableRead(async scope => {
+      const task = await this.requireTask(taskId)
       this.assertScope(scope)
-      return messages.flatMap(({ id, runId, taskId: messageTaskId, role, content, createdAt }) =>
-        messageTaskId === taskId && (role === 'user' || role === 'assistant') ? [{ id, runId, role, content, createdAt }] : [])
-    }
-    return projectTaskMessages({
-      listRuns: id => this.deps.taskRunStore.list(scope, id),
-      getTimeline: (id, runId) => this.deps.taskRunStore.events.getTimeline(scope, id, runId),
-    }, taskId, task.prompt)
+      if (task.wechatOrigin) {
+        const store = new ConversationContextStore(this.deps.taskRunStore.getTaskDir(scope, taskId))
+        const messages = await store.listMessages()
+        return messages.flatMap(({ id, runId, taskId: messageTaskId, role, content, createdAt }) =>
+          messageTaskId === taskId && (role === 'user' || role === 'assistant') ? [{ id, runId, role, content, createdAt }] : [])
+      }
+      const { attachments, workPlans } = this.deps
+      return projectTaskMessages({
+        listRuns: id => this.deps.taskRunStore.list(scope, id),
+        getTimeline: (id, runId) => this.deps.taskRunStore.events.getTimeline(scope, id, runId),
+      }, taskId, task.prompt, attachments && workPlans && !task.scheduledOrigin ? {
+        createdAt: task.createdAt,
+        loadAttachments: async () => {
+          const plan = await workPlans.get(scope, taskId)
+          this.assertScope(scope)
+          const refs = plan?.mode === 'conversation' ? plan.inputSnapshot?.attachments : undefined
+          return refs?.length ? attachments.listTaskInputViews(scope, taskId, refs) : []
+        },
+      } : undefined)
+    })
   }
 
   async listRuns(taskId: string): Promise<TaskRunRecord[]> {

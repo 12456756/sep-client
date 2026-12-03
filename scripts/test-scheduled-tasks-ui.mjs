@@ -10,6 +10,7 @@ import { chromium } from 'playwright-core'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const creationNavigationOnly = process.argv.includes('--creation-navigation')
+const wechatPreviewOnly = process.argv.includes('--wechat-preview')
 const creationDeletionOnly = process.argv.includes('--creation-deletion')
 const historyLabelsOnly = process.argv.includes('--history-labels')
 const groupingOnly = process.argv.includes('--task-grouping')
@@ -28,7 +29,7 @@ import './src/styles/enterprise.css';
 import './src/styles/arrange.css';
 import './src/styles/scheduled-tasks.css';
 const data = { definitions: [], occurrences: [], creations: [], schedulerState: 'running' };
-const counters = { create: 0, edit: 0, plan: 0, acknowledge: 0, check: 0, interpret: 0 };
+const counters = { create: 0, edit: 0, plan: 0, check: 0, interpret: 0 };
 window.testData = data; window.counters = counters;
 window.creationCalls = []; window.lostResponse = false; window.workScheduleCalls = []; window.loseWorkResponse = false;
 const copy = value => structuredClone(value);
@@ -111,7 +112,6 @@ window.electronAPI = {
  async pauseScheduledTask(value) { return change(value, item => { item.enabled = false; item.nextRunAt = null; item.pausedAt = Date.now(); }); },
  async deleteScheduledTask(value) { return change(value, item => { item.deleted = true; item.enabled = false; item.nextRunAt = null; item.pausedAt = null; }); },
  async checkScheduledRun(id) { counters.check++; data.occurrences.find(run => run.id === id).status = 'pending'; return {success: true}; },
- async acknowledgeScheduledRun(value) { counters.acknowledge++; if (value.confirmed !== true) throw Error('missing acknowledgement'); const run = data.occurrences.find(run => run.id === value.id); run.status = 'cancelled'; run.finishedAt = Date.now(); return {success: true}; },
  async cancelScheduledRun(id) { data.occurrences.find(run => run.id === id).status = 'cancelled'; return {success: true}; },
  async resumeScheduledTasks() { data.schedulerState = 'running'; return {success: true}; },
  async prepareDefaultWorkspaceDirectory() { return window.electronAPI.getDefaultWorkspaceDirectory(); },
@@ -128,7 +128,8 @@ window.seedRun = status => {
  const item = data.definitions[0]; item.enabled = false; item.nextRunAt = null;
  data.occurrences = [{id: 'run-' + status, definitionId: item.id, revision: item.revision, scheduledAt: item.input.scheduledAt, input: copy(item.input), plan: copy(item.plan), taskId: 'work', status,
  firstEligibleAt: Date.now(), startDeadline: Date.now()+3600000, startedAt: Date.now(), finishedAt: null, nextRetryAt: null, stopReason: null,
- error: {code: 'EXECUTION_UNCERTAIN', message: '执行中断，请核查', action: 'review'}, attempts: [{id: 'attempt', number: 1, startedAt: Date.now(), finishedAt: null, status: 'admitted', error: null}]}];
+ error: status === 'failed' ? {code: 'EXECUTION_UNCERTAIN', message: '执行已中断或结果无法确认，本次未自动重跑。', action: 'fail', outcomeUncertain: true} : null,
+ attempts: [{id: 'attempt', number: 1, startedAt: Date.now(), finishedAt: null, status: 'admitted', error: null}]}];
 };
 function App() {
  const dark = new URLSearchParams(window.location.search).has('dark');
@@ -348,7 +349,13 @@ try {
         window.testData.definitions[0].input.scheduledAt = Date.now() - 3600000
         window.seedRun('failed')
         const failed = window.testData.occurrences[0]
+        window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-uncertain', taskId: 'uncertain-work',
+          scheduledAt: failed.scheduledAt - 2 * 3600000, finishedAt: Date.now() })
         failed.error = { code: 'EXECUTION_FAILED', message: '文件交付失败', action: 'fail' }
+        failed.operations = [
+          { key: '1'.repeat(64), tool: 'scheduled_file_publish', target: '行业报告.docx', status: 'succeeded' },
+          { key: '2'.repeat(64), tool: 'qqmail_execute', status: 'succeeded', delivery: { action: 'message.send', target: 'test@example.com', confirmation: 'submitted' } },
+        ]
         window.testData.occurrences.push({ ...structuredClone(failed), id: 'run-cancelled', taskId: 'cancelled-work',
           status: 'cancelled', scheduledAt: failed.scheduledAt - 3600000, finishedAt: Date.now(),
           error: { code: 'REVIEW_ACKNOWLEDGED', message: '用户已核查并关闭本次执行，未重新执行任务。', action: 'blocked' } })
@@ -384,12 +391,25 @@ try {
       await page.getByRole('tabpanel', { name: '执行记录', exact: true }).getByText('执行失败', { exact: true }).first().waitFor()
       const runList = page.getByRole('group', { name: '执行时间点', exact: true })
       const details = page.getByRole('region', { name: '本次执行详情', exact: true })
-      for (const [status, sourceRunId] of [['执行失败', 'run-failed'], ['已取消', 'run-cancelled']]) {
-        const source = runList.getByRole('button', { name: new RegExp(status) })
+      const failedRuns = runList.getByRole('button', { name: /执行失败/ })
+      await failedRuns.first().click()
+      const assessment = details.getByRole('region', { name: '成果核对' })
+      await assessment.getByText('本次成果已保存到指定产出目录。', { exact: true }).waitFor()
+      await assessment.getByText('平台已受理，尚未确认最终交付。', { exact: true }).waitFor()
+      assert.equal(await assessment.getByRole('button').count(), 0)
+      assert.equal(await assessment.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true)
+      await failedRuns.last().click()
+      await details.getByText('执行已中断或结果无法确认，本次未自动重跑。', { exact: true }).waitFor()
+      for (const name of ['核查后关闭本次执行', '停止本次执行']) {
+        assert.equal(await details.getByRole('button', { name, exact: true }).count(), 0)
+      }
+      for (const [source, sourceRunId] of [[failedRuns.last(), 'run-uncertain'], [failedRuns.first(), 'run-failed'], [runList.getByRole('button', { name: /已取消/ }), 'run-cancelled']]) {
         await source.click()
+        assert.equal(await details.getByRole('button', { name: '停止本次执行', exact: true }).count(), 0)
         await details.getByRole('button', { name: '立即重试', exact: true }).click()
         await details.getByRole('heading', { name: /手动重试/ }).waitFor()
         await details.getByText('等待执行', { exact: true }).waitFor()
+        await details.getByRole('button', { name: '停止本次执行', exact: true }).waitFor()
         assert.match(await runList.getByRole('button').first().textContent(), /手动重试/)
         assert.equal(await runList.getByRole('button').first().getAttribute('aria-pressed'), 'true')
         assert.equal(await page.evaluate(() => window.testData.occurrences.at(-1).manualRetry.sourceRunId), sourceRunId)
@@ -469,7 +489,7 @@ try {
       assert.ok(Math.max(...centers) - Math.min(...centers) < 2, JSON.stringify(centers))
       assert.ok(await page.locator('.ent-sch-main-pane').evaluate(element => element.scrollWidth <= element.clientWidth + 1))
     }
-    if (!creationNavigationOnly) await checkHomeLayout()
+    if (!creationNavigationOnly && !wechatPreviewOnly) await checkHomeLayout()
     const modelControl = container => container.getByRole('combobox', { name: '模型', exact: true })
     const modelValue = async container => (await modelControl(container).textContent()).trim()
     const selectModel = async (container, value) => {
@@ -481,6 +501,12 @@ try {
       assert.equal(await modelValue(container), value)
     }
     await homeGoal.waitFor()
+    await homeGoal.fill('每天生成一份文档，将该文件发送到当前绑定微信。')
+    await page.getByText('发送到绑定微信：一份成果文件', { exact: true }).waitFor()
+    await homeGoal.fill('每天生成一份文档，不要发到微信。')
+    await page.getByText('发送到绑定微信：一份成果文件', { exact: true }).waitFor({ state: 'detached' })
+    await homeGoal.clear()
+    if (wechatPreviewOnly) { await page.close(); continue }
     const checkControls = async (container, automatic, natural = false) => {
       assert.equal(await container.getByLabel('执行员工', { exact: true }).count(), automatic || natural ? 0 : 1)
       assert.equal(await container.getByLabel('任务模式', { exact: true }).count(), natural ? 0 : 1)
@@ -746,19 +772,18 @@ try {
     await page.getByLabel('任务名称', { exact: true }).fill('新的行业周报')
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await page.getByRole('button', { name: '确认计划并启用', exact: true }).waitFor()
-    assert.deepEqual(await page.evaluate(() => ({ count: window.testData.definitions.length, ...window.counters })), { count: 1, create: 1, edit: 1, plan: 1, acknowledge: 0, check: 0, interpret: 3 })
+    assert.deepEqual(await page.evaluate(() => ({ count: window.testData.definitions.length, ...window.counters })), { count: 1, create: 1, edit: 1, plan: 1, check: 0, interpret: 3 })
     assert.equal(await page.evaluate(() => window.testData.definitions[0].input.recurrence.expression), '30 9 1,15,30 * *')
-    await page.evaluate(() => window.seedRun('review'))
+    await page.evaluate(() => window.seedRun('failed'))
     await page.getByRole('button', { name: '返回首页', exact: true }).click()
     await page.getByRole('region', { name: '已启用的定时任务', exact: true }).waitFor()
     await page.locator('.ent-sch-nav-task').click()
-    await page.getByRole('button', { name: '核查后关闭本次执行', exact: true }).waitFor()
-    assert.equal(await page.getByRole('button', { name: '重新检查执行条件', exact: true }).count(), 0)
-    await page.getByRole('button', { name: '核查后关闭本次执行', exact: true }).click()
-    assert.equal(await page.evaluate(() => window.counters.acknowledge), 0)
-    await page.getByRole('button', { name: '已核查，关闭记录', exact: true }).click()
-    await page.getByRole('button', { name: '核查后关闭本次执行', exact: true }).waitFor({ state: 'detached' })
-    assert.equal(await page.evaluate(() => window.counters.acknowledge), 1)
+    const failedDetails = page.getByRole('region', { name: '本次执行详情', exact: true })
+    await failedDetails.getByText('执行已中断或结果无法确认，本次未自动重跑。', { exact: true }).waitFor()
+    for (const name of ['核查后关闭本次执行', '停止本次执行', '重新检查执行条件']) {
+      assert.equal(await failedDetails.getByRole('button', { name, exact: true }).count(), 0)
+    }
+    assert.equal(await failedDetails.getByRole('button', { name: '立即重试', exact: true }).isEnabled(), true)
     await page.locator('.ent-sch-main-pane').evaluate(element => { element.scrollTop = 0 })
     await page.screenshot({ path: resolve(screenshots, `history-${viewport.width}.png`), fullPage: true })
     const overflows = await page.locator('.ent-scheduled').evaluate(element => {
@@ -857,5 +882,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

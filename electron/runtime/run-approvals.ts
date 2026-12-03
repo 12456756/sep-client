@@ -14,6 +14,7 @@ import type { ToolAuthorizationRequest } from '../../src/shared/types'
 import type { ToolApprovalResponse } from '../../src/shared/ipc'
 import { isDetectedBrowserHandoff, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
+import { MEDIA_QUOTE_CONFIRMATION } from '../../src/shared/media-quote-confirmation'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
 import type { BrowserHandoffDetection } from '../domain/browser-handoff'
 import { logger } from '../common/logger'
@@ -73,6 +74,7 @@ export class ToolApprovals {
   /** Called after the task's tool and resource policies have allowed the operation. */
   requestTaskTool(input: ApprovalInput, detection?: BrowserHandoffDetection, unattended = false,
     confirm?: (input: ApprovalInput) => Promise<boolean>): Promise<boolean> {
+    if (input.toolName === MEDIA_QUOTE_CONFIRMATION) return Promise.resolve(false)
     if (!unattended && !detection && canExecuteDirectly(input)) return Promise.resolve(true)
     return !detection && confirm ? confirm(input) : this.request(input, detection)
   }
@@ -80,8 +82,9 @@ export class ToolApprovals {
   requestDecision(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection, signal?: AbortSignal): Promise<{ approved: boolean; reason: string }> {
     if (signal?.aborted) return Promise.resolve({ approved: false, reason: 'run_cancelled' })
     if (isDetectedBrowserHandoff(input) !== !!detection || detection?.signal.aborted) return Promise.resolve({ approved: false, reason: 'invalid_request' })
-    const timeoutMs = this.timeoutMs ?? toolApprovalTimeoutMs(input)
     const timestamp = Date.now()
+    const timeoutMs = Math.min(this.timeoutMs ?? toolApprovalTimeoutMs(input), (input.expiresAt ?? Infinity) - timestamp)
+    if (timeoutMs <= 0) return Promise.resolve({ approved: false, reason: 'timeout' })
     const request: ToolAuthorizationRequest = {
       ...input,
       requestId: randomUUID(),

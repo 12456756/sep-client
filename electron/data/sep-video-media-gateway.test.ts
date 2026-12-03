@@ -1,10 +1,15 @@
 import * as assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import * as fixture from '../../src/shared/fixtures/media-video-v1.json'
 import { videoRequestSchema, videoRequestWithIdentitySchema } from '../../src/shared/video-media'
 import { SEP_MEDIA_MOCK_PNG_BASE64 } from '../common/platform/sep-media-gateway-contract'
 import { SepMockVideoGateway, SepRealVideoGateway, SepVideoGatewayError } from './sep-video-media-gateway'
 import { AppError } from '../errors/app-error'
+import { videoToolFailureFrom } from '../errors/video-tool-error'
+import { addLogSink, type LogRecord } from '../common/logger'
 
 const signal = new AbortController().signal
 const video = Buffer.from(fixture.mediaFixture.base64, 'base64')
@@ -35,6 +40,82 @@ function gateway(fetcher: typeof fetch) {
     return 'test-employment-token'
   }, fetch: fetcher })
 }
+
+const upload = { file: new Blob([new Uint8Array(video)], { type: 'video/mp4' }), sha256: createHash('sha256').update(video).digest('hex'),
+  profileId: 'video-profile', configVersion: 'video-config' }
+const uploadReceipt = { mock: false, kind: 'video', referenceId: 'sep-reference', mimeType: upload.file.type, byteLength: upload.file.size,
+  sha256: upload.sha256, profileId: upload.profileId, configVersion: upload.configVersion, expiresAt: '2099-01-01T00:00:00Z' }
+function realGateway(baseUrl: string, fetcher?: typeof fetch) {
+  return new SepRealVideoGateway({ mock: false, baseUrl, subscriptionId: 'sub-1', token: async () => 'test-employment-token', fetch: fetcher })
+}
+
+test('reference upload accepts a compressed HTTP receipt after Fetch decodes its body', async t => {
+  const bytes = Buffer.from(JSON.stringify(uploadReceipt))
+  const compressed = gzipSync(bytes)
+  const oversized = gzipSync(Buffer.concat([bytes, Buffer.alloc(256 * 1024, 32)]))
+  assert.notEqual(bytes.length, compressed.length)
+  assert.ok(oversized.length < 256 * 1024)
+  let responseBody = compressed
+  const server = createServer((req, res) => {
+    req.resume()
+    req.once('end', () => res.writeHead(201, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'Content-Length': responseBody.length }).end(responseBody))
+  })
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const adapter = realGateway(`http://127.0.0.1:${address.port}/api`)
+  assert.deepEqual(await adapter.uploadVideoReference(upload, signal), uploadReceipt)
+  responseBody = oversized
+  await assert.rejects(adapter.uploadVideoReference(upload, signal), { gatewayCode: 'VIDEO_RESPONSE_TOO_LARGE', statusCode: 201 })
+})
+
+test('invalid upload receipts report status and a safe reason without exposing response values', async t => {
+  const logs: LogRecord[] = []
+  t.after(addLogSink(record => { if (record.scope === 'sep-video-gateway') logs.push(record) }))
+  const cases = [
+    { body: '<p>secret-response-body</p>', mime: 'text/html', reason: 'unexpected-content-type' },
+    { body: '{"secret-response-body"', mime: 'application/json', reason: 'invalid-json' },
+    { body: JSON.stringify({ ...uploadReceipt, sha256: 'secret-response-body' }), mime: 'application/json', reason: 'schema-mismatch', field: 'sha256' },
+    { body: JSON.stringify({ ...uploadReceipt, 'secret-response-key': 'secret-response-body' }), mime: 'application/json', reason: 'schema-mismatch' },
+    { body: JSON.stringify(uploadReceipt), mime: 'application/json', reason: 'length-mismatch', length: '1' },
+    { body: JSON.stringify(uploadReceipt), mime: 'application/json', reason: 'response-too-large', length: '999999' },
+  ]
+  for (const { body, mime, reason, field, length } of cases) {
+    const adapter = realGateway('https://sep.invalid/api', async () => new Response(body, { status: 201, headers: {
+      'Content-Type': mime, 'X-Request-Id': 'req-upload', ...(length ? { 'Content-Length': length } : {}),
+    } }))
+    await assert.rejects(adapter.uploadVideoReference(upload, signal), error => {
+      assert.ok(error instanceof SepVideoGatewayError)
+      assert.equal(error.gatewayCode, reason === 'response-too-large' ? 'VIDEO_RESPONSE_TOO_LARGE' : 'VIDEO_INVALID_RESPONSE')
+      assert.equal(error.statusCode, 201)
+      assert.equal(error.stage, 'video-reference-upload')
+      assert.equal(error.requestId, 'req-upload')
+      assert.equal(error.diagnostic?.contentType, mime)
+      assert.equal(error.diagnostic?.readError, reason)
+      assert.equal(error.diagnostic?.field, field)
+      assert.match(videoToolFailureFrom(error).error.message, /参考视频上传失败.*未提交视频生成请求/)
+      assert.doesNotMatch(JSON.stringify(error), /secret-response|test-employment-token/)
+      return true
+    })
+    assert.equal(logs.at(-1)?.fields.reason, reason)
+    assert.equal(logs.at(-1)?.fields.httpStatus, 201)
+    assert.doesNotMatch(JSON.stringify(logs.at(-1)), /secret-response|test-employment-token/)
+  }
+})
+
+test('upload HTTP rejection retains its server status and never implies a generation submission', async () => {
+  const adapter = realGateway('https://sep.invalid/api', async () => json({ error: { code: 'INVALID_VIDEO_REFERENCE_RESPONSE' } }, 502))
+  await assert.rejects(adapter.uploadVideoReference(upload, signal), error => {
+    assert.ok(error instanceof SepVideoGatewayError)
+    assert.equal(error.gatewayCode, 'VIDEO_HTTP_ERROR')
+    assert.equal(error.stage, 'video-reference-upload')
+    assert.equal(error.statusCode, 502)
+    assert.equal(error.businessCode, 'INVALID_VIDEO_REFERENCE_RESPONSE')
+    assert.match(videoToolFailureFrom(error).error.message, /参考视频上传失败.*未提交视频生成请求/)
+    return true
+  })
+})
 
 test('real HTTP 200 preserves partial video outputs and valid per-output reasons', async () => {
   const receipt = { ...fixture.receipt, mock: false, billingStatus: 'SETTLED', status: 'PARTIAL_SUCCEEDED', pollAfterMs: null,

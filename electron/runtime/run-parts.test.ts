@@ -136,6 +136,21 @@ describe('ToolApprovals', () => {
     assert.equal(await pending, false)
   })
 
+  it('removes a tool approval when its execution signal is cancelled', async () => {
+    const abort = new AbortController()
+    const requests: string[] = []
+    const broker = new ToolApprovals({ onRequest: request => { requests.push(request.requestId) } })
+    const input = { taskId: 'task', runId: 'run', subscriptionId: 'employee', toolName: 'conversation_video_upload', input: {} }
+    const pending = broker.request(input, undefined, abort.signal)
+    assert.equal(broker.size, 1)
+    abort.abort()
+    assert.equal(await pending, false)
+    assert.equal(broker.size, 0)
+    assert.equal(broker.respond({ requestId: requests[0]!, approved: true }), false)
+    assert.equal(await broker.request(input, undefined, abort.signal), false)
+    assert.equal(requests.length, 1)
+  })
+
   // C5：原来这里断言的是"只有一个 pending 时可以省略 requestId"。那个回退能批准错的
   // 调用——A 超时被自动拒绝后 B 进入 pending，用户点的是 A 的批准按钮，被批准的是 B。
   it('refuses a response without a requestId even when exactly one request is pending', async () => {

@@ -88,6 +88,15 @@ function parseTask(value: unknown): ClientTask | null {
     error: item.error,
     // Array positions are persistent file IDs, including those already referenced by the archive ledger.
     files: item.files.map(file => typeof file === 'string' ? file : ''),
+    ...(Array.isArray(item.conversationFileDeliveries) ? { conversationFileDeliveries: item.conversationFileDeliveries.flatMap(row => {
+      if (!row || typeof row.runId !== 'string' || !row.runId || (row.callId !== undefined && (typeof row.callId !== 'string' || !row.callId))) return []
+      const indexes = Array.isArray(row.fileIndexes) ? row.fileIndexes.filter(i => Number.isSafeInteger(i) && i >= 0 && typeof item.files![i] === 'string' && !!item.files![i]) : []
+      const p = row.publication
+      const validDigest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+      const publication = row.callId && p && validDigest(p.planDigest) && (p.receiptDigest === undefined || validDigest(p.receiptDigest))
+        ? { planDigest: p.planDigest, ...(p.receiptDigest ? { receiptDigest: p.receiptDigest } : {}) } : undefined
+      return [{ runId: row.runId, ...(row.callId ? { callId: row.callId } : {}), fileIndexes: [...new Set(indexes)], ...(publication ? { publication } : {}) }]
+    }) } : {}),
     ...(item.externalFileReceipts && typeof item.externalFileReceipts === 'object' ? {
       externalFileReceipts: Object.fromEntries(Object.entries(item.externalFileReceipts).flatMap(([path, value]) => {
         const receipt = externalResultReceiptSchema.safeParse(value)
@@ -207,7 +216,7 @@ export class TaskStore implements TaskStorePort {
       tasks: tasks.map(task => ({ ...task, files: [...task.files], logs: task.logs.map(log => ({ ...log })) })),
     }
     try {
-      const durable = tasks.some(task => task.scheduledOrigin || task.wechatOrigin)
+      const durable = tasks.some(task => task.scheduledOrigin || task.wechatOrigin || task.conversationFileDeliveries?.some(row => row.publication))
       await writeJsonAtomic(this.paths.taskSnapshotFile(scope), envelope, { durable })
     } catch (error) {
       throw new TaskPersistenceError(error instanceof Error ? error.message : undefined)

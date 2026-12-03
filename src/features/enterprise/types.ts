@@ -183,6 +183,8 @@ export interface WorkTimelineEntry {
 }
 
 export interface WorkItem {
+  hasInitialAttachments?: boolean
+  conversationFileDeliveries?: import('../../shared/types').ConversationFileDelivery[];
   modelId?: string;
   executionGroup?: { rootTaskId: string; number: number };
   scheduledOrigin?: import('../../shared/scheduled-tasks').ScheduledOrigin;

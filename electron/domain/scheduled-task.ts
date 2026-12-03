@@ -124,7 +124,7 @@ export const scheduledFileConflict = { code: 'FILE_ALREADY_EXISTS', message: '�
 export const scheduledCreateOnlyRule = '执行器仅在本次独立工作目录内新建成果；不得修改运行前已存在的文件，不得把旧文件作为本次成果。产出目录只由客户端按用户授权发布，执行器不得直接读写。'
 
 export const scheduledOutputNotDelivered: ScheduledIssue = {
-  code: 'SCHEDULED_OUTPUT_NOT_DELIVERED', message: '未能向已授权的产出目录保存全部成果。请核查产出目录及其中的原件副本；本次工作文件已保留。', action: 'blocked',
+  code: 'SCHEDULED_OUTPUT_NOT_DELIVERED', message: '本次成果未全部保存到指定产出目录。已生成的工作文件仍保留。', action: 'blocked',
 }
 
 export class ScheduledPathDeniedError extends Error {
@@ -168,6 +168,7 @@ function requestsWindowsSchedulePathAccess(text: string): boolean {
 export const scheduledDeliveryPlanningRules = [
   '创建时只规划用户要求的工作，不判断未来的外部连接、账号授权、工具可用性或业务对象能否唯一匹配。把这些检查安排在实际执行时；届时条件不满足就报告未执行及原因，不猜选对象，不扩大权限，不把未执行当作完成。保留用户要求的读表、发送、更新等实际操作，不因尚未核验而省略或改成拟稿。',
   scheduledCreateOnlyRule,
+  'deliverables 只列用户实际要求产出的文件。向微信或其他渠道发送文件是执行动作；报告发送状态或核对回执写在 instruction 和验收要求中。除非用户明确要求另存为文件，否则不要新增发送结果、操作日志或回执文件。需要发送一份文件时，按用户指定的文件或格式规划，不让额外交付物造成匹配歧义。',
   '产出目录授权不能用于读取或编辑原件。客户端发布时默认先备份再替换同名文件；计划只需在独立工作目录内生成完整新成果。',
   '定时任务的「工作目录」「当前目录」默认指本次运行的独立工作目录，也是交付清单相对路径的基准。客户端在每次启动时分配目录，规划时不需要知道实际路径。',
   '例如「在工作目录生成 验收.md」的交付路径是「验收.md」。不要把「工作目录」解释为多次运行共用的父目录，不要推断用户禁止独立工作目录，也不要为默认目录追问或阻塞。保留用户明确要求的相对子目录。',
@@ -426,7 +427,7 @@ export function classifyScheduledError(error: unknown): ScheduledIssue {
   if (status === 403 || code === 'PERMISSION_DENIED') {
     return { code: code || 'PERMISSION_DENIED', message: '员工、模型、技能授权或工作目录不可用，请检查配置。', action: 'blocked' }
   }
-  return { code: code || 'EXECUTION_UNCERTAIN', message: '无法确认执行状态，请查看工作详情并核查，未自动重新执行。', action: 'review' }
+  return { code: code || 'EXECUTION_UNCERTAIN', message: '无法确认执行结果，本次未自动重跑。', action: 'fail', outcomeUncertain: true }
 }
 
 function employeeMediaPlanExample(): EmployeeWorkPlan {

@@ -69,7 +69,6 @@ export function conversationScheduleManagementTools(manage: ConversationSchedule
     cancel_scheduled_creation: ['取消定时任务创建', 'Cancel a creation still in progress by creationId, not an existing task or run.'],
     delete_scheduled_creation: ['删除定时任务创建记录', 'Delete a finished creation progress record by creationId. Does not delete any task or run history.'],
     resume_scheduled_run: ['恢复定时任务本次执行', 'Requeue exactly one blocked or waiting_auth occurrence by runId. Not a retry of a terminal execution or an enable operation.'],
-    acknowledge_scheduled_run_review: ['核查并关闭定时执行', 'Close an occurrence in review by runId only when the user explicitly says they checked the existing files and external effects and want to close it. Does not rerun it.'],
     cancel_scheduled_run: ['取消定时任务本次执行', 'Request cancellation for exactly one occurrence by runId, not its future triggers. Consult the actual status in the receipt; cancelling is not cancelled and review needs manual verification.'],
     resume_scheduled_scheduler: ['恢复定时调度器', 'Recover and resume the current workspace scheduler, potentially triggering eligible tasks. Not for enabling one task or resuming one run.'],
   }

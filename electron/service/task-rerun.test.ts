@@ -9,6 +9,8 @@ import { WorkPlanStore } from '../data/work-plan-store'
 import { AttachmentStore } from '../data/attachment-store'
 import { AttachmentService } from './attachment-service'
 import { TaskService, type TaskExecutionPort, type TaskServiceDependencies } from './task-service'
+import { AppError } from '../errors/app-error'
+import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import type { WorkPlan } from '../domain/arrangement-plan'
 
 const scope = { memberId: 'member', enterpriseId: 'enterprise' }
@@ -44,9 +46,16 @@ async function setup() {
   return { manager, metadata, plans, attachments, employees, original, plan, executed, deps, service: new TaskService(deps) }
 }
 
+async function rerunArrangement(service: TaskService, taskId: string, requestId: string) {
+  const result = await service.rerun(taskId, requestId)
+  assert.ok('task' in result)
+  return result.task
+}
+
 test('re-execution starts a fresh isolated task from the confirmed plan and survives reload', async () => {
   const h = await setup()
-  const next = await h.service.rerun(h.original.id, 'request-1')
+  h.deps.rerunScheduledRun = async () => assert.fail('ordinary work must not use the scheduler')
+  const next = await rerunArrangement(h.service, h.original.id, 'request-1')
   assert.notEqual(next.id, h.original.id)
   assert.notEqual(next.workDir, h.original.workDir)
   assert.deepEqual(next.files, [])
@@ -65,14 +74,14 @@ test('re-execution starts a fresh isolated task from the confirmed plan and surv
 
 test('same request is idempotent after reload; concurrent starts and active group starts are rejected', async () => {
   const h = await setup()
-  const [a, b] = await Promise.all([h.service.rerun(h.original.id, 'request-1'), h.service.rerun(h.original.id, 'request-1')])
+  const [a, b] = await Promise.all([rerunArrangement(h.service, h.original.id, 'request-1'), rerunArrangement(h.service, h.original.id, 'request-1')])
   assert.equal(a.id, b.id)
-  assert.equal((await new TaskService(h.deps).rerun(h.original.id, 'request-1')).id, a.id)
+  assert.equal((await rerunArrangement(new TaskService(h.deps), h.original.id, 'request-1')).id, a.id)
   assert.deepEqual(h.executed, [a.id])
   await assert.rejects(h.service.rerun(h.original.id, 'request-2'), { code: 'INVALID_STATE' })
   await h.manager.updateTaskStatus(a.id, 'running')
   await h.manager.updateTaskStatus(a.id, 'completed')
-  const third = await h.service.rerun(a.id, 'request-3')
+  const third = await rerunArrangement(h.service, a.id, 'request-3')
   assert.deepEqual(third.executionGroup, { rootTaskId: h.original.id, number: 3 })
 })
 
@@ -84,7 +93,7 @@ test('re-execution copies frozen attachments even when the import session no lon
   const snapshot = await h.attachments.freeze(scope, h.original.id, session.sessionId, [item])
   await h.attachments.cancel(scope, session.sessionId)
   await h.plans.save(scope, { ...h.plan, inputSnapshot: snapshot })
-  const next = await h.service.rerun(h.original.id, 'request-1')
+  const next = await rerunArrangement(h.service, h.original.id, 'request-1')
   assert.deepEqual(await h.attachments.readTask(scope, next.id, item.attachmentId), bytes)
   assert.deepEqual((await h.plans.get(scope, next.id))?.inputSnapshot?.attachments, snapshot.attachments)
 })
@@ -104,7 +113,7 @@ test('unavailable employees, missing plans, conversations and other owners canno
 
 test('deleting a topic removes all execution records together and refuses active members', async () => {
   const h = await setup()
-  const next = await h.service.rerun(h.original.id, 'request-1')
+  const next = await rerunArrangement(h.service, h.original.id, 'request-1')
   // Simulate admission happening just before deletion commits.
   const originalDelete = h.manager.deleteTaskRecords.bind(h.manager)
   h.manager.deleteTaskRecords = async (...args) => {
@@ -127,7 +136,7 @@ test('a failed plan copy removes the unfinished record and leaves the original u
   assert.deepEqual((await h.manager.getAllTasks()).map(item => item.id), [h.original.id])
   assert.deepEqual(h.executed, [])
   h.plans.save = save
-  assert.equal((await h.service.rerun(h.original.id, 'request-1')).executionGroup?.number, 2)
+  assert.equal((await rerunArrangement(h.service, h.original.id, 'request-1')).executionGroup?.number, 2)
 })
 
 test('start rejection keeps a visible failed execution and a repeat request never starts it twice', async () => {
@@ -135,7 +144,7 @@ test('start rejection keeps a visible failed execution and a repeat request neve
   let starts = 0
   h.deps.execution = async () => ({ async executeTask() { starts++; throw new Error('worker unavailable') } }) as unknown as TaskExecutionPort
   await assert.rejects(h.service.rerun(h.original.id, 'request-1'), /worker unavailable/)
-  const next = await h.service.rerun(h.original.id, 'request-1')
+  const next = await rerunArrangement(h.service, h.original.id, 'request-1')
   assert.equal(next.executionHealth, 'start-failed')
   assert.equal(next.executionGroup?.number, 2)
   assert.equal(starts, 1)
@@ -152,4 +161,31 @@ test('changing the owner during employee validation cannot create a task for eit
   assert.deepEqual(await h.manager.getAllTasks(), [])
   await h.manager.setCurrentUser(scope.memberId, scope.enterpriseId)
   assert.equal((await h.manager.getAllTasks()).length, 1)
+})
+
+test('scheduled work and a legacy failed copy both delegate to the original occurrence', async () => {
+  const h = await setup()
+  const origin = { definitionId: 'definition', occurrenceId: 'original-occurrence' }
+  const scheduled = await h.manager.createTask('Scheduled work', 'goal', undefined, null, { id: 'scheduled-work', origin })
+  const legacyCopy = await h.manager.createTask(scheduled.title, scheduled.prompt)
+  await h.manager.recordStartFailure(legacyCopy.id, 'legacy failure')
+  await h.metadata.save(scope, { version: 1, taskId: legacyCopy.id, kind: 'arrangement', participantSubscriptionIds: [], currentSubscriptionId: null,
+    createdAt: 2, executionGroup: { rootTaskId: scheduled.id, number: 2, requestId: 'legacy-request' } })
+  await h.plans.save(scope, { ...h.plan, id: legacyCopy.id, scheduledOrigin: { ...origin, execution: 'general' } })
+  h.employees.authorize = async () => assert.fail('scheduled work must not use ordinary employee authorization')
+  const retried: [string, string][] = []
+  h.deps.rerunScheduledRun = async (id, requestId) => { retried.push([id, requestId]); return 'scheduled-retry' }
+  const expected = { scheduledRetry: { definitionId: origin.definitionId, runId: 'scheduled-retry' } }
+  assert.deepEqual(await h.service.rerun(scheduled.id, 'request-1'), expected)
+  assert.deepEqual(await h.service.rerun(legacyCopy.id, 'request-2'), expected)
+  assert.deepEqual(retried, [[origin.occurrenceId, 'request-1'], [origin.occurrenceId, 'request-2']])
+  assert.deepEqual(h.executed, [])
+  assert.equal((await h.manager.getAllTasks()).length, 3)
+  assert.equal((await h.manager.getTask(legacyCopy.id))?.executionHealth, 'start-failed')
+
+  const blocked = new AppError('INVALID_STATE', { message: scheduledRetryMessages.schedulerStopped })
+  h.deps.rerunScheduledRun = async () => { throw blocked }
+  await assert.rejects(h.service.rerun(legacyCopy.id, 'request-3'), error => error === blocked)
+  assert.equal((await h.manager.getAllTasks()).length, 3)
+  assert.deepEqual(h.executed, [])
 })

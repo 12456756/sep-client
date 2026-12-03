@@ -12,6 +12,7 @@ import { arrangementEmployeeReplacementSchema } from '../../shared/arrangement-e
 import { WECHAT_CONNECTOR_NAME } from '../../shared/wechat-connector';
 import type { ArrangementExecutionSnapshot, ArrangementFinalFileSnapshot, ArrangementPlanSnapshot, TaskExecutionEvent, ClientTask, ClientTaskMessage } from '../../shared/types';
 import { GENERAL_ASSISTANT_ID } from './general-assistant';
+import { conversationDisplayText, LEGACY_ATTACHMENT_ONLY_PROMPT } from './conversation-input';
 import type {
   SharedContext,
   WorkActivity,
@@ -220,6 +221,9 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     : resolvedKind === 'conversation'
       ? 'conversation'
       : meta?.kind ?? (task.prompt.startsWith(LEGACY_WORKFLOW_MARKER) ? 'flow' : 'conversation');
+  const hasInitialAttachments = kind === 'conversation' && (!!plan?.inputSnapshot?.attachments.length
+    || (task.prompt === LEGACY_ATTACHMENT_ONLY_PROMPT && task.title === '附件消息'));
+  const taskGoal = conversationDisplayText(readableGoal(task.prompt), hasInitialAttachments);
   const effectiveExecution = executionFromEvents(plan, arrangementEvents, arrangementExecution);
   let status = toWorkStatus(task.status);
   const scheduledWithoutRun = !!task.scheduledOrigin && task.activeRunId === null;
@@ -272,7 +276,8 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     knowledge: plan?.knowledge,
     title: task.title,
     pinnedAt: task.pinnedAt ?? null,
-    goal: meta?.goal || readableGoal(task.prompt),
+    goal: meta?.goal || taskGoal,
+    ...(hasInitialAttachments ? { hasInitialAttachments } : {}),
     kind,
     workType,
     status,
@@ -299,13 +304,14 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     updatedAt: task.completedAt ?? task.lastRunEndedAt ?? task.currentRunStartedAt ?? task.queuedAt ?? task.startedAt ?? task.createdAt,
     participants: task.wechatOrigin ? [] : currentEmployeeId === GENERAL_ASSISTANT_ID ? [GENERAL_ASSISTANT_ID] : meta?.participants.length ? meta.participants : [currentEmployeeId].filter(Boolean),
     deliverables,
+    ...(kind === 'conversation' && task.conversationFileDeliveries ? { conversationFileDeliveries: task.conversationFileDeliveries } : {}),
     arrangementExecution: kind === 'flow' ? effectiveExecution : undefined,
     timeline: buildTimeline(task, kind, currentEmployeeName),
-    messages: buildMessages(task, messages, streamingText, currentEmployeeId, currentEmployeeName, streamingRunId),
+    messages: buildMessages(task, taskGoal, messages, streamingText, currentEmployeeId, currentEmployeeName, streamingRunId),
     activities: status === 'completed' || status === 'failed' || status === 'paused'
       ? activities.map(activity => activity.state === 'running' ? { ...activity, state: status === 'completed' ? 'completed' : 'failed', endedAt: task.completedAt ?? task.createdAt } : activity)
       : activities,
-    sharedContext: meta?.sharedContext ?? { goal: readableGoal(task.prompt), confirmedInputs: [], previousResults: [], userNotes: [] },
+    sharedContext: meta?.sharedContext ?? { goal: taskGoal, confirmedInputs: [], previousResults: [], userNotes: [] },
     /*
      * 为什么中断 / 为什么被终止，都落在 task.error 上：平台报的失败原因写在这里，
      * 用户自己填的终止原因也由 stopWork 写在这里（见 useEnterpriseWorkspace）。
@@ -353,6 +359,7 @@ function buildTimeline(task: ClientTask, kind: 'conversation' | 'flow', employee
 
 function buildMessages(
   task: ClientTask,
+  taskGoal: string,
   messages: ClientTaskMessage[] | undefined,
   streamingText: string | undefined,
   employeeId: string,
@@ -365,14 +372,15 @@ function buildMessages(
         role: message.role === 'user' ? 'user' : 'employee',
         employeeId: message.role === 'user' ? undefined : employeeId,
         employeeName: message.role === 'user' ? undefined : employeeName,
-        content: message.role === 'user' && message.content.includes(META_MARKER)
-          ? decodeWorkMeta(message.content)?.goal ?? readableGoal(message.content)
+        content: message.role === 'user'
+          ? conversationDisplayText(message.content.includes(META_MARKER)
+            ? decodeWorkMeta(message.content)?.goal ?? readableGoal(message.content) : message.content, !!message.attachments?.length)
           : message.content,
         createdAt: message.createdAt,
         runId: message.runId,
         attachments: message.attachments,
       }))
-    : task.prompt.trim() ? [{ id: `${task.id}-goal`, role: 'user', content: decodeWorkMeta(task.prompt)?.goal ?? readableGoal(task.prompt), createdAt: task.createdAt }] : [];
+    : taskGoal.trim() ? [{ id: `${task.id}-goal`, role: 'user', content: decodeWorkMeta(task.prompt)?.goal ?? taskGoal, createdAt: task.createdAt }] : [];
 
   if (streamingText) {
     source.push({ id: `${task.id}-streaming`, role: 'employee', employeeId, employeeName, content: streamingText, createdAt: Date.now(), runId: streamingRunId });

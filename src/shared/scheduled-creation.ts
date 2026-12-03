@@ -10,13 +10,14 @@ const textSchema = z.string().trim().min(1).max(16000)
 const timestampSchema = z.number().int().nonnegative().max(8640000000000000)
 const messageSchema = z.object({ role: z.literal('user'), content: textSchema, receivedAt: timestampSchema.optional(), referenceMaterials: referenceMaterialsSchema.optional() }).strict()
 const submissionKeySchema = z.string().trim().min(1).max(256)
+export const scheduleCreationDeliverableRule = 'List the requested work products. Keep external actions and outcome or receipt reporting in the goal, not as extra deliverables unless the user explicitly asks to save a separate file.'
 
 const scheduleInterpretationFields = z.object({
   status: z.enum(['ready', 'needs_input', 'blocked']),
   task: z.object({
     title: z.string().trim().min(1).max(160).nullable(),
     goal: textSchema.nullable(),
-    deliverables: z.array(z.string().trim().min(1).max(2000)).max(32),
+    deliverables: z.array(z.string().trim().min(1).max(2000)).max(32).describe(scheduleCreationDeliverableRule),
     clientImages: scheduledClientImagesSchema.optional().describe('Required when the user explicitly asks for client-generated or client-edited images with a known count (including images the client generates/edits and saves for delivery). Use {generate:3,edit:1} for three new images and one reference-based cover. Preserve on time-only changes. Omit for ordinary PNG exports, existing images, or no such request. If the required count or operation is ambiguous, ask a deliverables question instead of guessing.'),
     execution: z.union([
       z.object({ mode: z.literal('employee'), subscriptionId: subscriptionIdSchema.nullable() }).strict(),
@@ -117,6 +118,7 @@ export const conversationScheduleApprovalSchema = z.object({
   title: z.string().min(1).max(160), goal: textSchema, timezone: timezoneSchema,
   firstRunAt: timestampSchema, recurrence: z.string().max(200).nullable(), executor: z.string().trim().min(1).max(300).optional(),
   clientImages: scheduledClientImagesSchema.optional(),
+  delivery: z.string().max(4500).optional(),
 }).strict()
 export const conversationScheduleReceiptSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('pending') }).strict(),

@@ -13,6 +13,7 @@ import type { EnterpriseOrganization } from './platform-supplement-contracts'
 import type { ModelCatalogEntry } from './model-catalog-contracts'
 import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPermissionPreset, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
 import type { MultimediaSettings } from './multimedia-settings'
+import type { MediaQuotePreferenceAction } from './media-quote-confirmation'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
 import type {
   ComputeAllowance,
@@ -55,6 +56,7 @@ import type {
   TaskExecutionEvent,
   TaskListResult,
   TaskResult,
+  RerunTaskOutcome,
   TaskRunListResult,
   TaskRunResult,
   TaskTimelineResult,
@@ -226,6 +228,7 @@ export interface ExecuteTaskInput {
 
 export interface ContinueTaskInput {
   messageId?: string
+  approveConversationFullFileAccess?: true
   scheduleDraftAction?: import('./scheduled-creation').ConversationScheduleDraftAction
   knowledge?: KnowledgeSelection
   taskId: string
@@ -357,7 +360,6 @@ export interface ElectronAPI {
   deleteScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   checkScheduledRun: (id: string) => Promise<IpcCommandResult>
   retryFailedScheduledRun: (id: string) => Promise<IpcCommandResult & { data?: { runId: string } }>
-  acknowledgeScheduledRun: (value: { id: string; confirmed: true }) => Promise<IpcCommandResult>
   cancelScheduledRun: (id: string) => Promise<IpcCommandResult>
   resumeScheduledTasks: () => Promise<IpcCommandResult>
   requestKnowledge: <R extends KnowledgeRequestInput>(input: R) => Promise<KnowledgeResult<R['action']>>
@@ -389,7 +391,7 @@ export interface ElectronAPI {
   retryMediaSave: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult>
   cancelMediaJob: (input: { taskId: string; jobId: string; cancelUpstream: boolean }) => Promise<IpcCommandResult>
   resumeMediaTracking: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult>
-  redoMediaJob: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult & { data?: MediaJobView }>
+  redoMediaJob: (input: { taskId: string; jobId: string }) => Promise<IpcCommandResult & { data?: MediaJobView; cancelled?: boolean }>
   getUpdateState: () => Promise<UpdateStateResult>
   checkForUpdate: () => Promise<IpcCommandResult>
   downloadUpdate: () => Promise<IpcCommandResult>
@@ -438,6 +440,7 @@ export interface ElectronAPI {
   logout: () => Promise<LogoutResult>
   getSubscriptions: () => Promise<InstanceListResult>
   getMultimediaSettings: (input: { subscriptionId: string }) => Promise<IpcCommandResult & { data?: MultimediaSettings }>
+  mediaQuotePreference: (input: MediaQuotePreferenceAction) => Promise<IpcCommandResult & { data?: { enabled: boolean } }>
   getEmployeeStatus: () => Promise<EmployeeStatusResult>
   getEnterpriseOrganization: () => Promise<OrganizationResult>
   getEnabledModels: () => Promise<ModelCatalogResult>
@@ -462,7 +465,7 @@ export interface ElectronAPI {
   switchConversationModel: (input: SwitchConversationModelInput) => Promise<IpcCommandResult & { plan?: ArrangementPlanSnapshot }>
   getTaskMessages: (taskId: string) => Promise<TaskMessagesResult>
   retryTask: (input: string | RetryTaskInput) => Promise<IpcCommandResult>
-  rerunTask: (input: { taskId: string; requestId: string }) => Promise<TaskResult>
+  rerunTask: (input: { taskId: string; requestId: string }) => Promise<({ success: true } & RerunTaskOutcome) | { success: false; error: IpcError }>
   getTask: (taskId: string) => Promise<TaskResult>
   getAllTasks: () => Promise<TaskListResult>
   listTaskRuns: (taskId: string) => Promise<TaskRunListResult>
@@ -470,7 +473,7 @@ export interface ElectronAPI {
   getTaskRun: (taskId: string, runId: string) => Promise<TaskRunResult>
   getTaskTimeline: (taskId: string, runId: string) => Promise<TaskTimelineResult>
   pauseTask: (taskId: string) => Promise<IpcCommandResult>
-  cancelTask: (taskId: string, reason?: string) => Promise<IpcCommandResult>
+  cancelTask: (taskId: string, reason?: string, confirmationToken?: string | null) => Promise<IpcCommandResult & { confirmation?: import('./conversation-queue').ConversationStopConfirmation }>
   getArrangementContext: () => Promise<unknown>
   getArrangementPlan: (taskId: string) => Promise<ArrangementPlanResult>
   getArrangementExecution: (taskId: string) => Promise<ArrangementExecutionResult>
@@ -497,7 +500,7 @@ export interface ElectronAPI {
   validateArrangementDraft: (draftId: string) => Promise<unknown>
   preflightArrangementDraft: (input: { draftId: string; expectedRevision: number }) => Promise<ArrangementDraftPreflightResult>
   confirmArrangementDraft: (input: { draftId: string; expectedRevision: number; idempotencyKey: string }) => Promise<unknown>
-  confirmAndStartArrangement: (input: { draftId: string; expectedRevision: number; idempotencyKey: string; fullFileAccess?: true }) => Promise<{ success: boolean; plan?: ArrangementPlanSnapshot; task?: TaskReadView; execution?: { id: string; status: 'queued' | 'running' }; error?: TaskError }>
+  confirmAndStartArrangement: (input: { draftId: string; expectedRevision: number; idempotencyKey: string; fullFileAccess?: true; approveConversationFullFileAccess?: true }) => Promise<{ success: boolean; plan?: ArrangementPlanSnapshot; task?: TaskReadView; execution?: { id: string; status: 'queued' | 'running' }; error?: TaskError }>
   planArrangementDraft: (input: PlanArrangementDraftInput) => Promise<ArrangementPlanningStartResult>
   cancelArrangementPlanning: (input: CancelArrangementPlanningInput) => Promise<ArrangementPlanningCancelResult>
   requestEmployeeAccess: (input: RequestEmployeeAccessInput) => Promise<ArrangementDraftResult>

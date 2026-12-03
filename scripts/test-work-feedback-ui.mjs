@@ -9,6 +9,9 @@ import { chromium } from 'playwright-core'
 const origin = process.env.SEP_PREVIEW_ORIGIN ?? 'http://127.0.0.1:5184'
 const referenceUploadOnly = process.argv.includes('--reference-upload-only')
 const scheduleOnly = process.argv.includes('--schedule-only')
+const imageTrackingOnly = process.argv.includes('--image-tracking-only')
+const reducedDialogsOnly = process.argv.includes('--reduced-dialogs-only')
+const billingOnly = process.argv.includes('--billing-only')
 const main = await (await fetch(origin + '/main.tsx')).text()
 const react = main.match(/from "([^"]*react\.js[^"]*)"/)[1]
 const dom = main.match(/from "([^"]*react-dom_client[^"]*)"/)[1]
@@ -21,6 +24,7 @@ const {useEnterpriseWorkspace}=await import('/features/enterprise/useEnterpriseW
 const {MediaArtifactsPanel}=await import('/components/workspace/MediaArtifactsPanel.tsx');
 const {ToolApprovalDialog}=await import('/components/ToolApprovalDialog.tsx');
 const {CREATE_SCHEDULED_TASK_TOOL}=await import('/shared/scheduled-creation.ts');
+const {MEDIA_BILLING_APPROVAL}=await import('/shared/media-billing-approval.ts');
 const {InlineFileApproval,InlineFileApprovals,isInlineFileApproval}=await import('/components/enterprise/InlineFileApproval.tsx');
 const {default:DocumentPreviewDialog}=await import('/components/workspace/DocumentPreviewDialog.tsx');
 const task={id:'task-a',title:'工作名称',prompt:'测试',status:'completed',createdAt:1,updatedAt:1,completedAt:2,activeRunId:null,ownerId:'member',ownerEnterpriseId:'enterprise',subscriptionId:'sub',files:[],logs:[],workType:{state:'resolved',kind:'conversation'}};
@@ -33,8 +37,10 @@ listSkillLibrary:async()=>({success:true,data:[]}),getAllTasks:async()=>({succes
 getArrangementPlan:async()=>({success:true,plan:null}),getTaskTimeline:async()=>({success:true,events:[]}),
 onTaskListUpdated:()=>()=>{},onTaskUpdated:()=>()=>{},onPiEvent:()=>()=>{},
 updateTaskDetails:async patch=>{window.calls.rename++;return new Promise(resolve=>{window.finishRename=()=>resolve({success:false,error:{message:'工作名称保存失败，请联系平台管理员'}})});},
-deleteTask:async()=>{window.calls.delete++;return {success:true}},cancelTask:async()=>{window.calls.stop++;return {success:true}},
+deleteTask:async()=>{window.calls.delete++;return {success:true}},cancelTask:async(_id,_reason,token)=>{if(window.stopCount&&!token)return {success:true,confirmation:{count:window.stopCount,token:'a'.repeat(64)}};window.calls.stop++;return {success:true}},
 getTaskVideo:async()=>({success:true,data:null}),getTaskMedia:async()=>({success:true,data:{capabilities:null,assets:[asset],jobs:window.includeJob?[job]:[],selectedReferenceIds:[],archived:false}}),
+cancelMediaJob:async input=>{window.imageStop=input;job.trackingStatus='STOPPED';return {success:true}},
+redoMediaJob:async input=>{window.imageRedo=input;return {success:true}},
 previewMediaAsset:async()=>window.previewFail?({success:false,error:{message:'图片预览失败，请联系平台管理员'}}):({success:true,data:{mime:'image/png',bytes:Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY5cAAAAASUVORK5CYII='),c=>c.charCodeAt(0))}}),
 previewArrangementDocument:async()=>new Promise(resolve=>{window.finishPreview=()=>resolve({success:false,error:{message:'文档预览失败，请联系平台管理员'}})}),
 exportMediaAsset:async()=>{window.calls.export++;return {success:true,cancelled:false}},
@@ -45,6 +51,7 @@ const approve=React.useCallback(()=>{window.calls.approve++;setApproval(null)},[
 const revise=React.useCallback(()=>{window.calls.revise++;setApproval(null)},[]);
 const inline=approval&&isInlineFileApproval(approval.toolName);
 return React.createElement('main',null,
+mode==='billing'?['image','video'].map(kind=>React.createElement('button',{key:kind,onClick:()=>{const now=Date.now();setApproval({toolName:MEDIA_BILLING_APPROVAL,registeredTool:true,requestId:'billing-'+kind,timestamp:now,expiresAt:now+60000,input:{kind,amount:'1.250000',currency:'CNY',quoteExpiresAt:now+60000,...(kind==='image'?{operation:'generate',count:2}:{operation:'video-to-video',durationSeconds:5})}})}},kind==='image'?'打开图片计费确认':'打开视频计费确认')):null,
 mode==='schedule'?React.createElement('button',{onClick:()=>setApproval({toolName:CREATE_SCHEDULED_TASK_TOOL,requestId:'schedule-review',expiresAt:Date.now()+60_000,input:{title:'每日销售统计',goal:'读取钉钉 AI 表格「销售1」，汇总销售数据。通过钉钉发送文档给示例收件人。'+(window.longSchedule?'\n\n'+('核实数据与发送权限。'.repeat(10)+'\n\n').repeat(55):'\n\n核实数据范围、异常记录与收件人权限；不重复发送结果不确定的内容。')+'\n\nDeliverables:\n- 销售统计文档',timezone:'Asia/Shanghai',firstRunAt:Date.UTC(2026,10,27,10,5),recurrence:'5 18 * * *',executor:'通用助手'}})},'打开定时任务确认'):null,
 mode==='actions'?React.createElement('div',null,React.createElement('button',{onClick:()=>workspace.renameWork('task-a')},'重命名'),React.createElement('button',{onClick:()=>workspace.deleteWork('task-a')},'删除工作'),React.createElement('button',{onClick:()=>workspace.stopWork('task-a','用户终止')},'终止工作')):null,
 mode==='media'?React.createElement(MediaArtifactsPanel,{taskId:'task-a'}):null,
@@ -73,6 +80,108 @@ try {
       return dialog
     }
     const dismiss = () => page.getByRole('button', { name: '知道了', exact: true }).click()
+
+    const exportWithoutPopup = async () => {
+      await page.getByRole('button', { name: '导出图片', exact: true }).click()
+      await page.locator('.media-preview-dialog[open]').getByRole('status').filter({ hasText: '图片已导出' }).waitFor()
+      assert.equal(await page.locator('.feedback-dialog').count(), 0)
+      checks++
+    }
+    const stopWithAndWithoutQueue = async (theme) => {
+      await reset()
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme }, theme)
+      await page.getByRole('button', { name: '终止工作', exact: true }).click()
+      await page.waitForFunction(() => window.calls.stop === 1)
+      assert.equal(await page.locator('.feedback-dialog').count(), 0); checks++
+      await reset()
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.stopCount = 2 }, theme)
+      await page.getByRole('button', { name: '终止工作', exact: true }).click()
+      await notice('同时会取消 2 条待处理消息')
+      await page.keyboard.press('Escape'); await frames()
+      assert.equal(await page.evaluate(() => window.calls.stop), 0); checks++
+      await page.getByRole('button', { name: '终止工作', exact: true }).click()
+      await (await notice('同时会取消 2 条待处理消息')).getByRole('button', { name: '终止', exact: true }).click()
+      await page.waitForFunction(() => window.calls.stop === 1); checks++
+    }
+    if (billingOnly) {
+      for (const theme of ['light', 'dark']) {
+        await reset()
+        await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.setMode('billing') }, theme)
+        for (const [label, detail] of [['图片', '生成图片，共 2 张。'], ['视频', '参考视频生成视频，时长 5 秒。']]) {
+          const trigger = page.getByRole('button', { name: `打开${label}计费确认` })
+          const focused = page.locator(':focus')
+          await trigger.press('Enter')
+          const dialog = await notice('本次报价：¥1.250000（人民币）')
+          assert.equal(await dialog.getByText(detail, { exact: false }).count(), 1)
+          const cancel = dialog.getByRole('button', { name: '取消', exact: true })
+          const confirm = dialog.getByRole('button', { name: '确认并生成', exact: true })
+          await cancel.and(focused).waitFor()
+          for (const [key, control] of [['Tab', confirm], ['Shift+Tab', cancel]]) {
+            await page.keyboard.press(key)
+            await control.and(focused).waitFor()
+            assert.notEqual(await control.evaluate(element => window.getComputedStyle(element).outlineStyle), 'none')
+          }
+          await page.keyboard.press('Escape')
+          await trigger.and(focused).waitFor()
+          await trigger.press('Enter')
+          await confirm.click()
+          const expected = label === '图片' ? 1 : 2
+          await page.waitForFunction(n => window.calls.approve === n && window.calls.deny === n, expected)
+          checks++
+        }
+      }
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
+    if (reducedDialogsOnly) {
+      for (const theme of ['light', 'dark']) {
+        await reset()
+        await page.evaluate(theme => { document.documentElement.dataset.theme = theme; window.setMode('media') }, theme)
+        await page.getByRole('button', { name: '放大查看成果 1', exact: true }).click()
+        await exportWithoutPopup()
+        await stopWithAndWithoutQueue(theme)
+      }
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
+
+    if (imageTrackingOnly) {
+      for (const theme of ['light', 'dark']) {
+        await reset()
+        await page.evaluate(theme => {
+          document.documentElement.dataset.theme = theme
+          const getMedia = window.electronAPI.getTaskMedia
+          window.includeJob = true
+          window.electronAPI.getTaskMedia = async () => {
+            const result = await getMedia()
+            Object.assign(result.data.jobs[0], { generationStatus: window.imageTerminal ? 'FAILED' : 'RUNNING',
+              trackingStatus: window.imageStop ? 'STOPPED' : 'ACTIVE', error: undefined })
+            return result
+          }
+          window.setMode('media')
+        }, theme)
+        const stop = page.getByRole('button', { name: '停止本地跟踪', exact: true })
+        await stop.waitFor()
+        assert.match(await stop.getAttribute('aria-describedby'), /-stop-job-a$/)
+        await page.getByText(/不会取消平台任务/).waitFor()
+        await stop.click()
+        await page.getByRole('button', { name: '恢复跟踪', exact: true }).waitFor()
+        assert.deepEqual(await page.evaluate(() => window.imageStop), { taskId: 'task-a', jobId: 'job-a', cancelUpstream: false })
+        assert.equal(await page.locator('.feedback-dialog').count(), 0)
+
+        await page.evaluate(() => { window.imageTerminal = true; window.dispatchEvent(new Event('focus')) })
+        await page.getByRole('button', { name: '重做（可能收费）', exact: true }).click()
+        await page.waitForFunction(() => !!window.imageRedo)
+        assert.deepEqual(await page.evaluate(() => window.imageRedo), { taskId: 'task-a', jobId: 'job-a' })
+        assert.equal(await page.locator('.feedback-dialog').count(), 0)
+        checks++
+      }
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
 
     if (!referenceUploadOnly) {
       for (const theme of ['light', 'dark']) {
@@ -184,10 +293,7 @@ try {
     await page.keyboard.press('Escape'); await frames()
     assert.equal(await page.locator('.feedback-dialog').count(), 0)
     assert.equal(await page.locator('.media-preview-dialog[open]').count(), 1)
-    await page.getByRole('button', { name: '导出图片', exact: true }).click()
-    await notice('图片已导出')
-    await page.waitForTimeout(2200)
-    assert.equal(await page.locator('.feedback-dialog').count(), 0); checks++
+    await exportWithoutPopup()
 
     await reset()
     await page.evaluate(() => window.setMode('document'))
@@ -208,13 +314,7 @@ try {
     await page.waitForFunction(() => window.calls.deny === 3)
     assert.equal(await page.locator('.feedback-dialog').count(), 0); checks++
 
-    await reset()
-    await page.evaluate(() => document.documentElement.dataset.theme = 'dark')
-    await page.getByRole('button', { name: '终止工作', exact: true }).click()
-    await notice('确认终止当前对话任务')
-    await page.screenshot({ path: join(tmpdir(), 'sep-work-feedback-dark-' + width + '.png') })
-    await page.keyboard.press('Escape'); await frames()
-    assert.equal(await page.evaluate(() => window.calls.stop), 0); checks++
+    await stopWithAndWithoutQueue('dark')
     assert.deepEqual(errors, [])
     await page.close()
   }

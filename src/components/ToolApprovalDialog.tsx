@@ -7,18 +7,20 @@ import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatS
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
 import { DELETE_SCHEDULED_TASK_TOOL, scheduleActionApprovalSchema, scheduleManagementApprovalSchema, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
-import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD, conversationVideoApprovalSchema } from '../shared/conversation-video-approval'
+import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
+import { MEDIA_QUOTE_CONFIRMATION, mediaQuoteConfirmation, quotePrompt } from '../shared/media-quote-confirmation'
 
 type ToolApprovalRequest = Pick<ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary' | 'expiresAt'>
   & Partial<Pick<ToolAuthorizationRequest, 'requestId' | 'timestamp'>>
 interface Props {
   request: ToolApprovalRequest | null
   onApprove: () => void
-  onDeny: () => void
+  onDeny: (reason?: string) => void
   onReviseScheduleTime?: () => void
 }
 
 const mediaSeconds = z.number().min(0).max(86400)
+const motionApproval = z.object({ operation: z.literal('motion_confirm_preview'), previewFile: z.string().regex(/^motion-preview-[a-f0-9]{8}-[a-f0-9]{3}\.mp4$/) })
 const mediaOverlay = { name: z.string().max(400), position: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right']), size: z.number().min(0.1).max(0.5) }
 const mediaPlan = z.object({
   aspect: z.enum(['16:9', '9:16', '1:1']), resolution: z.literal([720, 1080]), durationSeconds: mediaSeconds,
@@ -28,6 +30,8 @@ const mediaPlan = z.object({
     speed: z.number().min(0.5).max(2).optional(), freeze: mediaSeconds.optional() })).min(1).max(8),
   transitions: z.array(mediaSeconds).max(7), fadeIn: mediaSeconds, fadeOut: mediaSeconds,
   music: z.object({ name: z.string().max(400), volume: z.number().min(0).max(1) }).optional(),
+  narration: z.object({ name: z.string().max(400), atMs: z.number().int().min(0).max(3_600_000),
+    durationSeconds: mediaSeconds, volume: z.number().min(0).max(1) }).optional(),
   watermark: z.object({ ...mediaOverlay, opacity: z.number().min(0.1).max(1) }).optional(),
   pip: z.object({ ...mediaOverlay, at: mediaSeconds, start: mediaSeconds, end: mediaSeconds }).optional(),
   audio: z.object({ denoise: z.boolean(), normalize: z.boolean(), duckMusic: z.boolean() }).optional(),
@@ -35,7 +39,7 @@ const mediaPlan = z.object({
 function compositionApproval(input: unknown): string | undefined {
   const parsed = mediaPlan.safeParse(input)
   if (!parsed.success) return undefined
-  const { aspect, resolution, durationSeconds, clips, transitions, fadeIn, fadeOut, music, watermark, pip, audio } = parsed.data
+  const { aspect, resolution, durationSeconds, clips, transitions, fadeIn, fadeOut, music, narration, watermark, pip, audio } = parsed.data
   const seconds = (n: number) => String(Number(n.toFixed(3)))
   const motion = { still: '静止', 'zoom-in': '推近', 'pan-left': '向左横移', 'pan-right': '向右横移' }
   const position = { 'top-left': '左上', 'top-right': '右上', 'bottom-left': '左下', 'bottom-right': '右下' }
@@ -48,10 +52,11 @@ function compositionApproval(input: unknown): string | undefined {
   })
   if (fadeIn || fadeOut) lines.push(`整片淡入 ${seconds(fadeIn)} 秒，淡出 ${seconds(fadeOut)} 秒`)
   if (music) lines.push(`配乐：${music.name.slice(0, 100)}（音量 ${Math.round(music.volume * 100)}%）`)
+  if (narration) lines.push(`旁白：${narration.name.slice(0, 100)}（成片第 ${seconds(narration.atMs / 1000)} 秒开始，时长 ${seconds(narration.durationSeconds)} 秒，音量 ${Math.round(narration.volume * 100)}%）`)
   if (watermark) lines.push(`水印：${watermark.name.slice(0, 100)}（${position[watermark.position]}，尺寸上限 ${Math.round(watermark.size * 100)}%，不透明度 ${Math.round(watermark.opacity * 100)}%）`)
   if (pip) lines.push(`画中画：${pip.name.slice(0, 100)}（源片 ${seconds(pip.start)}–${seconds(pip.end)} 秒，成片第 ${seconds(pip.at)} 秒开始，${position[pip.position]}，尺寸上限 ${Math.round(pip.size * 100)}%，无原声）`)
   if (audio) {
-    const effects = [audio.denoise && '原声降噪', audio.normalize && '响度统一（目标 −16 LUFS）', audio.duckMusic && '原声活动时自动压低配乐'].filter(Boolean)
+    const effects = [audio.denoise && '原声降噪', audio.normalize && '响度统一（目标 −16 LUFS）', audio.duckMusic && (narration ? '原声或旁白活动时自动压低配乐' : '原声活动时自动压低配乐')].filter(Boolean)
     if (effects.length) lines.push(`声音：${effects.join('、')}`)
   }
   return `在本机合成并保存 MP4？${aspect}，${resolution}p，预计 ${seconds(durationSeconds)} 秒。原素材不会被覆盖。\n\n${lines.join('\n')}`
@@ -147,7 +152,9 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const remaining = deadline - Date.now()
     let settled = false
     let reviseScheduleTime = false
-    const settle = (accepted: boolean) => {
+    const toolName = request.toolName
+    const mediaQuote = toolName === MEDIA_QUOTE_CONFIRMATION
+    const settle = (accepted: boolean, reason = 'user_response') => {
       if (settled || !active) return
       settled = true
       resolved.current = request
@@ -155,38 +162,26 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         if (reviseScheduleTime && onReviseScheduleTime) onReviseScheduleTime()
         else onApprove()
       }
-      else onDeny()
+      else if (!mediaQuote || Date.now() < deadline) onDeny(mediaQuote ? reason : undefined)
     }
 
     const input = z.record(z.string(), z.unknown()).safeParse(request.input)
     const browserHandoff = isBrowserHandoffRequest(request)
     const detectedHandoff = isDetectedBrowserHandoff(request)
     // Generation is authorized and quoted by the host. Stale renderer requests cannot authorize it.
-    const hostOnly = ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video'].includes(request.toolName)
+    const hostOnly = ['media_generate_image', 'video_generate', 'video_from_image', 'video_from_video'].includes(toolName)
     if (!Number.isFinite(deadline) || remaining <= 0 || hostOnly) {
-      if (!detectedHandoff) settle(false)
+      if (!detectedHandoff && !mediaQuote) settle(false)
       return
     }
-    const toolName = request.toolName
+    const quote = mediaQuote ? mediaQuoteConfirmation.safeParse(request.input) : undefined
+    if (quote && (!quote.success || !request.registeredTool || request.expiresAt === undefined)) { settle(false, 'invalid_request'); return }
+    const mediaPrompt = quote?.success ? quotePrompt(quote.data) : undefined
     const name = toolName === OFFICE_TOOL_NAME ? 'OfficeCLI' : /^[\w.-]{1,128}$/.test(toolName) ? toolName : undefined
     let message = Object.hasOwn(messages, toolName) ? messages[toolName] : request.registeredTool === true
       ? name ? `允许本次使用 ${name}？` : '允许本次使用该工具？'
       : `员工请求执行未知工具“${toolName}”，风险无法确认，建议拒绝。是否仍允许？`
-    let videoAction: string | undefined
-    if (toolName === CONVERSATION_VIDEO_UPLOAD || toolName === CONVERSATION_VIDEO_SUBMIT) {
-      const parsed = conversationVideoApprovalSchema.safeParse(request.input)
-      if (!parsed.success || (toolName === CONVERSATION_VIDEO_UPLOAD) !== (parsed.data.stage === 'upload')) { settle(false); return }
-      const { stage, operation, referenceCount, durationSeconds } = parsed.data
-      const kind = { 'image-to-video': '参考图片生成视频', 'video-to-video': '参考视频生成视频', 'text-to-video': '文字生成视频' }[operation]
-      if (stage === 'upload') {
-        message = `允许将 ${referenceCount} 份参考${operation === 'image-to-video' ? '图片' : '视频'}上传到视频生成服务？\n\n用途：${kind}，预计生成 ${durationSeconds} 秒。本次仅授权上传，提交生成前会另行确认报价。`
-        videoAction = '允许上传'
-      } else {
-        const price = parsed.data.mock ? '模拟生成，不收费。' : `本次报价：¥${parsed.data.amountCny}（人民币）。`
-        message = `提交生成 ${durationSeconds} 秒的视频？\n\n方式：${kind}，参考素材 ${referenceCount} 份。\n${price}`
-        videoAction = '确认生成'
-      }
-    }
+    if (toolName === CONVERSATION_VIDEO_UPLOAD || toolName === CONVERSATION_VIDEO_SUBMIT) { settle(false); return }
     if (request.toolName === RUN_PYTHON_TOOL && input.success && typeof input.data.purpose === 'string') {
       message += `\n\n用途：${input.data.purpose.slice(0, 240)}`
     }
@@ -203,7 +198,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (scheduling) {
       const schedule = conversationScheduleApprovalSchema.safeParse(request.input)
       if (!schedule.success) { settle(false); return }
-      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages } = schedule.data
+      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery } = schedule.data
       scheduleTitle = title
       const separator = '\n\nDeliverables:\n'
       const split = goal.lastIndexOf(separator)
@@ -216,6 +211,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
           { label: '重复规则', value: recurrence ? scheduleRecurrenceLabel(recurrence) : '仅执行一次' },
           { label: '时区', value: timezone === 'Asia/Shanghai' ? '北京时间（UTC+8）' : timezone },
           ...(executor ? [{ label: '执行方式', value: executor }] : []),
+          ...(delivery ? [{ label: '投递', value: delivery }] : []),
           ...(clientImages ? [{ label: '客户端图片交付', value: `生图 ${clientImages.generate} 张，参考图编辑 ${clientImages.edit} 张` }] : []),
         ],
       }
@@ -228,7 +224,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     else if (updatingSchedule || deletingSchedule) {
       const parsed = scheduleManagementApprovalSchema.safeParse(request.input)
       if (!parsed.success || (updatingSchedule && !parsed.data.newTitle && !parsed.data.newTime && !parsed.data.newGoal)) { settle(false); return }
-      const { title, nextRunAt, timezone, enabled, newTitle, newTime, newGoal } = parsed.data
+      const { title, nextRunAt, timezone, enabled, newTitle, newTime, newGoal, delivery } = parsed.data
       const currentTime = nextRunAt ? `\n当前下次执行：${formatScheduleReceiptTime(nextRunAt, timezone)}。` : ''
       if (deletingSchedule) message = `删除定时任务「${title}」？${currentTime}\n\n删除后不再触发，保留历史执行记录和产出文件。`
       else {
@@ -239,6 +235,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
           message += `\n${newTime.recurrence.frequency === 'cron' ? `重复规则：${scheduleRecurrenceLabel(newTime.recurrence.expression)}。` : '仅执行一次。'}`
         }
         if (!enabled) message += '\n此任务当前未启用，修改不会启用它。'
+        if (delivery) message += `\n投递：${delivery}`
         if (newGoal) message += `\n\n确认后将根据以下完整工作目标重新生成执行计划；生成失败则保留原任务。\n\n新工作目标：\n${newGoal}`
       }
     } else if (scheduleAction) { settle(false); return }
@@ -247,7 +244,11 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         batch_transcode: '批量转码', frame: '提取视频帧', thumbnail_grid: '生成缩略图网格', gif: '导出 GIF', subtitle: '识别字幕' }
       const operation = z.custom<keyof typeof labels>(value => typeof value === 'string' && Object.hasOwn(labels, value)).safeParse(input.data.operation)
       const files = z.array(z.string()).max(8).safeParse(input.data.files)
-      if (operation.success && operation.data === 'compose') {
+      const motion = motionApproval.safeParse(input.data)
+      if (motion.success) {
+        message = `确认已经查看样片「${motion.data.previewFile}」并同意以它的模板作为批量出片依据？此操作不会开始渲染。`
+      } else if (typeof input.data.operation === 'string' && input.data.operation.startsWith('motion_')) { settle(false); return }
+      else if (operation.success && operation.data === 'compose') {
         const summary = compositionApproval(input.data.plan)
         if (!summary) { settle(false); return }
         message = summary
@@ -275,7 +276,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       else if (target && typeof target === 'object') message += ` 命令：${JSON.stringify(target)}`
     }
     const timer = window.setTimeout(() => {
-      if (detectedHandoff) settled = true // The host owns expiry for browser detection.
+      if (detectedHandoff || mediaQuote) settled = true // The host owns expiry for these requests.
       approval.abort()
       settle(false)
     }, remaining)
@@ -284,7 +285,8 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       key: `approval:${request.requestId ?? request.timestamp ?? deadline}`,
       message: scheduleTitle ?? message,
       ...(review ? { title: '创建并启用定时任务？', review } : {}),
-      actionLabel: videoAction ?? (sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.success ? scheduleAction.data.label : updatingSchedule ? '保存修改' : deletingSchedule ? '删除' : browserHandoff ? '已完成，继续' : '允许'),
+      actionLabel: sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.success ? scheduleAction.data.label : updatingSchedule ? '保存修改' : deletingSchedule ? '删除' : browserHandoff ? '已完成，继续' : '允许',
+      ...mediaPrompt,
       ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
         reviseScheduleTime = true
         return { success: true }
@@ -295,7 +297,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       active = false
       window.clearTimeout(timer)
       approval.abort()
-      if (detectedHandoff) return // A resolved host request is removed by the app, not denied again.
+      if (detectedHandoff || mediaPrompt) return // A resolved host request is removed by the app, not denied again.
       // StrictMode replays the same request's effect; only a real departure denies it.
       queueMicrotask(() => {
         if (!settled && (lifetime.current?.token === token || lifetime.current?.request !== request)) {

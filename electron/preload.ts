@@ -144,6 +144,7 @@ function registerPasteTarget(binding: Parameters<ElectronAPI['bindAttachmentPast
 
 const electronAPI = {
   getMultimediaSettings: input => ipcRenderer.invoke(INVOKE_CHANNELS.MULTIMEDIA_GET_SETTINGS, input),
+  mediaQuotePreference: input => ipcRenderer.invoke(INVOKE_CHANNELS.MULTIMEDIA_QUOTE_PREFERENCE, input),
   getSkillImportState: () => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_IMPORT_STATE),
   confirmSkillImportConsent: input => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_IMPORT_CONSENT, input),
   selectSkillImportRoot: () => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_IMPORT_SELECT_ROOT),
@@ -177,7 +178,6 @@ const electronAPI = {
   deleteScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_DELETE, input),
   checkScheduledRun: id => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CHECK, id),
   retryFailedScheduledRun: id => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, id),
-  acknowledgeScheduledRun: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_ACKNOWLEDGE, input),
   cancelScheduledRun: id => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CANCEL, id),
   resumeScheduledTasks: () => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_RESUME_SCHEDULER),
   requestKnowledge: (input: KnowledgeRequestInput) => ipcRenderer.invoke(INVOKE_CHANNELS.KNOWLEDGE_REQUEST, input),
@@ -312,7 +312,7 @@ const electronAPI = {
   getTaskRun: (taskId, runId) => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_RUN, { taskId, runId }),
   getTaskTimeline: (taskId, runId) => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_TIMELINE, { taskId, runId }),
   pauseTask: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_PAUSE, taskId),
-  cancelTask: (taskId, reason) => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_CANCEL, { taskId, reason }),
+  cancelTask: (taskId, reason, confirmationToken) => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_CANCEL, { taskId, reason, confirmationToken }),
   deleteTask: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_DELETE, taskId),
   updateTaskDetails: input => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_UPDATE_DETAILS, input),
   getTaskStats: () => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_STATS),

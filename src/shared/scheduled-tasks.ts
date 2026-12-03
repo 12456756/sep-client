@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
+import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
 
 export const recurrenceSchema = z.union([
@@ -74,13 +75,24 @@ export const scheduledDingTalkActionLabels = {
 type ScheduledDingTalkAction = keyof typeof scheduledDingTalkActionLabels
 const scheduledDingTalkActionSchema = z.custom<ScheduledDingTalkAction>(value =>
   typeof value === 'string' && Object.hasOwn(scheduledDingTalkActionLabels, value))
+const scheduledEvidenceText = z.string().trim().min(1).max(256).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
+export const scheduledDeliveryReceiptSchema = z.object({
+  action: scheduledEvidenceText, target: scheduledEvidenceText,
+  confirmation: z.enum(['confirmed', 'submitted']),
+  attachmentSha256: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+}).strict()
+export type ScheduledDeliveryReceipt = z.infer<typeof scheduledDeliveryReceiptSchema>
 export const scheduledOperationSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/), tool: z.string().max(120),
+  replayKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  wechatItem: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   dingTalkAction: scheduledDingTalkActionSchema.optional(),
   status: z.enum(['submitting', 'succeeded', 'failed', 'unknown', 'not-executed']),
   target: z.string().max(256).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u).optional(),
   receipt: z.string().max(256).optional(),
-  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'browser-redirect-unverified']).optional(),
+  delivery: scheduledDeliveryReceiptSchema.optional().catch(undefined),
+  impact: z.literal('auxiliary').optional().catch(undefined),
+  reason: z.enum(['not-attempted', 'scope-unverified', 'cancelled', 'connection-unavailable', 'target-unverified', 'platform-rejected', 'receipt-unverified', 'submission-uncertain', 'previous-submission-uncertain', 'file-not-published', 'interaction-required', 'authentication-required', 'resource-not-found', 'read-diagnostic-rejected', 'diagnostic-rejected', 'browser-redirect-unverified', 'wechat-unbound', 'wechat-rebind', 'wechat-no-context']).optional(),
 }).strict()
 export type ScheduledOperation = z.infer<typeof scheduledOperationSchema>
 export const scheduledClientImagesSchema = z.object({
@@ -115,6 +127,8 @@ const scheduleBaseSchema = z.object({
   }),
   permissions: z.object({ preset: z.enum(['workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']) }).strict(),
   actions: scheduledActionsSchema.optional(),
+  // Legacy field: accepted for persisted schedules but no longer used for authorization.
+  wechatDelivery: z.boolean().optional(),
   workspaceIdentity: z.string().regex(/^\d+:\d+:-?\d+$/u).max(120).optional(),
   // Older schedules and the isolated WeChat compatibility entry grant local-only execution.
   localWorkspaceIdentity: z.string().regex(/^\d+:\d+:-?\d+$/u).max(120).optional(),
@@ -151,9 +165,11 @@ export const scheduledWorkSourceSchema = z.object({ taskId: sourceId, templateId
 export type ScheduledWorkSourceRef = z.infer<typeof scheduledWorkSourceSchema>
 export const workScheduleTimingSchema = z.object({ name: z.string().trim().min(1).max(160), scheduledAt: z.number().int().positive().max(8640000000000000),
   timezone: scheduleTimeRequestSchema.shape.timezone, recurrence: recurrenceSchema }).strict()
-export const createWorkScheduleSchema = workScheduleTimingSchema.extend({ requestId: z.string().uuid(), taskId: sourceId, expectedPlanHash: sourceHash })
-export const editWorkScheduleSchema = workScheduleTimingSchema.extend({ id: sourceId, expectedRevision: z.number().int().positive() })
-export const workScheduleContextSchema = z.object({ taskId: sourceId, planHash: sourceHash, title: z.string().min(1).max(160), subscriptionId: sourceId, modelId: z.string().min(1).max(160) }).strict()
+// Keep legacy retry payloads valid, including their original idempotency fingerprint.
+export const createWorkScheduleSchema = workScheduleTimingSchema.extend({ requestId: z.string().uuid(), taskId: sourceId, expectedPlanHash: sourceHash, wechatDelivery: z.boolean().optional() })
+export const editWorkScheduleSchema = workScheduleTimingSchema.extend({ id: sourceId, expectedRevision: z.number().int().positive(), wechatDelivery: z.boolean().optional() })
+export const workScheduleContextSchema = z.object({ taskId: sourceId, planHash: sourceHash, title: z.string().min(1).max(160), subscriptionId: sourceId, modelId: z.string().min(1).max(160),
+  wechatIntent: scheduledWechatIntentSchema.optional(), wechatAmbiguous: z.literal(true).optional() }).strict()
 export type CreateWorkSchedule = z.infer<typeof createWorkScheduleSchema>
 export type EditWorkSchedule = z.infer<typeof editWorkScheduleSchema>
 export type WorkScheduleContext = z.infer<typeof workScheduleContextSchema>
@@ -163,9 +179,15 @@ export const scheduledAssessmentItemsSchema = z.array(z.discriminatedUnion('kind
   z.object({ ...assessmentBase, kind: z.literal('file'), nodeId: scheduleIdentity.optional(), deliverableId: scheduleIdentity,
     contentCheck: assessmentText.optional() }).strict(),
   z.object({ ...assessmentBase, kind: z.literal('external'), tool: z.string().regex(/^[a-z0-9_]{1,120}$/).optional(),
-    action: assessmentText.optional(), target: assessmentText.optional(), includesFile: z.literal(true).optional() }).strict(),
+    action: assessmentText.optional(), target: assessmentText.optional(), includesFile: z.literal(true).optional(),
+    attachment: z.object({ nodeId: scheduleIdentity.optional(), deliverableId: scheduleIdentity }).strict().optional() }).strict(),
 ])).min(1).max(16).optional().catch(undefined)
 export type ScheduledAssessmentItem = NonNullable<z.infer<typeof scheduledAssessmentItemsSchema>>[number]
+export const scheduledContentEvidenceSchema = z.array(z.object({
+  kind: z.literal('json-record-count'), nodeId: scheduleIdentity, deliverableId: scheduleIdentity,
+  nodeRunId: sourceId, sha256: sourceHash, count: z.number().int().nonnegative(),
+}).strict()).max(16).optional().catch(undefined)
+export type ScheduledContentEvidence = NonNullable<z.infer<typeof scheduledContentEvidenceSchema>>[number]
 export interface EmployeeWorkPlan {
   status: 'ready'
   kind?: 'employee'
@@ -193,9 +215,11 @@ export type ScheduledWorkPlan = EmployeeWorkPlan | ArrangementWorkPlan
 export type ScheduledRunStatus = 'pending' | 'preparing' | 'launching' | 'running' | 'waiting_approval' | 'waiting_retry' | 'waiting_auth' | 'blocked' | 'review' | 'cancelling' | 'completed' | 'failed' | 'cancelled' | 'timed_out' | 'missed'
 export const scheduledIssueSchema = z.object({ code: z.string(), message: z.string(),
   action: z.enum(['retry', 'auth', 'blocked', 'review', 'fail', 'warn']), retryAfterMs: z.number().positive().optional(),
+  outcomeUncertain: z.literal(true).optional(),
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
 export interface ScheduledDefinition {
+  wechatIntent?: ScheduledWechatIntent
   id: string; revision: number; input: ScheduleInput; plan: ScheduledWorkPlan | null
   planInputKey: string | null; enabled: boolean; deleted: boolean; nextRunAt: number | null; pausedAt?: number | null
   createdAt: number; updatedAt: number
@@ -206,10 +230,12 @@ export interface ScheduledAttempt {
   id: string; number: number; startedAt: number; finishedAt: number | null
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
-export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive() }).strict()
+export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive(),
+  kind: z.literal('rerun').optional() }).strict()
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
+  wechatIntent?: ScheduledWechatIntent
   id: string; definitionId: string; revision: number; scheduledAt: number; taskId: string
   input: ScheduleInput; plan: ScheduledWorkPlan; status: ScheduledRunStatus
   firstEligibleAt: number; startDeadline: number; startedAt: number | null; finishedAt: number | null
@@ -219,6 +245,7 @@ export interface ScheduledOccurrence {
   actionGrant?: ScheduledActionGrant
   actionResults?: ScheduledActionResult[]
   operations?: ScheduledOperation[]
+  contentEvidence?: ScheduledContentEvidence[]
   connectorRevision?: string | null
 }
 export interface ScheduledSnapshot { definitions: ScheduledDefinition[]; occurrences: ScheduledOccurrence[]; creations?: ScheduledCreation[]; schedulerState?: 'running' | 'stopped' | 'error' }

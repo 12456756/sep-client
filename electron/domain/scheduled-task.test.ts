@@ -69,7 +69,9 @@ test('only explicit transient pre-execution failures permit automatic retries', 
   assert.equal(classifyScheduledError({ statusCode: 429, retryAfterMs: 90000 }).retryAfterMs, 90000)
   assert.equal(classifyScheduledError({ statusCode: 403 }).action, 'blocked')
   assert.equal(classifyScheduledError({ code: 'AUTH_REQUIRED' }).action, 'auth')
-  assert.equal(classifyScheduledError(new Error('unknown fault')).action, 'review')
+  const unknown = classifyScheduledError(new Error('unknown fault'))
+  assert.equal(unknown.action, 'fail')
+  assert.equal(unknown.outcomeUncertain, true)
 })
 
 test('directory, permission and disk space errors have distinct recovery guidance', () => {

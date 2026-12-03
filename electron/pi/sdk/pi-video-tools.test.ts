@@ -102,7 +102,9 @@ describe('video tools through the mocked Pi SDK extension API', () => {
     const runtime = videoRuntimeSchema.parse(sepVideoToVideoRuntimeFixture())
     const host: VideoHostTools = { names: ['video_get_job', 'video_from_video'], execute: async (name, input) => {
       if (name === 'video_get_job') return { mock: false, runtime, jobs: [], referenceVideos: [{ localAssetId: 'vref_1', taskId: 'task-a', name: 'product.mp4',
-        mime: 'video/mp4', size: 1024, status: 'SAVED', uploaded: { referenceId: 'private-sep-id' }, path: secrets.path }] }
+        mime: 'video/mp4', size: 1024, status: 'SAVED', uploaded: { referenceId: 'private-sep-id' }, path: secrets.path },
+      { localAssetId: `vout_${'a'.repeat(64)}`, taskId: 'task-a', name: 'previous.mp4', mime: 'video/mp4', size: 1024,
+        status: 'SAVED', sourceJobId: 'previous-job', sourceOutputId: 'previous-output', path: secrets.path }] }
       sent.push(input)
       return { ...job, operation: 'video-to-video', billingStatus: 'RESERVED', amountCny: '0.100000' }
     } }
@@ -110,6 +112,8 @@ describe('video tools through the mocked Pi SDK extension API', () => {
     assert.ok(tools.definitions.has('video_from_video'))
     const discovery = JSON.parse(value(await tools.execute('video_get_job', {})))
     assert.equal(discovery.referenceVideos[0].name, 'product.mp4')
+    assert.deepEqual(discovery.referenceVideos[1], { localAssetId: `vout_${'a'.repeat(64)}`, taskId: 'task-a', name: 'previous.mp4', mime: 'video/mp4',
+      size: 1024, status: 'SAVED', sourceJobId: 'previous-job', sourceOutputId: 'previous-output' })
     assert.doesNotMatch(JSON.stringify(discovery), /private-sep-id|private\/video/)
     const input = { creativeBrief: 'Edit the scene', localVideoAssetIds: ['vref_2', 'vref_1'], protocolVersion: 3,
       specRevision: 1, requestedSpec: { durationSeconds: 5, audio: false }, parameterSources: { durationSeconds: 'user', audio: 'user' } }
@@ -158,7 +162,7 @@ describe('video tools through the mocked Pi SDK extension API', () => {
     }
     for (const [name, input, payload] of [
       ['video_generate', { creativeBrief: 'A product video' }, completed],
-      ['video_from_image', { creativeBrief: 'A product video', localAssetIds: ['asset-a'] }, { ...completed, operation: 'image-to-video' }],
+      ['video_from_image', { creativeBrief: 'A product video', localAssetIds: ['asset-a'] }, { ...completed, operation: 'image-to-video', chainAssetIds: [`vout_${'a'.repeat(64)}`] }],
       ['video_get_job', { jobId: completed.jobId }, completed],
       ['video_get_job', {}, { mock: false, runtime: { ...videoFixture.runtime, executionMode: 'real' }, jobs: [completed] }],
     ] as const) {
@@ -174,6 +178,7 @@ describe('video tools through the mocked Pi SDK extension API', () => {
       assert.equal(returned.acceptance, 'mismatched')
       assert.equal(returned.error, 'OUTPUT_SPEC_MISMATCH')
       assert.equal(returned.actualCostCny, '28.800000')
+      if (name === 'video_from_image') assert.deepEqual(returned.chainAssetIds, [`vout_${'a'.repeat(64)}`])
     }
   })
 

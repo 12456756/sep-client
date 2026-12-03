@@ -5,7 +5,11 @@ import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../
 
 test('completed runs with warnings are shown as partially completed', () => {
   assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'READ', message: 'read diagnostic rejected' } }), { label: '部分完成', tone: 'partial' })
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', message: 'verified' } }), { label: '已完成（有警告）', tone: 'partial' })
   assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null }), { label: '已完成', tone: 'completed' })
+  const submitted = { tool: 'wechat_send', key: 'a'.repeat(64), target: 'bound-wechat', status: 'succeeded' } as const
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: null, operations: [submitted] }), { label: '微信已提交，待核验', tone: 'partial' })
+  assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'SCHEDULED_WECHAT_SUBMITTED', message: 'submitted' } }), { label: '微信已提交，待核验', tone: 'partial' })
   assert.deepEqual(scheduledRunPresentation({ status: 'failed', error: { action: 'fail', code: 'SEND', message: 'send failed' } }), { label: '执行失败', tone: 'failed' })
 })
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../shared/scheduled-tasks'
@@ -54,10 +58,18 @@ test('recurrence labels distinguish one-off and recurring definitions', () => {
   assert.equal(recurrenceLabel({ ...definition, input: { ...definition.input, recurrence: { frequency: 'weekly', interval: 2 } } } as ScheduledDefinition), '每 2 周执行')
 })
 
-test('uncertain execution permits review but never offers replay or a generic retry', () => {
-  assert.deepEqual(runActions('review'), ['inspect', 'acknowledge', 'cancel'])
-  assert.deepEqual(runActions('blocked'), ['inspect', 'check', 'cancel'])
-  assert.deepEqual(runActions('completed'), ['inspect'])
+const uncertain = { action: 'fail', outcomeUncertain: true, code: 'EXECUTION_UNCERTAIN', message: '结果未确认' } as const
+
+test('uncertain failures and legacy review records are terminal and only offer inspection', () => {
+  for (const status of ['failed', 'review'] as const) {
+    const run = { status, error: uncertain }
+    assert.deepEqual(scheduledRunPresentation(run), { label: '执行失败', tone: 'failed' })
+    assert.deepEqual(runActions(run), ['inspect'])
+  }
+  assert.equal(definitionLabel({ group: 'enabled', state: 'executing', runStatus: 'review' }), '执行失败')
+  assert.deepEqual(runActions({ status: 'blocked' }), ['inspect', 'check', 'cancel'])
+  assert.deepEqual(runActions({ status: 'completed' }), ['inspect'])
+  assert.deepEqual(runActions({ status: 'running' }), ['inspect', 'cancel'])
 })
 
 const task = { input: { scheduledAt: 200 }, enabled: false, deleted: false, plan: {}, pausedAt: null } as ScheduledDefinition
@@ -72,14 +84,16 @@ test('task list menu matches the definition state and keeps deletion last', () =
   assert.deepEqual(actions({ ...task, deleted: true }, true), ['history'])
 })
 
-test('unfinished runs block mutations other than pausing future executions', () => {
-  for (const status of ['running', 'waiting_approval', 'review', 'cancelling'] as const) {
+test('only unfinished runs block mutations other than pausing future executions', () => {
+  for (const status of ['running', 'waiting_approval', 'cancelling'] as const) {
     const runs = [{ status }] as ScheduledOccurrence[]
     const enabled = scheduledTaskActions({ ...task, enabled: true }, runs, menuOptions)
     assert.deepEqual(enabled.filter(action => !action.disabledReason).map(action => action.id), ['pause'])
     assert.ok(scheduledTaskActions({ ...task, pausedAt: 10 }, runs, menuOptions).every(action => action.disabledReason))
   }
   const done = [{ status: 'completed' }] as ScheduledOccurrence[]
+  const failed = [{ status: 'failed', error: uncertain }, { status: 'review' }] as ScheduledOccurrence[]
+  assert.ok(scheduledTaskActions({ ...task, enabled: true }, failed, menuOptions).every(action => !action.disabledReason))
   assert.ok(scheduledTaskActions({ ...task, enabled: true }, done, menuOptions).every(action => !action.disabledReason))
   assert.ok(scheduledTaskActions({ ...task, enabled: true }, done, { ...menuOptions, operation: 'save' }).every(action => action.disabledReason))
 })

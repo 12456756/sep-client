@@ -17,8 +17,8 @@ const selectOutputDirectory = (ctx: RequestContext) => async (path: string) => {
 }
 export const scheduledRoutes = [
   route(INVOKE_CHANNELS.SCHEDULE_WORK_SOURCE, id, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.workSource(value) })),
-  route(INVOKE_CHANNELS.SCHEDULE_CREATE_FROM_WORK, createWorkScheduleSchema, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.createFromWork(value) })),
-  route(INVOKE_CHANNELS.SCHEDULE_EDIT_FROM_WORK, editWorkScheduleSchema, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.editFromWork(value) })),
+  route(INVOKE_CHANNELS.SCHEDULE_CREATE_FROM_WORK, createWorkScheduleSchema, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.createFromWork(value) }), { trustedMainFrame: true }),
+  route(INVOKE_CHANNELS.SCHEDULE_EDIT_FROM_WORK, editWorkScheduleSchema, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.editFromWork(value) }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.SCHEDULE_SUBMIT_CREATION, scheduledCreationRequestSchema, async (ctx, value) => ({ success: true, data: await ctx.scheduledCreations.submit(value) })),
   route(INVOKE_CHANNELS.SCHEDULE_CANCEL_CREATION, creationMutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledCreations.cancel(value.id, value.expectedRevision) })),
   route(INVOKE_CHANNELS.SCHEDULE_DELETE_CREATION, creationMutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledCreations.deleteRecord(value.id, value.expectedRevision) })),
@@ -32,7 +32,6 @@ export const scheduledRoutes = [
   route(INVOKE_CHANNELS.SCHEDULE_DELETE, mutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.pause(value.id, value.expectedRevision, true) })),
   route(INVOKE_CHANNELS.SCHEDULE_CHECK, id, async (ctx, value) => { await ctx.scheduledTasks.check(value); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, id, async (ctx, value) => ({ success: true, data: { runId: await ctx.scheduledTasks.retryFailedRun(value) } }), { trustedMainFrame: true }),
-  route(INVOKE_CHANNELS.SCHEDULE_ACKNOWLEDGE, z.object({ id, confirmed: z.literal(true) }).strict(), async (ctx, value) => { await ctx.scheduledTasks.check(value.id, true); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_CANCEL, id, async (ctx, value) => { await ctx.scheduledTasks.cancel(value); return { success: true } }),
   route(INVOKE_CHANNELS.SCHEDULE_RESUME_SCHEDULER, NO_INPUT, async ctx => { await ctx.scheduledTasks.resume(); return { success: true } }),
 ]

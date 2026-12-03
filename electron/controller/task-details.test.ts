@@ -8,38 +8,55 @@ import { INVOKE_CHANNELS } from './channels'
 import * as knowledgeSelection from '../../src/shared/knowledge-selection'
 import * as arrangementInput from '../../src/shared/arrangement-input'
 import * as attachmentContracts from '../../src/shared/attachment-contracts'
+import * as conversationQueue from '../../src/shared/conversation-queue'
+import * as scheduledCreation from '../../src/shared/scheduled-creation'
 
 interface TestRoute {
   channel: string
+  trustedMainFrame?: boolean
   schema: z.ZodType
   handle(ctx: unknown, input: unknown): Promise<unknown>
 }
 
-function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS): TestRoute {
-  const exports: { taskRoutes?: TestRoute[] } = {}
-  const source = readFileSync(new URL('./routes/task.ts', import.meta.url), 'utf8')
+function updateRoute(channel: string = INVOKE_CHANNELS.TASK_UPDATE_DETAILS, module = 'task'): TestRoute {
+  const exports: Record<string, TestRoute[]> = {}
+  const source = readFileSync(new URL(`./routes/${module}.ts`, import.meta.url), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const imports: Record<string, unknown> = {
     zod: { z },
     '../channels': { INVOKE_CHANNELS },
     '../router': {
       NO_INPUT: z.undefined(),
-      route: (channel: string, schema: z.ZodType, handle: TestRoute['handle']) => ({ channel, schema, handle }),
+      route: (channel: string, schema: z.ZodType, handle: TestRoute['handle'], options?: Pick<TestRoute, 'trustedMainFrame'>) => ({ channel, schema, handle, ...options }),
     },
     '../../../src/shared/attachment-contracts': attachmentContracts,
     '../../../src/shared/knowledge-selection': knowledgeSelection,
     '../../../src/shared/arrangement-input': arrangementInput,
+    '../../../src/shared/conversation-queue': conversationQueue,
+    '../../../src/shared/scheduled-creation': scheduledCreation,
+    'node:crypto': {},
+    './task': { createTaskInput: z.unknown() },
   }
   runInNewContext(compiled, { exports, require: (name: string) => {
     assert.ok(name in imports, `unexpected route dependency: ${name}`)
     return imports[name]
   } })
-  const route = exports.taskRoutes?.find(entry => entry.channel === channel)
+  const route = exports[`${module}Routes`]?.find(entry => entry.channel === channel)
   assert.ok(route)
   return route
 }
 
 describe('task detail update IPC', () => {
+  it('allows blank continuation text only with attachment references and their import session', () => {
+    const route = updateRoute(INVOKE_CHANNELS.TASK_CONTINUE, 'conversation')
+    const input = { taskId: 'task-a', prompt: '  ', attachmentSessionId: 'session-a',
+      attachmentRefs: [{ attachmentId: 'file-a', sha256: 'a'.repeat(64) }] }
+    assert.equal((route.schema.parse(input) as { prompt: string }).prompt, '')
+    assert.equal(route.schema.safeParse({ ...input, attachmentRefs: [] }).success, false)
+    assert.equal(route.schema.safeParse({ ...input, attachmentSessionId: undefined }).success, false)
+    assert.equal(route.schema.safeParse({ ...input, attachmentSessionId: '../unsafe' }).success, false)
+    assert.equal(route.schema.safeParse({ taskId: 'task-a', prompt: '正常正文' }).success, true)
+  })
   it('creates tasks with 128 attachment references and rejects 129', () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_CREATE)
     const input = { title: 'Images', prompt: 'Inspect attachments', subscriptionId: 'sub', attachmentSessionId: 'session',
@@ -49,15 +66,23 @@ describe('task detail update IPC', () => {
   })
   it('validates rerun request identity and returns the newly created execution', async () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_RERUN)
+    assert.equal(route.trustedMainFrame, true)
     for (const input of ['task-a', { taskId: 'task-a' }, { taskId: '../task', requestId: 'request' },
       { taskId: 'task-a', requestId: '' }, { taskId: 'task-a', requestId: 'request', plan: {} }]) {
       assert.equal(route.schema.safeParse(input).success, false)
     }
     const calls: unknown[][] = []
-    const result = await route.handle({ tasks: { async rerun(...args: unknown[]) { calls.push(args); return { id: 'task-b' } } } },
+    const result = await route.handle({ tasks: { async rerun(...args: unknown[]) { calls.push(args); return { task: { id: 'task-b' } } } } },
       route.schema.parse({ taskId: 'task-a', requestId: 'request' }))
     assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['task-a', 'request']])
     assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, task: { id: 'task-b' } })
+  })
+  it('returns the scheduled retry entry without claiming that a work record was created', async () => {
+    const route = updateRoute(INVOKE_CHANNELS.TASK_RERUN)
+    const scheduledRetry = { definitionId: 'schedule', runId: 'retry' }
+    const result = await route.handle({ tasks: { async rerun() { return { scheduledRetry } } } },
+      route.schema.parse({ taskId: 'task-a', requestId: 'request' }))
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, scheduledRetry })
   })
   it('keeps single-task deletion compatible and routes grouped deletion explicitly', async () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_DELETE)

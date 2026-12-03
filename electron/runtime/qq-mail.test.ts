@@ -7,8 +7,11 @@ import { join } from 'node:path'
 import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import { qqMailCredentialsSchema } from '../../src/shared/connectors'
+import type { ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { ConnectorStore } from '../data/connector-store'
+import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { ScopePath, type TaskOwnerScope } from '../data/scope-path'
+import { ScheduledOperations } from '../service/scheduled-operations'
 import { qqMailRequest, qqMailSchema } from './qq-mail-command'
 import { QQMailApi, QQMailError } from './qq-mail-api'
 import { QQMailWorkspaceRuntime } from './qq-mail-workspace'
@@ -54,6 +57,66 @@ test('mail login verifies services and saves scoped credentials before exposing 
   assert.equal((await f.runtime.state(owner)).status, 'disconnected')
   assert.equal((await command.execute(argv('message.list'), '.')).isError, true)
   assert.deepEqual(f.calls, ['verify', 'identity.whoami'])
+})
+
+test('scheduled mail suppresses only matching uncertain submissions for the bound mailbox', async t => {
+  const f = await fixture(); t.after(() => f.runtime.cancel())
+  const input = { goal: 'Send scheduled mail' } as ScheduledOccurrence['input']
+  const definition = { id: 'schedule', revision: 1, pausedAt: null, input } as ScheduledDefinition
+  const snapshot: ScheduledSnapshot = { definitions: [definition], occurrences: [] }
+  const repository: ScheduledRepository = {
+    async read() { return structuredClone(snapshot) },
+    async update(_scope, mutate) { return mutate(snapshot) },
+  }
+  const operations = new ScheduledOperations(repository, () => owner)
+  const bindMail = async (email: string) => {
+    await f.runtime.connect(owner, { ...credentials, email })
+    return (await f.runtime.binding(owner))!.commands![0]!
+  }
+  let command = await bindMail(credentials.email)
+  const submit = (id: string, args: string[], manualRetry?: ScheduledOccurrence['manualRetry']) => {
+    const run = { id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null, manualRetry } as ScheduledOccurrence
+    snapshot.occurrences.push(run)
+    const bound = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
+    return bound.submit('qqmail_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, f.root, undefined, true))
+  }
+  const send = { to: ['a@example.com', 'b@example.com'], cc: ['c@example.com'], subject: 'Daily report', text: 'December 1 report' }
+  const reply = { uid: 3, uid_validity: '2', to: ['b@example.com'], text: 'Received' }
+  const calls: string[] = []
+  f.api.execute = async (account, request) => {
+    calls.push(`${account.email}:${request.method}`)
+    throw new QQMailError('uncertain', 'SMTP timed out')
+  }
+  assert.equal((await submit('first-send', argv('message.send', send))).executionUncertain, true)
+  assert.equal((await submit('first-reply', argv('message.reply', reply))).executionUncertain, true)
+  f.api.execute = async (account, request) => { calls.push(`${account.email}:${request.method}`); return {} }
+  assert.equal((await submit('repeat-send', argv('message.send', { ...send, to: [...send.to].reverse() }))).scheduledReason, 'previous-submission-uncertain')
+  assert.equal((await submit('repeat-reply', argv('message.reply', { folder: 'INBOX', ...reply }))).notExecuted, true)
+  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'not-executed')
+  assert.equal((await submit('manual-send', argv('message.send', send), { sourceRunId: 'first-send', definitionRevision: 1 })).isError, false)
+  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'succeeded')
+  assert.equal(command.scheduledOperation!(argv('message.list')), undefined)
+  assert.equal(command.evaluateCommand!(argv('message.list'))?.kind, 'read')
+  await command.execute(argv('message.list'), f.root)
+  const next = { ...send, text: 'December 2 report' }
+  assert.equal((await submit('new-body', argv('message.send', next))).isError, false)
+  assert.equal((await submit('known-success', argv('message.send', next))).isError, false)
+  assert.equal((await submit('new-cc', argv('message.send', { ...send, cc: ['d@example.com'] }))).isError, false)
+  assert.equal((await submit('new-message', argv('message.reply', { ...reply, uid: 4 }))).isError, false)
+  const rejected = { ...send, subject: 'Previously rejected' }
+  f.api.execute = async () => { throw new QQMailError('mail', 'Rejected') }
+  assert.equal((await submit('rejected', argv('message.send', rejected))).isError, true)
+  assert.equal(snapshot.occurrences.at(-1)?.operations?.[0]?.status, 'failed')
+  f.api.execute = async (account, request) => { calls.push(`${account.email}:${request.method}`); return {} }
+  assert.equal((await submit('known-failed', argv('message.send', rejected))).isError, false)
+  command = await bindMail('another@qq.com')
+  assert.equal((await submit('other-mailbox', argv('message.send', send))).isError, false)
+  assert.deepEqual(calls, [
+    'sample@qq.com:message.send', 'sample@qq.com:message.reply', 'sample@qq.com:message.send', 'sample@qq.com:message.list',
+    'sample@qq.com:message.send', 'sample@qq.com:message.send', 'sample@qq.com:message.send',
+    'sample@qq.com:message.reply', 'sample@qq.com:message.send', 'another@qq.com:message.send',
+  ])
+  assert.doesNotMatch(JSON.stringify(snapshot), /December 1 report|Received|abcdefghijklmnop/)
 })
 
 test('disconnect and account cancellation discard delayed verification and invalidate old bindings', async t => {
@@ -117,6 +180,17 @@ test('mail reports explicit recipient rejections without requiring a message ID'
   assert.deepEqual(JSON.parse(partial.text).rejected, ['b@example.com'])
   f.api.execute = async () => ({ accepted: ['a@example.com', 'b@example.com'], rejected: [], status: 'submitted' })
   assert.equal((await command.execute(args, '.')).isError, false)
+})
+
+test('SMTP acceptance is preserved as submission evidence, never a delivery confirmation', async t => {
+  const f = await fixture(); t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner, credentials)
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  const args = argv('message.send', { to: ['a@example.com'], subject: 'Test', text: 'Body' })
+  f.api.execute = async () => ({ accepted: ['a@example.com'], rejected: [], message_id: '<smtp@example.com>', status: 'submitted' })
+  assert.deepEqual((await command.execute(args, '.')).delivery, { action: 'message.send', target: 'a@example.com', confirmation: 'submitted' })
+  f.api.execute = async () => ({ accepted: ['different@example.com'], rejected: [], message_id: '<smtp@example.com>', status: 'submitted' })
+  assert.equal((await command.execute(args, '.')).delivery, undefined)
 })
 
 async function wireServer(greeting: string, handler: (line: string, socket: Socket) => void) {

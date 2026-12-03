@@ -1,11 +1,8 @@
 import type { EmployeeRuntimeConfig, TaskToolPolicy } from '../runtime/run-types'
 import type { MediaJobCreated } from './media-tools'
-import type { ConversationVideoApproval } from '../../src/shared/conversation-video-approval'
 
 /** V0 deliberately excludes cancellation until the video host supports it. */
 export type VideoToolName = 'video_from_image' | 'video_from_video' | 'video_generate' | 'video_get_job'
-
-export type VideoGenerationApproval = (input: ConversationVideoApproval, signal: AbortSignal) => Promise<boolean>
 
 /** Trusted task-scoped facade; the host validates authorization and quotes. */
 export interface VideoHostTools {
@@ -21,7 +18,9 @@ export interface VideoRunPort {
     subscriptionId: string
     employee: EmployeeRuntimeConfig
     toolPolicy?: TaskToolPolicy
-    approveGeneration?: VideoGenerationApproval
+    /** Recheck the interactive conversation's lifetime and scope before submission. */
+    assertConversationSubmission?: (signal: AbortSignal) => void
+    interactiveQuote?: boolean
     /** Persist the node association before the first generation submission. */
     onJobCreated?: (job: MediaJobCreated) => Promise<void>
     recoverJobIds?: readonly string[]

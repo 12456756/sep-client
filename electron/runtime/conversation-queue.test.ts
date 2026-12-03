@@ -23,7 +23,6 @@ import { createWechatChannel } from '../bootstrap/create-wechat-channel'
 import { WechatMediaStore } from '../data/wechat-media-store'
 import type { WechatJournal } from '../domain/wechat-inbox'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
-import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../../src/shared/conversation-video-approval'
 import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>) {
@@ -265,9 +264,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
       } else if (prompt.startsWith('exercise tool approvals')) {
         const request = { taskId: task.id, runId: options.context.runId, subscriptionId: 'employee' }
         const signal = new AbortController().signal
-        assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
-        assert.equal(await video.approveGeneration!({ stage: 'upload', operation: 'video-to-video', referenceCount: 1, durationSeconds: 5 }, signal), true)
-        assert.equal(await video.approveGeneration!({ stage: 'submit', operation: 'image-to-video', referenceCount: 1, durationSeconds: 5, amountCny: '1.000000' }, signal), true)
+        video.assertConversationSubmission!(signal)
         assert.equal(await media.requestApproval({ ...request, toolName: 'media_cancel_job', input: { jobId: 'image-job', cancelUpstream: true } }), true)
         assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
@@ -340,22 +337,20 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     assert.deepEqual(await read({ ...key('a'), runId: 'desktop-next' }), { state: 'pending' })
     await conversation.enqueueTextOnly(key('e'), 'exercise tool approvals', controller.signal, undefined, workspace.revision)
     await waitFor(async () => (await runs.get(owner, task.id, key('e').runId))?.outcome === 'completed')
-    assert.equal(approvals.length, 4)
-    assert.match(approvals[3]!, /提交视频生成[\s\S]*报价：1\.000000 元/)
+    assert.equal(approvals.length, 3)
     assert.deepEqual(desktopToolApprovals, [browserMode], 'browser handoff still goes to the desktop')
     desktopToolApprovals.length = 0
     await queue.enqueue(task.id, { id: 'desktop-approvals', prompt: 'exercise tool approvals' }, async () => ({}))
     await waitFor(async () => (await runs.get(owner, task.id, 'desktop-approvals'))?.outcome === 'completed')
-    assert.deepEqual(desktopToolApprovals, [CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_UPLOAD, CONVERSATION_VIDEO_SUBMIT,
-      'media_cancel_job', browserSnapshot, browserMode])
-    assert.equal(approvals.length, 4)
+    assert.deepEqual(desktopToolApprovals, ['media_cancel_job', browserSnapshot, browserMode])
+    assert.equal(approvals.length, 3)
     for (const letter of ['f', '1']) {
       await conversation.enqueueTextOnly(key(letter), sendPrompt, controller.signal, undefined, workspace.revision)
       await waitFor(async () => (await read(key(letter))).state !== 'pending' && !runtime.hasConversationRun(task.id))
       assert.deepEqual(await read(key(letter)), { state: 'completed', text: '已发送 report.md' })
     }
     assert.deepEqual(uploads, [report, report])
-    assert.equal(approvals.length, 4, 'fetching and sending registered outputs asks for no extra approval')
+    assert.equal(approvals.length, 3, 'fetching and sending registered outputs asks for no extra approval')
   } finally { controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 
@@ -364,7 +359,8 @@ for (const [first, permissionPreset, fullFileAccess] of [
   ['wechat', 'full-local', true], ['wechat', 'full-local', undefined],
 ] as const) {
   test(`a newly bound ${permissionPreset} conversation (full access: ${!!fullFileAccess}) starts from ${first} and serializes the other input`, async () => {
-    const data = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
+    const root = await mkdtemp(join(tmpdir(), 'wechat-empty-conversation-'))
+    const data = join(root, 'app-data')
     const owner = { memberId: 'member', enterpriseId: 'enterprise' }
     const manager = new TaskManager(data), runs = new TaskRunStore(data), queueStore = new ConversationQueueStore(data)
     const plans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data)
@@ -379,7 +375,7 @@ for (const [first, permissionPreset, fullFileAccess] of [
     let active = 0
     let release!: () => void
     const firstInput = new Promise<void>(resolve => { release = resolve })
-    const external = join(await realpath(data), 'outside.md')
+    const external = join(await realpath(root), 'outside.md')
     await writeFile(external, 'initial')
     const runtime = new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: plans,
       resolveEmployee: () => model, authorizeModel: async () => model,
@@ -391,6 +387,14 @@ for (const [first, permissionPreset, fullFileAccess] of [
           return true
         } }
       },
+      wechatOutbound: (current, signal) => ({
+        async sendText() { assert.fail('expected attachment only') },
+        async send(load) {
+          assert.deepEqual(current, owner)
+          sent.push({ from: 'desktop', bytes: (await load(signal ?? controller.signal)).bytes.toString() })
+          return true
+        },
+      }),
       getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
       onConversationSettled: (taskId, runId, owner) => queue.settled(taskId, runId, owner),
       createWorker: options => ({ async run(prompt) {
@@ -398,7 +402,8 @@ for (const [first, permissionPreset, fullFileAccess] of [
         try {
           const input = prompt.split('\n', 1)[0]!
           seen.push(input)
-          assert.deepEqual(await options.context.sendWechatFile?.({ path: 'existing.md' }), { sent: true, name: 'existing.md' })
+          const send = input === incoming.wechat ? options.context.sendWechatFile : options.context.sendWechat
+          assert.deepEqual(await send?.({ path: 'existing.md' }), { sent: true, name: 'existing.md' })
           const policy = options.context.toolPolicy!
           const local = input === incoming.wechat && fullFileAccess === true
           assert.equal(policy.preset, permissionPreset === 'read-only' ? 'read-only' : 'workspace-edit')
@@ -475,9 +480,95 @@ for (const [first, permissionPreset, fullFileAccess] of [
       assert.equal(await readFile(external, 'utf8'), fullFileAccess ? 'updated by WeChat' : 'initial')
       assert.deepEqual((await tasks.messages(id)).filter(message => message.role === 'user').map(message => message.content), seen)
       assert.deepEqual(await conversation.readResult({ ...key, runId: 'desktop-first' }, controller.signal), { state: 'pending' })
-    } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(data, { recursive: true, force: true }) }
+    } finally { release(); controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
   })
 }
+
+test('desktop file consent survives follow-ups and runtime restart without crossing conversations', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wechat-desktop-full-access-'))
+  const data = join(root, 'app-data')
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const manager = new TaskManager(data), runs = new TaskRunStore(data), plans = new WorkPlanStore(data), metadata = new TaskMetadataStore(data)
+  const scope = { currentScope: () => manager.getCurrentUserScope() }
+  const model = { modelId: 'model', subscriptionId: 'employee', gatewayUrl: 'http://unused' }
+  const taskId = randomUUID(), otherTaskId = randomUUID(), restrictedTaskId = randomUUID()
+  const external = join(await realpath(root), 'test.md')
+  const protectedFile = join(await realpath(root), 'app-data', 'private.md')
+  const submitted: string[] = [], fileScopes: (string | undefined)[] = [], settled: string[] = []
+  const createRuntime = () => new TaskRuntime({ taskManager: manager, taskRunStore: runs, workPlanStore: new WorkPlanStore(data),
+    resolveEmployee: () => model, authorizeModel: async () => model,
+    getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
+    onConversationSettled: async (id, runId) => { await queue.settled(id, runId); settled.push(runId) },
+    wechatOutbound: () => ({ async sendText() { assert.fail('expected a file') }, async send(load) {
+      submitted.push((await load(new AbortController().signal)).bytes.toString())
+      return true
+    } }),
+    createWorker: options => ({ async run() {
+      const context = options.context
+      fileScopes.push(context.toolPolicy?.fileAccess)
+      const send = context.sendWechat!
+      if (context.runId === 'no-send-intent') {
+        assert.equal(managedFilePath(external, context.toolPolicy!), external)
+        await assert.rejects(send({ path: external }), /本轮用户没有要求立即发送到绑定微信/)
+      } else if (['allowed', 'next', 'restored'].includes(context.runId)) {
+        assert.equal(managedFilePath(external, context.toolPolicy!), external)
+        assert.deepEqual(await send({ path: external }), { sent: true, name: 'test.md' })
+        await assert.rejects(send({ path: protectedFile }), /不在本轮微信发送权限内/)
+      } else {
+        assert.equal(managedFilePath(external, context.toolPolicy!), null)
+        await assert.rejects(send({ path: external }), /不在本轮微信发送权限内/)
+      }
+      await mkdir(context.sessionDir, { recursive: true })
+      const sessionFile = join(context.sessionDir, 'shared.jsonl')
+      await writeFile(sessionFile, '{}\n')
+      await options.onSessionCreated?.({ sessionId: 'shared', sessionFile })
+      await options.onResponseSettled?.({ text: 'done', stopReason: 'stop' })
+    }, async abort() {}, async dispose() {} }),
+  })
+  const createQueue = (): ConversationQueueService => new ConversationQueueService({ scope, store: new ConversationQueueStore(data),
+    getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id), retry: async () => {},
+    start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, signal }),
+  })
+  let runtime = createRuntime(), queue = createQueue()
+  const deps = { scope, taskManager: manager, taskRunStore: runs, workPlans: plans, taskMetadataStore: metadata,
+    execution: async () => runtime, employees: {} as EmployeeAuthorizer }
+  const tasks = new TaskService(deps)
+  const conversations = () => new ConversationService({ ...deps, tasks, queue })
+  try {
+    await manager.initialize(); await manager.setCurrentUser(owner.memberId, owner.enterpriseId)
+    await writeFile(external, 'sample')
+    await writeFile(protectedFile, 'private')
+    for (const [id, preset] of [[taskId, 'full-local'], [otherTaskId, 'full-local'], [restrictedTaskId, 'workspace-edit']] as const) {
+      await tasks.createEmptyConversation(owner, id, model, path => captureWechatWorkspace(path, data, id), () => {}, preset)
+    }
+    const prompt = `把这个文件发送给微信：${external}`
+    await assert.rejects(conversations().continue({ taskId: restrictedTaskId, messageId: 'forged', prompt, approveConversationFullFileAccess: true }), { code: 'INVALID_STATE' })
+    const send = async (id: string, messageId: string, approveConversationFullFileAccess?: true, text = prompt) => {
+      await conversations().continue({ taskId: id, messageId, prompt: text, approveConversationFullFileAccess })
+      await waitFor(() => settled.includes(messageId) && !runtime.hasConversationRun(id))
+      assert.equal((await manager.getTask(id))?.status, 'completed')
+    }
+    await send(taskId, 'first')
+    await send(taskId, 'allowed', true)
+    await send(taskId, 'next')
+    await send(taskId, 'no-send-intent', undefined, 'Read the file again.')
+    queue.stop()
+    await runtime.stopAll()
+    runtime = createRuntime()
+    queue = createQueue()
+    await send(taskId, 'restored')
+    await send(otherTaskId, 'other')
+    assert.equal((await plans.get(owner, taskId))?.conversationFullFileAccess, true)
+    assert.equal((await plans.get(owner, otherTaskId))?.conversationFullFileAccess, undefined)
+    assert.equal(await plans.get({ ...owner, memberId: 'other-member' }, taskId), null)
+    const granted = (await plans.get(owner, taskId))!
+    const scheduledId = randomUUID()
+    await plans.save(owner, { ...granted, id: scheduledId, scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' } })
+    assert.equal((await plans.get(owner, scheduledId))?.conversationFullFileAccess, undefined)
+    assert.deepEqual(fileScopes, ['workspace', 'local', 'local', 'local', 'local', 'workspace'])
+    assert.deepEqual(submitted, ['sample', 'sample', 'sample'])
+  } finally { queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
+})
 
 test('task retry with an empty paused queue drains follow-ups only after the recovered worker is disposed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'conversation-empty-retry-'))
@@ -600,6 +691,8 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
   await manager.initialize(); await manager.setCurrentUser(scope.memberId, scope.enterpriseId)
   const task = await manager.createTask('queue', 'initial', join(root, 'workspace'), 'employee')
   const started: string[] = [], disposed: string[] = []
+  const attachmentOnlyRef = { attachmentId: 'attachment-two', sha256: 'b'.repeat(64) }
+  const attachmentOnly = { ...attachmentOnlyRef, displayName: 'clip.mp4', mediaType: 'video/mp4', byteLength: 16, extractionStatus: 'not-required' }
   const inputRefs: unknown[] = []
   const gates = new Map<string, () => void>()
   let failOne = true
@@ -608,7 +701,10 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {},
     attachmentInputs: {
       async describeTaskInputs() { return [] },
-      async resolveTaskInputs(_scope, _taskId, refs) { inputRefs.push(structuredClone(refs)); return { attachments: [], images: [], digest: '' } },
+      async resolveTaskInputs(_scope, _taskId, refs) {
+        inputRefs.push(structuredClone(refs))
+        return { attachments: refs.some(ref => 'attachmentId' in ref && ref.attachmentId === attachmentOnlyRef.attachmentId) ? [attachmentOnly] : [], images: [], digest: '' }
+      },
       async resolvePlannerMaterials() { return [] },
     },
     onConversationSettled: (id, runId) => queue.settled(id, runId),
@@ -620,6 +716,7 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
       return { async run(prompt) {
         if (started.length) assert.equal(disposed.length, started.length, 'previous worker must be disposed before next starts')
         const userPrompt = prompt.split('\n\n【', 1)[0]!
+        if (id === 'message-two') assert.match(prompt, /【本轮输入】用户只发送了附件/)
         started.push(userPrompt)
         await mkdir(options.context.sessionDir, { recursive: true })
         const file = join(options.context.sessionDir, 'session.jsonl')
@@ -640,9 +737,9 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     await runtime.executeTask(task.id, { conversation: true })
     await waitFor(() => started.length === 1)
     const firstRefs = [{ attachmentId: 'attachment-one', sha256: 'a'.repeat(64) }]
-    const secondRefs = [{ attachmentId: 'attachment-two', sha256: 'b'.repeat(64) }]
+    const secondRefs = [attachmentOnlyRef]
     await queue.enqueue(task.id, { id: 'message-one', prompt: 'one' }, async () => ({ knowledge: { mode: 'none', knowledgeBaseIds: [] }, attachmentRefs: firstRefs }))
-    await queue.enqueue(task.id, { id: 'message-two', prompt: 'two' }, async () => ({ attachmentRefs: secondRefs }))
+    await queue.enqueue(task.id, { id: 'message-two', prompt: '' }, async () => ({ attachmentRefs: secondRefs, attachmentNames: [attachmentOnly.displayName] }))
     assert.deepEqual(started, ['initial'])
     assert.equal((await manager.getTask(task.id))?.status, 'running', 'enqueue must never reset the current run state')
     gates.get((await manager.getTask(task.id))!.activeRunId!)!()
@@ -657,11 +754,26 @@ test('real conversation runs drain FIFO only after disposal, pause on failure an
     assert.deepEqual((await runs.get(scope, task.id, retryRun))?.knowledge, { mode: 'none', knowledgeBaseIds: [] })
     gates.get(retryRun)!()
     await waitFor(() => started.length === 4)
-    assert.deepEqual(started, ['initial', 'one', 'one', 'two'])
+    assert.deepEqual(started, ['initial', 'one', 'one', ''])
     assert.deepEqual(inputRefs, [firstRefs, firstRefs, secondRefs], 'each turn and retry must use its own immutable attachment references')
-    await queue.cancel(task.id)
-    await runtime.cancelTask(task.id)
+    const persisted = await new ConversationContextStore(runs.getTaskDir(scope, task.id)).listMessages()
+    const uploaded = persisted.find(message => message.role === 'user' && message.runId === 'message-two')
+    assert.equal(uploaded?.content, '')
+    assert.deepEqual(uploaded?.attachmentRefs, secondRefs)
+    const stop = () => runtime.cancelTask(task.id)
+    await queue.enqueue(task.id, { id: 'message-three', prompt: 'three' }, async () => ({}))
+    const confirmation = await queue.cancel(task.id, stop, null)
+    assert.equal(confirmation?.count, 1)
+    assert.equal((await manager.getTask(task.id))?.status, 'running')
+    await queue.enqueue(task.id, { id: 'message-four', prompt: 'four' }, async () => ({}))
+    const changed = await queue.cancel(task.id, stop, confirmation!.token)
+    assert.equal(changed?.count, 2)
+    assert.equal((await queue.view(task.id)).items.length, 2)
+    assert.equal(await queue.cancel(task.id, stop, changed!.token), undefined)
     assert.equal((await queue.view(task.id)).items.length, 0)
+    let directStops = 0
+    assert.equal(await queue.cancel(task.id, async () => { directStops++ }, null), undefined)
+    assert.equal(directStops, 1)
   } finally { queue.stop(); for (const release of gates.values()) release(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 

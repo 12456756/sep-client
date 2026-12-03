@@ -145,7 +145,8 @@ export class BrowserModeSession {
     if (BrowserModeSession.profileOwners.get(key) === this) BrowserModeSession.profileOwners.delete(key)
   }
 
-  get backgroundHidden(): boolean { return this.mode === 'background' && this.visibilityApplied }
+  private get hasAppliedVisibility(): boolean { return this.visibilityApplied && !!this.window && !this.window.unavailable }
+  get backgroundHidden(): boolean { return this.mode === 'background' && this.hasAppliedVisibility }
   get unavailable(): boolean { return this.disposed || this.lost }
 
   limitForUrl(url: string): BrowserRateLimit | undefined { return this.accessGuard.limitForUrl(url) }
@@ -308,8 +309,10 @@ export class BrowserModeSession {
         context = undefined
       }
       signal.throwIfAborted()
-      if (profile && !this.unattended) context = await playwright.chromium.launchPersistentContext(profile, options)
-      else server = await playwright.chromium.launchServer({ ...options, host: '127.0.0.1' })
+      // Chromium can show its first window before native hiding is ready.
+      const headedOptions = process.platform === 'win32' ? { ...options, args: ['--window-position=-32000,-32000'] } : options
+      if (profile && !this.unattended) context = await playwright.chromium.launchPersistentContext(profile, headedOptions)
+      else server = await playwright.chromium.launchServer({ ...headedOptions, host: '127.0.0.1' })
       signal.throwIfAborted()
       let browser: Browser | null
       let pid: number | undefined
@@ -400,12 +403,14 @@ export class BrowserModeSession {
     if (this.disposed) throw new Error('Browser session is closed.')
     await this.getContext(signal)
     signal.throwIfAborted()
-    if (mode === this.mode && this.visibilityApplied) return false
+    if (mode === this.mode && this.hasAppliedVisibility) return false
     this.mode = mode
-    const applied = await withTimeout(this.window!.setVisible(mode === 'visible'), 15_000, 'Set browser window visibility')
+    this.visibilityApplied = false
+    const window = this.window!
+    const applied = await withTimeout(window.setVisible(mode === 'visible'), 15_000, 'Set browser window visibility')
     signal.throwIfAborted()
-    if (mode === 'visible' && !applied) throw new Error('Browser window could not be shown.')
-    this.visibilityApplied = applied
+    this.visibilityApplied = applied && !window.unavailable
+    if (mode === 'visible' && !this.visibilityApplied) throw new Error('Browser window could not be shown.')
     return true
   }
 
@@ -689,7 +694,7 @@ async function createBuiltinBrowserRuntime(
           if (parsed.data.mode === 'visible' && !handoff) return result('Browser window remains visible for the user to watch automated actions. Read a fresh snapshot. Use a manual handoff before the user edits the page; use background when observation ends. Window visibility does not authorize business submissions.')
           const nextStep = detection?.evidence === 'site-login' ? 'Login was confirmed. Read a fresh snapshot before continuing.'
             : 'Read a fresh snapshot and verify login if needed.'
-          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; the original browser window remains visible.'} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
+          return result(`${browser.backgroundHidden ? 'Background browser ready.' : 'Native hiding unavailable; browser window visibility could not be confirmed.'} The same pages are retained without reload. ${nextStep} Human completion does not authorize business submissions. Do not replay any submission.`)
         } catch (error) {
           if (error instanceof BrowserLaunchError || error instanceof TimeoutError) throw error
           detection?.dispose()

@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 export const WECHAT_CONNECTOR_NAME = '个人微信 ClawBot'
+export const WECHAT_SEND_TOOL = 'wechat_send'
+export const WECHAT_SEND_FILE_TOOL = 'wechat_send_file'
 export const WECHAT_MEDIA_MAX_BYTES = { image: 8 * 1024 * 1024, file: 32 * 1024 * 1024, video: 32 * 1024 * 1024 } as const
 export type WechatMediaKind = keyof typeof WECHAT_MEDIA_MAX_BYTES
 export const wechatMediaId = z.string().regex(/^wechat-[a-f0-9]{64}$/)
