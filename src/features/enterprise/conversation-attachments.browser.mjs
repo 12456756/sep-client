@@ -36,6 +36,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
       let listener
       let items = []
       window.fixtureRewrites = []
+      window.fixturePasteFolder = () => window.fixturePasteBinding.onFolderPaste?.('folder-paste')
       window.completeFixtureImport = (composerId, source, name) => {
         const event = { composerId, sessionId: 'drop-session', operationId: name, source }
         listener({ ...event, status: 'started' })
@@ -45,7 +46,15 @@ test('all attachment composers show a file-only drop hint across the editor and 
         listener({ ...event, status: 'completed' })
       }
       window.electronAPI = {
+        platform: 'win32',
         beginAttachmentImport: async ({ target }) => ({ success: true, data: { target, sessionId: 'drop-session', status: 'open', attachments: [] } }),
+        bindAttachmentPaste: input => { window.fixturePasteBinding = input; return () => {} },
+        previewAttachmentFolder: async () => { throw new Error('Unexpected folder preview') },
+        importAttachmentFolder: async () => { throw new Error('Unexpected folder import') },
+        selectAttachments: async () => {
+          items = [{ attachmentId: 'picked-video', displayName: 'picked.mp4', sha256: 'a'.repeat(64), byteLength: 7, mediaType: 'video/mp4', extractionStatus: 'not-required' }]
+          return { success: true, data: items }
+        },
         cancelAttachmentImport: async () => ({ success: true }),
         onAttachmentPaste: callback => { listener = callback; return () => { listener = undefined } },
         listAttachments: async () => ({ success: true, data: items }),
@@ -89,7 +98,7 @@ test('all attachment composers show a file-only drop hint across the editor and 
         if (params.has('home')) return React.createElement('div', { className: 'sep-home' }, React.createElement(HomeAssistantCard, { employees, busy, demo, draft: createHomeDraft(), onSubmit() {}, onCreate() {}, onManageConnectors() {} }));
         if (params.has('auto')) return React.createElement(GoalComposer, { ...shared, value, onChange, submitLabel: '开始编排', submitDisabled: !value, onSubmit() {} });
         if (params.has('manual')) return React.createElement(ManualArrange, { ...shared, seed: { steps: [{ id: 'step', employeeId: '', title: '', input: '', output: '', dependsOn: [] }] }, onSave() {}, onStart() {} });
-        if (params.has('existing')) return React.createElement(WorkConversation, { work: { id: 'work', status: 'completed', title: '工作', kind: 'conversation', currentEmployeeId: 'employee', currentEmployeeName: '员工', messages: [] }, workspace: { employees, myEmployees: [], busy, attachmentScopeKey: 'fixture' } });
+        if (params.has('existing')) return React.createElement(WorkConversation, { work: { id: 'work', status: 'completed', title: '工作', goal: '', kind: 'conversation', currentEmployeeId: 'employee', currentEmployeeName: '员工', messages: [] }, workspace: { employees, myEmployees: [], busy, attachmentScopeKey: 'fixture' } });
         if (params.has('legacy')) return React.createElement(WorkspaceComposer, { ...shared, mode: params.has('workflow') ? 'workflow' : 'conversation', draft: { employeeId: '', modelId: '', skillIds: [], workspace: { path: '', displayName: '', accessMode: 'read-write' } }, skills: [], workflows: [], onDraftChange() {}, onConversationSubmit() {}, onWorkflowSubmit() {} });
         return React.createElement(ChatArrange, { ...shared, employeeId: '', onEmployeeChange() {}, onStart() {} });
       }
@@ -113,6 +122,17 @@ test('all attachment composers show a file-only drop hint across the editor and 
       const editor = zone.locator('textarea').first()
       const isSkill = query.includes('skill')
       const addButton = zone.getByRole('button', { name: isSkill ? '引用文件' : '添加文件或连接器' })
+      if (query.includes('existing')) {
+        await page.waitForFunction(() => !!window.fixturePasteBinding)
+        await page.evaluate(() => window.fixturePasteFolder())
+        await addButton.click()
+        await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
+        const removeVideo = zone.getByRole('button', { name: '移除 picked.mp4' })
+        await removeVideo.waitFor()
+        assert.equal(await zone.getByRole('button', { name: '查看素材' }).count(), 0)
+        await removeVideo.click()
+        await removeVideo.waitFor({ state: 'detached' })
+      }
       await editor.fill('保留这段草稿')
       assert.equal(await drag(editor, 'dragover', false), false)
       assert.equal(await hint.count(), 0)
