@@ -1,7 +1,6 @@
 import { localMediaMaxClips, localMediaTimeline, type LocalMediaCompose, type LocalMediaTimelineClip } from '../domain/local-media-tools'
-import { localMotionFps, resolveLocalMotionOverlay } from '../domain/local-motion-layers'
 
-export const compositionFps = localMotionFps
+export const compositionFps = 30
 export const compositionInputLimits = ['-threads', '2', '-max_pixels', '33554432']
 const sampleRate = 48000
 const samplesPerFrame = sampleRate / compositionFps
@@ -102,7 +101,6 @@ export function resolveComposition(op: LocalMediaCompose, sources: readonly Sour
     pictureInPicture.atFrame + pictureInPicture.frames > total)) {
     throw new Error('画中画片段超出原素材或成片时长，请调整起止时间。')
   }
-  const motionOverlay = op.motionLayers && resolveLocalMotionOverlay(op.motionLayers, width, height, total)
   const summary = { aspect, resolution, durationSeconds: seconds(total),
     clips: clips.map((clip, i) => ({ name: clip.name, durationSeconds: seconds(clip.frames),
       ...(i === 0 && op.intro ? { role: 'intro' } : i === clips.length - 1 && op.outro ? { role: 'outro' } : {}),
@@ -116,11 +114,8 @@ export function resolveComposition(op: LocalMediaCompose, sources: readonly Sour
     ...(pictureInPicture ? { pip: { name: pictureInPicture.name, position: pictureInPicture.position, size: pictureInPicture.size,
       at: seconds(pictureInPicture.atFrame), start: pictureInPicture.start, end: pictureInPicture.end } } : {}),
     ...(audio.denoise || audio.normalize || audio.duckMusic ? { audio } : {}),
-    ...(motionOverlay && { motionLayers: motionOverlay.layers.map(({ id, kind, startFrame, endFrame }) => ({
-      id, kind, startMs: Math.round(seconds(startFrame) * 1000), endMs: Math.round(seconds(endFrame) * 1000),
-    })) }),
   }
-  return { clips, width, height, total, overlaps, fadeIn, fadeOut, music, narration, audio, watermark, pip: pictureInPicture, motionOverlay, summary }
+  return { clips, width, height, total, overlaps, fadeIn, fadeOut, music, narration, audio, watermark, pip: pictureInPicture, summary }
 }
 
 type Composition = ReturnType<typeof resolveComposition>
@@ -132,8 +127,7 @@ export function narrationLengthCheck({ total, narration }: Composition) {
     filter: `aresample=${sampleRate},atrim=end_sample=${limit + 1},asetpts=N/SR/TB` }
 }
 
-export function compositionFilters({ clips, width, height, total, overlaps, fadeIn, fadeOut, music, narration, audio: effects, watermark, pip }: Composition,
-  motionInput?: number): string {
+export function compositionFilters({ clips, width, height, total, overlaps, fadeIn, fadeOut, music, narration, audio: effects, watermark, pip }: Composition): string {
   const crop = (w: number, h: number) => `crop=w='min(iw,max(1,ih*${w}/${h}/if(gt(sar,0),sar,1)))':` +
     `h='min(ih,max(1,iw*if(gt(sar,0),sar,1)*${h}/${w}))':exact=1,scale=${w}:${h},setsar=1`
   const pad = `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,` +
@@ -219,11 +213,6 @@ export function compositionFilters({ clips, width, height, total, overlaps, fade
       `format=rgba,colorchannelmixer=aa=${watermark.opacity},format=yuva420p[logo]`)
     filters.push(`[${video}][logo]overlay=${place(watermark.position)}[branded]`)
     video = 'branded'
-  }
-  if (motionInput !== undefined) {
-    filters.push(`[${motionInput}:v:0]scale=${width}:${height},setsar=1,format=yuva420p,${videoClock}[motion]`)
-    filters.push(`[${video}][motion]overlay=alpha=straight:eof_action=pass:repeatlast=0[withmotion]`)
-    video = 'withmotion'
   }
   const vf = [fadeIn && `fade=t=in:s=0:n=${fadeIn}`, fadeOut && `fade=t=out:s=${total - fadeOut}:n=${Math.max(1, fadeOut - 1)}`].filter(Boolean)
   const af = [fadeIn && `afade=t=in:ss=0:ns=${fadeIn * samplesPerFrame}`,

@@ -20,7 +20,6 @@ interface Props {
 }
 
 const mediaSeconds = z.number().min(0).max(86400)
-const motionApproval = z.object({ operation: z.literal('motion_confirm_preview'), previewFile: z.string().regex(/^motion-preview-[a-f0-9]{8}-[a-f0-9]{3}\.mp4$/) })
 const mediaOverlay = { name: z.string().max(400), position: z.enum(['top-left', 'top-right', 'bottom-left', 'bottom-right']), size: z.number().min(0.1).max(0.5) }
 const mediaPlan = z.object({
   aspect: z.enum(['16:9', '9:16', '1:1']), resolution: z.literal([720, 1080]), durationSeconds: mediaSeconds,
@@ -244,17 +243,14 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         batch_transcode: '批量转码', frame: '提取视频帧', thumbnail_grid: '生成缩略图网格', gif: '导出 GIF', subtitle: '识别字幕' }
       const operation = z.custom<keyof typeof labels>(value => typeof value === 'string' && Object.hasOwn(labels, value)).safeParse(input.data.operation)
       const files = z.array(z.string()).max(8).safeParse(input.data.files)
-      const motion = motionApproval.safeParse(input.data)
-      if (motion.success) {
-        message = `确认已经查看样片「${motion.data.previewFile}」并同意以它的模板作为批量出片依据？此操作不会开始渲染。`
-      } else if (typeof input.data.operation === 'string' && input.data.operation.startsWith('motion_')) { settle(false); return }
-      else if (operation.success && operation.data === 'compose') {
+      if (!operation.success) { settle(false); return }
+      if (operation.data === 'compose') {
         const summary = compositionApproval(input.data.plan)
         if (!summary) { settle(false); return }
         message = summary
-      } else if (operation.success && operation.data === 'subtitle' && files.success && files.data.length === 1) {
+      } else if (operation.data === 'subtitle' && files.success && files.data.length === 1) {
         message = `允许在本机识别「${files.data[0].slice(0, 100)}」的语音并保存 SRT 字幕？不会上传素材或改动原文件。`
-      } else if (operation.success && files.success) {
+      } else if (files.success) {
         const names = files.data.map(name => name.slice(0, 100)).join('、')
         const size = operation.data === 'transcode' || operation.data === 'batch_transcode'
           ? z.number().int().positive().max(1024 ** 3).safeParse(input.data.maxBytes).data : undefined

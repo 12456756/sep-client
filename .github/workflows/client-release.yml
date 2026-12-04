@@ -37,10 +37,6 @@ env:
   ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
   electron_config_cache: ${{ github.workspace }}/.cache/electron
   ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
-  OPENMOTION_RELEASE_TAG: ${{ vars.SEP_OPENMOTION_RELEASE_TAG }}
-  OPENMOTION_WIN_X64_ARCHIVE_SHA256: ${{ vars.SEP_OPENMOTION_WIN_X64_ARCHIVE_SHA256 }}
-  OPENMOTION_MAC_ARM64_ARCHIVE_SHA256: ${{ vars.SEP_OPENMOTION_MAC_ARM64_ARCHIVE_SHA256 }}
-  OPENMOTION_MAC_X64_ARCHIVE_SHA256: ${{ vars.SEP_OPENMOTION_MAC_X64_ARCHIVE_SHA256 }}
 
 jobs:
   validate:
@@ -54,8 +50,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Require pinned OpenMotion release inputs
-        run: node scripts/openmotion-release.mjs --check-pins
       - name: Cache Electron downloads
         uses: actions/cache@v4
         with:
@@ -131,10 +125,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Download approved OpenMotion resources for macOS
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/openmotion-release.mjs --download mac-${{ matrix.arch }} "${{ runner.temp }}/sep-openmotion"
       - name: Select Xcode for layered Mac icons
         uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -177,8 +167,6 @@ jobs:
           FFMPEG_BUILD_JOBS: 3
         run: bash scripts/build-local-media-mac.sh "$TARGET_ARCH"
       - run: npm run package:ci:stable:mac -- dmg zip --${{ matrix.arch }}
-        env:
-          SEP_OPENMOTION_RELEASE_DIR: ${{ runner.temp }}/sep-openmotion
       - name: Exercise signed bundled Python (macOS)
         shell: bash
         run: |
@@ -207,15 +195,15 @@ jobs:
             codesign --verify --strict "$SEP_LOCAL_MEDIA_DEV_DIR/$tool"
           done
           npx --no-install tsx --test electron/runtime/local-media-runtime.test.ts electron/service/local-media-settings-service.test.ts
-      - name: Exercise OpenMotion from the macOS app
+      - name: Verify the macOS package excludes OpenMotion
         shell: bash
         run: |
           shopt -s nullglob
           product=$(node -p 'require("./package.json").build.productName')
           paths=(dist/local/stable/mac*/"$product.app"/Contents/Resources)
           test "${#paths[@]}" = 1
-          export SEP_OPENMOTION_TEST_RESOURCES="$PWD/${paths[0]}"
-          node --import tsx --test --test-concurrency=1 electron/runtime/openmotion-renderer.test.ts electron/runtime/local-motion-workflow.test.ts
+          test ! -e "${paths[0]}/openmotion"
+          test ! -L "${paths[0]}/openmotion"
       - uses: actions/upload-artifact@v4
         with:
           name: sep-client-mac-${{ matrix.arch }}
@@ -239,10 +227,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Download approved OpenMotion resources for Windows
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/openmotion-release.mjs --download win-x64 "${{ runner.temp }}/sep-openmotion"
       - name: Cache Electron downloads
         uses: actions/cache@v4
         with:
@@ -300,8 +284,6 @@ jobs:
       - name: Check bundled Bash corresponding sources
         run: node scripts/bash-runtime-packaging.mjs --check-sources
       - run: npm run package:ci:stable:win
-        env:
-          SEP_OPENMOTION_RELEASE_DIR: ${{ runner.temp }}/sep-openmotion
       - name: Exercise bundled Python (Windows)
         env:
           SEP_PYTHON_DEV_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
@@ -313,10 +295,11 @@ jobs:
         env:
           SEP_TEST_BASH_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
         run: npx --no-install tsx --test electron/pi/sdk/pi-bash-shell.test.ts
-      - name: Exercise OpenMotion from the Windows packaged resources
-        env:
-          SEP_OPENMOTION_TEST_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources
-        run: node --import tsx --test --test-concurrency=1 electron/runtime/openmotion-renderer.test.ts electron/runtime/local-motion-workflow.test.ts
+      - name: Verify the Windows package excludes OpenMotion
+        run: |
+          $resources = 'dist/local/stable/win-unpacked/resources'
+          if (-not (Test-Path -LiteralPath $resources -PathType Container)) { throw 'Missing packaged resources' }
+          if (Test-Path -LiteralPath "$resources/openmotion") { throw 'The Windows package must not include OpenMotion' }
       - uses: actions/upload-artifact@v4
         with:
           name: sep-client-win

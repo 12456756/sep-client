@@ -17,8 +17,8 @@ export function ResultFilesHarness() {
   const search = new URLSearchParams(window.location.search)
   const replay = search.get('replay')
   const empty = search.has('empty')
-  const localMotion = search.has('local-motion')
-  const conversation = search.has('conversation') || replay !== null || empty || localMotion
+  const localVideo = search.has('local-video')
+  const conversation = search.has('conversation') || replay !== null || empty || localVideo
   const work: WorkItem = {
     id: 'results-test', title: '商品主图与展示视频', goal: '制作商品主图与展示视频', kind: 'flow',
     workType: { state: 'resolved', kind: 'arrangement' }, status: 'completed', progress: 100,
@@ -28,13 +28,13 @@ export function ResultFilesHarness() {
     stopReason: null, workDir: null,
     arrangementExecution: { activeRunId: null, status: 'completed', updatedAt: 2, nodes: [] },
   }
-  const item: WorkItem = conversation ? { ...work, id: replay ? `conversation-replay-${replay}` : empty ? 'conversation-empty' : localMotion ? 'conversation-motion-test' : 'conversation-test', kind: 'conversation',
+  const item: WorkItem = conversation ? { ...work, id: replay ? `conversation-replay-${replay}` : empty ? 'conversation-empty' : localVideo ? 'conversation-local-video-test' : 'conversation-test', kind: 'conversation',
     ...(replay ? { status: 'failed', stopReason: '工作运行失败，请重试' } as const : {}),
     workType: { state: 'resolved', kind: 'conversation' }, deliverables: [], arrangementExecution: undefined,
-    ...(localMotion ? {
-      deliverables: [{ id: 'conversation-motion-test-file-0', name: 'motion-preview.mp4', format: 'mp4', path: 'motion-preview.mp4', note: '' }],
-      messages: [{ id: 'motion-reply', role: 'employee', runId: 'motion-run', content: '样片已保存。', createdAt: 2 }],
-      conversationFileDeliveries: [{ runId: 'motion-run', callId: 'motion-call', fileIndexes: [0] }],
+    ...(localVideo ? {
+      deliverables: [{ id: 'conversation-local-video-test-file-0', name: 'local-edit.mp4', format: 'mp4', path: 'local-edit.mp4', note: '' }],
+      messages: [{ id: 'local-video-reply', role: 'employee', runId: 'local-video-run', content: '本地剪辑已保存。', createdAt: 2 }],
+      conversationFileDeliveries: [{ runId: 'local-video-run', callId: 'local-video-call', fileIndexes: [0] }],
     } : {}),
   } : work
   const workspace = { works: [item], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'result-test' } as unknown as EnterpriseWorkspace

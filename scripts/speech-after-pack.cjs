@@ -5,7 +5,6 @@ module.exports = async context => {
   await (await import('./speech-packaging.mjs')).afterPack(context)
   await (await import('./office-assets.mjs')).afterOfficePack(context)
   await (await import('./local-media-assets.mjs')).afterLocalMediaPack(context)
-  await (await import('./openmotion-assets.mjs')).afterOpenMotionPack(context)
   await (await import('./bash-runtime-packaging.mjs')).afterBashRuntimePack(context)
   await (await import('./python-runtime-packaging.mjs')).afterPythonRuntimePack(context)
 }

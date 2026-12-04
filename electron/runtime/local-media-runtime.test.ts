@@ -218,6 +218,11 @@ test('local media reports missing attachments and incomplete components before a
     }
     const clipPath = join(fixture, 'clip.mp4')
     const empty = runtime.bind({ ...options, attachments: [] })
+    for (const input of [
+      { operation: 'brand_motion', brandMotion: { template: 'brand-title-v1', placement: 'intro', title: 'Demo', accent: '#66D8B3' } },
+      { operation: 'motion_workflow', workflow: { action: 'get_job', jobId: 'demo' } },
+      { operation: 'compose', clips: [{ kind: 'video', attachmentId: 'clip' }], motionLayers: [] },
+    ]) await assert.rejects(empty.execute(input), /音视频参数不正确/)
     assert.deepEqual(await empty.execute({ operation: 'list' }), {
       files: [], message: '请通过输入框的「+」添加图片或音视频附件，或从文件夹预览中选择并导入素材。',
     })

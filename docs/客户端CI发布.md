@@ -26,21 +26,9 @@ Windows x64、macOS Intel 与 Apple Silicon 安装包内置 FFmpeg 和 FFprobe�
 
 本地打包 macOS 时，先在对应架构的 Mac 上运行 `bash scripts/build-local-media-mac.sh x64` 或 `bash scripts/build-local-media-mac.sh arm64`，再运行打包命令。首次验收请使用 DMG 安装后从客户端运行一次带中文路径的本地剪辑，并检查外接盘作为临时目录时的空间提示和取消清理。
 
-### OpenMotion 发布资源
+### OpenMotion 已移除
 
-OpenMotion 的三套正式运行资源作为同仓库 GitHub Release 附件保存，不提交二进制到 Git，也不依赖旧的 Actions Artifact Run ID。CI 下载并校验相应架构的归档，再把它打进安装包；客户端用户不需要另行下载。
-
-1. 准备已审核且可再分发的 `win-x64`、`mac-arm64`、`mac-x64` 目录。每套包含原生 Node、独立 Chromium headless shell、HyperFrames `0.9.7`、GSAP `3.15.0`、`shared/hyperframes-capture-fix.mjs`、以及 `notices/THIRD-PARTY-NOTICES.txt`。不要使用未获分发许可的开发候选；目录不得含符号链接或硬链接。
-2. 对每个架构运行下面两条命令，将示例参数换成对应目录。输出目录必须已存在且位于输入目录之外。第二条命令输出归档绝对路径和归档的 SHA-256。
-
-   ```text
-   node scripts/openmotion-assets.mjs win-x64 "<资源目录的绝对路径>"
-   node scripts/openmotion-release.mjs --create win-x64 "<资源目录的绝对路径>" "<归档输出目录的绝对路径>"
-   ```
-
-3. 在同仓库的 Releases 创建独立的 `openmotion-assets-<版本>` 标签，上传 `openmotion-release-win-x64.tar.gz`、`openmotion-release-mac-arm64.tar.gz`、`openmotion-release-mac-x64.tar.gz` 并发布该资源 Release。不要使用 `v*` 或 `client-v*` 客户端发版标签，不要覆盖已用归档；更换资源时创建新标签并保留旧附件。
-4. 在仓库 Actions Variables 设置 `SEP_OPENMOTION_RELEASE_TAG` 和 `SEP_OPENMOTION_WIN_X64_ARCHIVE_SHA256`、`SEP_OPENMOTION_MAC_ARM64_ARCHIVE_SHA256`、`SEP_OPENMOTION_MAC_X64_ARCHIVE_SHA256`。这里配置的是归档哈希，不是第一条命令输出的清单哈希；下载后 CI 会核对归档、目录清单和架构，再传清单哈希给打包钩子。旧的 `SEP_OPENMOTION_ASSET_RUN_ID` 和清单哈希仓库变量不再由当前 CI 读取。
-5. 首次配置后可用 `publish=false` 验证打包取件，不上传安装包到生产下载站。GitHub Release 可下载不代表安装包渲染已通过，原有三次打包后冒烟检查仍须通过。
+Windows x64、macOS Intel 和 macOS Apple Silicon 安装包不包含 OpenMotion 动效运行资源及其专用浏览器。发布流程无需为它配置仓库变量或下载资源，并在汇总前检查安装包资源目录没有 `openmotion`。客户端不提供 OpenMotion 动效；常规 FFmpeg、本地语音识别和云端生视频流程不变。
 
 ### Windows 随包 Bash
 

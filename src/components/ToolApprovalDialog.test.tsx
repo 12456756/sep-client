@@ -401,14 +401,14 @@ test('local composition asks before saving and shows the resolved plan in order'
   } finally { ui.cleanup() }
 })
 
-test('motion approval shows preview acceptance but not obsolete render requests', () => {
-  const approvedPreview = mount('local_media_process', { operation: 'motion_confirm_preview', previewFile: 'motion-preview-abcdef01-abc.mp4' })
-  const batch = mount('local_media_process', { operation: 'motion_render_variants', labels: ['A', 'B', 'C'], durationSeconds: 3 })
-  try {
-    assert.match(approvedPreview.feedback.getSnapshot()!.message, /已经查看样片.*不会开始渲染/)
-    assert.equal(batch.feedback.getSnapshot(), null)
-    assert.deepEqual(batch.decisions, [false])
-  } finally { approvedPreview.cleanup(); batch.cleanup() }
+test('unknown or retired local media approvals are denied without opening a dialog', () => {
+  for (const operation of ['motion_confirm_preview', 'motion_render_variants', 'brand_motion', 'unknown']) {
+    const ui = mount('local_media_process', { operation, files: ['原片.mp4'] })
+    try {
+      assert.equal(ui.feedback.getSnapshot(), null)
+      assert.deepEqual(ui.decisions, [false])
+    } finally { ui.cleanup() }
+  }
 })
 
 test('local batch approval names the files and displays the individual byte limit', () => {

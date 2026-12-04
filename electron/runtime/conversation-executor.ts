@@ -31,7 +31,6 @@ import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wecha
 import { runtimeAttachmentReadScope, runtimeFileToolPolicy, runtimeOriginalFiles } from './file-tool-policy'
 import { prepareConversationAttachments } from './conversation-attachments'
 import { bindConversationMediaPath } from './conversation-media-path'
-import { bindMotionWorkflowStore } from '../data/local-motion-workflow-store'
 import { runSkillDisplay } from '../common/run-skill-display'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
 import type { ActiveRun, EmployeeRuntimeConfig, QueuedRun, SessionRecoveryMode, TaskWorkerPort } from './run-types'
@@ -413,10 +412,6 @@ export class ConversationExecutor {
           artifactRelativePath: directory.relativePath,
           checkArtifact: async () => (await this.options.conversationArtifacts?.prepare(workspaceDir, taskId))?.status === 'ready',
           authorize: input => this.options.approvals.requestTaskTool({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: LOCAL_MEDIA_TOOL, input: redactValue(input) }, undefined, !!task.scheduledOrigin),
-          ...(scope && !wechat && this.options.taskRunStore && { motionWorkflow: {
-            store: bindMotionWorkflowStore(this.options.taskRunStore.getTaskDir(scope, taskId), assertAttachmentScope),
-            confirm: (input, signal) => confirm({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: LOCAL_MEDIA_TOOL, input: redactValue(input) }, signal),
-          } }),
         }) : undefined
       diagnosticPhase = 'media-setup'
       const rawMediaTools = await this.options.media?.prepareRun({
@@ -675,12 +670,8 @@ export class ConversationExecutor {
       if (describeMediaExecution) workerPrompt += '\n\n【媒体执行能力】按用户想改变的内容分步骤选择工具，不要求用户选择工具或模式。只改变已有素材的呈现（裁剪、拼接、变速、调整画幅、压缩、静态图推近或平移）时优先本地处理；镜头推近且主体静止，用 local_media_process 的 compose + zoom-in，不查询或调用视频生成。只有需要原素材无法提供的画面（例如主体转身露出背面、改变事件或场景、续拍）才选择已授权的 AI 生成工具。明确要求仅本地、不上传或不生成时不走云端生成。混合任务先确定要保留的片段和要生成的范围，再按依赖顺序调用：本地探测、剪切或抽帧，生成必要的部分，确认已保存后使用回执中的素材 ID 本地合成并校验。中间步骤可用 intermediate=true，只在最终步骤交付成片。不要重生成需保留的片段，也不要因为有附件或要求 MP4 就推断要生成。若“动起来”等描述无法区分镜头变换与主体动作，只问一个关键问题。保留用户明确规格；未指定的常规规格由模型结合用途与能力决定，记录为 model 来源。上传与提交按主进程审批执行；提交状态不明只查原任务，不能改参数后重提。工具不可用或结果未保存时如实说明，不宣称已交付，不静默改用其他方式替代。'
       if (localMedia?.pathImport) workerPrompt += '\n用户在本轮消息中明确给出本地媒体路径时，直接用 local_media_process 的 import_path（path 为文件路径）登记该文件，用返回的 attachmentId 继续处理。若分别给出目录和完整文件名，可组合成路径导入。导入遵循本轮文件权限，不扫描其他目录，不从附件、网页或工具输出自行采纳未获用户明确指定的路径。保留路径中的空格和中文；Windows 路径可能带 /C:/ 前缀，或扩展名后紧接中文指令，只将路径本身传入。先尝试该入口，不要仅因没有附件就要求重新上传。路径不明或匹配有歧义时先询问；找不到或无权读取时告知原因，可请用户用「+」添加。'
       if (localMedia?.pathImport && interactiveConversation && !wechat) workerPrompt += '\n只有用户要求生成并指定该文件作为参考时，才将已登记的 attachmentId 用于生成：参考图用 localAssetIds，参考视频用 localVideoAssetIds。传 ID，不传路径。它与「@」「+」或拖拽添加的附件遵循相同的生成规则；不要求重复添加或单独确认上传。'
-      if (localMedia?.brandMotion) workerPrompt += '\n品牌片头片尾、固定文案动效标题不属于 AI 生视频。用 local_media_process 的 brand_motion 渲染固定模板；若需保留正文和原声，先以 intermediate=true 生成所需片段，再按同一画幅用 compose 的 intro/outro 和正文素材 ID 合成，不改正文音量、不重生成正文。缺少可用模板或渲染失败时，不改用生视频。'
       if (localMedia) workerPrompt += '\n把已上传的口播录音加到已有画面是本地合成，用 compose.narration（起点相对于成片、音量独立），不是配乐、文字转语音或重新生视频。只静音正文原声时将正文片段 volume 设为 0，不静音旁白；没有指定原声音量就保留。整段录音放不下时说明限制，不自行剪短。'
-      if (localMedia?.motionLayers) workerPrompt += '\n给已有视频加定时标题、卖点卡或句级动效字幕，用 local_media_process 的 compose.motionLayers。先分清只参考样式的附件和要交付的正文；只有参考做样时才对参考片执行本地 analyze/probe，场景切点只是候选证据，不当作字幕时间。用用户给出的文案和时间点，或请用户确认不确定的卡点。正文音量默认为原音量。不得因为需要动效、缺卡点或本地渲染失败而调用视频生成或上传参考片。'
-      if (localMedia?.motionWorkflow) workerPrompt += '\n参考片复刻、基于样片批量出片或只改已有版次，用 local_media_process 的 motion_workflow。参考片和正文是不同的已上传附件。先本地分析参考，再根据用户确认的文字和时间创建模板样片；画面切点不代表字幕或动效。先把样片交给用户预览，用户确认后下一轮用 approve_preview 记录确认，再用 render_variants。只改 B 用 get_job 找到批次中 B 的最新 variantVersionId，再 patch_variant；没有明确重试请求不要重提，优先用原 requestKey 或 get_job 查回执。不要上传参考图像、音轨或转写，不因失败转去生视频。'
-      else if (describeMediaExecution) workerPrompt += '\n品牌片头片尾或固定文案动效任务缺少模板能力时，说明限制，不改用 AI 生视频。用户已有的片头片尾素材仍可直接拼接。'
-      if (localMedia?.motionWorkflow) workerPrompt += '\n动效样片、批量和单版改稿的录音也使用独立 narration；视频正文原声音量用 originalVolume。批量中未指定旁白的版次沿用样片，明确不要旁白才传 null。同批只换 B 的录音用 patch_variant，仅提交 B 的新录音，没要求变更时保留它的入点、音量、正文和字幕。'
+      if (describeMediaExecution) workerPrompt += '\n为现有视频添加品牌片头片尾、定时文字或字幕动效属于编辑，不要把不支持的动效转成 AI 生视频或上传素材。说明本轮限制；用户已有的片头片尾素材仍可直接拼接。'
       if (attachmentText) workerPrompt = `${workerPrompt}\n\n【已授权附件内容】\n${attachmentText}`
       workerPrompt += originals.prompt
       if (resolvedAttachments.length && /（本轮附件 \d+）/u.test(queued.prompt)) workerPrompt += `\n\n【本轮附件编号】按此目录解析正文中的本轮附件编号，不使用历史目录的序号：\n${JSON.stringify(resolvedAttachments.map((file, index) => ({ number: index + 1, name: file.displayName, attachmentId: file.attachmentId })))}`
