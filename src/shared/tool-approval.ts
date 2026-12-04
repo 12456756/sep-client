@@ -35,6 +35,41 @@ export const toolApprovalSummarySchema = z.discriminatedUnion('kind', [
 ])
 export type ToolApprovalSummary = z.infer<typeof toolApprovalSummarySchema>
 
+export function toolApprovalSummaryMessage(request: Pick<ToolAuthorizationRequest, 'toolName' | 'registeredTool' | 'summary'>): string | undefined {
+  if (request.registeredTool !== true) return undefined
+  const parsed = toolApprovalSummarySchema.safeParse(request.summary)
+  if (!parsed.success) return undefined
+  const { toolName } = request
+  const summary = parsed.data
+  switch (summary.kind) {
+    case 'office': {
+      if (toolName !== OFFICE_TOOL_NAME) return undefined
+      const files = summary.files.map(name => `「${name}」`).join('、') + (summary.additionalFiles ? '等文件' : '')
+      if (summary.operation === 'import-doc') return `允许用本机 Microsoft Word 打开旧版 Word 文件并创建编辑副本 ${files}？仅在信任文件来源时允许。原文件不会被覆盖。`
+      if (summary.operation === 'export-doc') return `允许用本机 Microsoft Word 生成 Word 97–2003 文件 ${files}？原文件不会被覆盖。`
+      if (summary.operation === 'write') return `允许 OfficeCLI 写入 ${files}？如果目标文件已存在，原有内容可能被覆盖。`
+      return `允许 OfficeCLI ${summary.operation === 'batch' ? '批量修改' : '修改'} ${files}？更改将写入所列目标。`
+    }
+    case 'browser-navigate':
+      if (toolName === 'mcp__playwright__browser_navigate' && summary.origin) return `允许打开网页？目标站点：${summary.origin}`
+      break
+    case 'browser-snapshot':
+      if (toolName === 'mcp__playwright__browser_snapshot') {
+        return summary.savesFile ? '允许读取当前网页内容并将快照保存为文件？' : '允许读取当前网页内容？'
+      }
+      break
+    case 'browser-click':
+      if (toolName === 'mcp__playwright__browser_click') return '允许点击网页元素？此操作可能触发网页提交或其他操作。'
+      break
+    case 'browser-save-assets':
+      if (toolName === 'mcp__playwright__browser_save_assets') return '允许将当前网页已加载的素材保存到本对话的成果目录？'
+      break
+    case 'dingtalk-message':
+      if (toolName === 'dingtalk_execute') return `发送钉钉消息？\n${summary.targetType === 'person' ? '收件人' : '目标群'}：${summary.target}\n\n正文：\n${summary.body}`
+      break
+  }
+}
+
 export const BROWSER_HANDOFF_TIMEOUT_MS = 180_000
 
 export function isBrowserHandoffRequest(request: { toolName: string; input: unknown }): boolean {

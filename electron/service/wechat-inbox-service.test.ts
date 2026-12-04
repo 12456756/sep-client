@@ -14,6 +14,7 @@ import { ConversationContextStore } from '../domain/conversation-context'
 import type { WechatJournal } from '../domain/wechat-inbox'
 import { WechatIlink } from '../runtime/wechat-ilink'
 import { inspectWechatMedia, prepareWechatUpload } from '../runtime/wechat-ilink-media'
+import { wechatToolApprovalMessage } from '../runtime/wechat-approval-message'
 import { ConversationQueueService } from './conversation-queue-service'
 import { WechatInboxService } from './wechat-inbox-service'
 import { WechatConversation } from './wechat-conversation'
@@ -240,14 +241,20 @@ async function approvalFixture(t: TestContext, beforeWrite?: (value: WechatJourn
   let received!: () => void
   const notice = new Promise<void>(resolve => { received = resolve })
   f.setSend(async () => { received(); return Response.json({ ret: 0 }) })
-  const decision = service.approveRun(f.started[0], '创建并启用定时任务：日报', new AbortController().signal)
+  const prompt = wechatToolApprovalMessage({ toolName: 'update_scheduled_task', registeredTool: true,
+    input: { id: 'internal-task-id', title: '生成并发送“测试”文档', timezone: 'Asia/Shanghai', enabled: false, nextRunAt: null,
+      newTime: { firstRunAt: 1796352360000, recurrence: { frequency: 'once', interval: 1 } } } })
+  assert.ok(prompt)
+  const decision = service.approveRun(f.started[0], prompt, new AbortController().signal)
   await notice
   const [message] = f.sends as Array<{ context_token: string; item_list: { text_item: { text: string } }[] }>
   const summary = message.item_list[0].text_item.text
-  assert.match(summary, /创建并启用定时任务：日报/)
+  assert.match(summary, /^CSEP 操作确认\n修改定时任务「生成并发送“测试”文档」？\n新的计划时间：2026年12月4日 10:46（北京时间）。\n重复规则：仅执行一次。\n此任务当前未启用，修改不会启用它。/u)
+  assert.doesNotMatch(summary, /update_scheduled_task|internal-task-id|1796352360000|nextRunAt/u)
   assert.equal(message.context_token, incoming.context_token)
   const code = /确认 ([1-9][0-9]{2})」/u.exec(summary)?.[1]
   assert.ok(code)
+  assert.ok(summary.endsWith(`回复「确认 ${code}」执行，或回复「取消 ${code}」。2 分钟内有效。`))
   const reply = (id: number, text: string, overrides = {}) => ({ ...incoming, message_id: String(id), context_token: `context-${id}`,
     item_list: [{ type: 1, text_item: { text } }], ...overrides })
   const poll = (...msgs: ReturnType<typeof reply>[]) => f.setPoll(async () => Response.json({ ret: 0, get_updates_buf: 'confirmation-cursor', msgs }))
