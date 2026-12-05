@@ -17,7 +17,7 @@ export class WindowCloseSettings {
       const parsed = schema.safeParse(value)
       return parsed.success ? parsed.data.behavior : null
     })
-    return result.state === 'found' ? result.value : result.state === 'missing' ? 'minimize' : 'ask'
+    return result.state === 'found' ? result.value : 'ask'
   }
 
   async write(behavior: WindowCloseBehavior): Promise<void> {
