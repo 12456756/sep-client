@@ -9,6 +9,7 @@ export const externalResultReceiptSchema = z.object({
 }).strict()
 export type ExternalResultReceipt = z.infer<typeof externalResultReceiptSchema>
 import { documentPreviewRequestSchema } from './document-preview'
+import { attachmentPreviewRequestSchema } from './attachment-contracts'
 
 const localId = z.string().regex(/^[A-Za-z0-9_-]{1,160}$/)
 export const resultFileRequestSchema = z.union([
@@ -17,6 +18,8 @@ export const resultFileRequestSchema = z.union([
   z.object({ taskId: localId, jobId: localId, outputId: localId }).strict(),
 ])
 export type ResultFileRequest = z.infer<typeof resultFileRequestSchema>
+export const resultMediaPreviewRequestSchema = z.union([resultFileRequestSchema, attachmentPreviewRequestSchema])
+export type ResultMediaPreviewRequest = z.infer<typeof resultMediaPreviewRequestSchema>
 export const resultFileActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['open', 'open-with', 'copy-path', 'save-as', 'retry-archive']), file: resultFileRequestSchema }).strict(),
   z.object({ action: z.literal('retry-archive-elsewhere'), file: resultFileRequestSchema, confirmation: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
@@ -47,4 +50,4 @@ export function canOpenResultFile(name: string): boolean {
   return dot > 0 && openableExtensions.has(name.slice(dot + 1).toLowerCase())
 }
 export const resultFileReleaseSchema = z.object({ url: z.string().regex(/^sep-result:\/\/preview\/[a-f0-9]{64}$/) }).strict()
-export interface ResultFilePreview { url: string; mime: string; kind: 'image' | 'video' }
+export interface ResultFilePreview { url: string; mime: string; kind: 'image' | 'video' | 'audio' }

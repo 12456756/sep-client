@@ -10,6 +10,9 @@ import type { TaskReadView } from '../../src/shared/types'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import { materializeArrangementMedia } from './arrangement-media-files'
 import { ScopePath } from './scope-path'
+import { AttachmentStore } from './attachment-store'
+import { AttachmentService } from '../service/attachment-service'
+import { ResultFileService } from '../service/result-file-service'
 import { MediaStore } from './media-store'
 import { VideoStore } from './video-store'
 import { seedConversationResults } from '../../scripts/fixtures/result-files-conversation'
@@ -39,6 +42,51 @@ test('streams verified delivery files and reveals the workspace final file', asy
   assert.equal(await new Response(file.stream(5, 9, new AbortController().signal, () => undefined)).text(), 'video')
   await file.close()
   await assert.rejects(file.validate())
+})
+
+test('streams only the owned attachment bytes and revokes access when its import session or owner changes', async t => {
+  const f = await fixture()
+  let owner = scope
+  const attachments = new AttachmentService(new AttachmentStore(f.root), () => owner)
+  const store = new ResultFileStore(f.root, {} as DocumentPreviewStore, async () => f.task, undefined, undefined,
+    undefined, (current, request) => attachments.resolveMediaPreview(current, request))
+  const service = new ResultFileService({ scope: { currentScope: () => owner }, store, reveal() {} })
+  t.after(async () => { service.clear(); await rm(f.root, { recursive: true, force: true }) })
+  const { sessionId } = await attachments.beginSession({ kind: 'compose', composerId: 'composer' })
+  const { item: { attachmentId, sha256 } } = (await attachments.importFiles(sessionId, 'video', [f.path]))[0]!
+  const request = { sessionId, attachmentId, sha256 }
+  await assert.rejects(service.preview({ ...request, sha256: 'b'.repeat(64) }))
+  await assert.rejects(service.preview({ ...request, path: f.path } as typeof request))
+  const preview = await service.preview(request)
+  assert.equal(preview.kind, 'video')
+  const response = await service.handle(new Request(preview.url, { headers: { Range: 'bytes=5-9' } }))
+  assert.equal(response.status, 206)
+  assert.equal(response.headers.get('content-type'), 'video/mp4')
+  assert.equal(await response.text(), 'video')
+
+  await attachments.claimTask(sessionId, 'task', [{ attachmentId, sha256 }])
+  await attachments.cancelSession(sessionId)
+  assert.equal((await service.handle(new Request(preview.url))).status, 403)
+  const sent = await service.preview({ taskId: 'task', attachmentId, sha256 })
+  assert.equal(await (await service.handle(new Request(sent.url))).text(), 'test video bytes')
+  owner = { ...scope, enterpriseId: 'other' }
+  assert.equal((await service.handle(new Request(sent.url))).status, 403)
+  await assert.rejects(service.preview({ taskId: 'task', attachmentId, sha256 }))
+
+  owner = scope
+  const draft = await attachments.beginSession({ kind: 'conversation', taskId: 'task' })
+  const { item } = (await attachments.importFiles(draft.sessionId, 'video', [f.path]))[0]!
+  const draftRequest = { sessionId: draft.sessionId, attachmentId: item.attachmentId, sha256: item.sha256 }
+  const draftPreview = await service.preview(draftRequest)
+  await attachments.removeFromSession(draft.sessionId, item.attachmentId)
+  assert.equal((await service.handle(new Request(draftPreview.url))).status, 403)
+  await assert.rejects(service.preview(draftRequest))
+  await writeFile(new ScopePath(f.root).attachmentTaskBlob(scope, 'task', attachmentId), 'xxxx video bytes')
+  await assert.rejects(service.preview({ taskId: 'task', attachmentId, sha256 }))
+  const doc = join(f.root, 'brief.txt')
+  await writeFile(doc, 'plain text')
+  const { item: text } = (await attachments.importFiles(draft.sessionId, 'document', [doc]))[0]!
+  await assert.rejects(service.preview({ sessionId: draft.sessionId, attachmentId: text.attachmentId, sha256: text.sha256 }))
 })
 
 test('rejects cross-owner, incomplete, changed and symlink delivery files', async () => {

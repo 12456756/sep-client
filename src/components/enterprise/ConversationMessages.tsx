@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, CalendarClock, Clock, Copy, FileText, LoaderCircle, Maximize, MessageCircle, Paperclip, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { ArrowRight, CalendarClock, Clock, FileText, LoaderCircle, MessageCircle, Paperclip, RotateCcw, X } from 'lucide-react'
 import type { SiliconEmployee, WorkItem, WorkMessage } from '../../features/enterprise/types'
 import { useArrangementTranscript } from '../../features/enterprise/use-arrangement-transcript'
 import { buildConversationReplies, buildConversationTranscript, type ConversationRunTranscript } from '../../features/enterprise/conversation-transcript'
@@ -9,7 +9,10 @@ import type { ElectronAPI } from '../../shared/ipc'
 import { EmployeeFace } from './EmployeeFace'
 import { MessageContent } from './MessageContent'
 import { groupConversationResults, type ConversationResult } from '../../features/enterprise/conversation-results'
-import { imageCopyHandlers, useContentCopy, useImagePreviewCopy, type CopyMenuHandler } from '../ContentCopyMenu'
+import { imageCopyHandlers, useContentCopy, type CopyMenuHandler } from '../ContentCopyMenu'
+import { AttachmentMediaPreview, formatAttachmentBytes } from './attachments/AttachmentMediaPreview'
+import { attachmentPreviewKind } from '../../shared/attachment-media-formats'
+import { attachmentDocumentFormat } from '../../shared/document-preview'
 import { ResultFileCard } from '../workspace/ResultFileCard'
 import { DocumentPreviewButton } from '../workspace/DocumentPreviewButton'
 import { SaveWordCopyButton } from '../workspace/SaveWordCopyButton'
@@ -216,100 +219,25 @@ function MessageAttachment({ taskId, attachment, compact, onCopyMenu }: {
   compact: boolean
   onCopyMenu: CopyMenuHandler
 }) {
-  const isPreviewableImage = ['image/png', 'image/jpeg', 'image/webp'].includes(attachment.mediaType)
-  const compactFile = compact && !isPreviewableImage
+  const kind = attachmentPreviewKind(attachment.mediaType)
+  const visual = kind === 'image' || kind === 'video'
+  const compactFile = compact && !visual
   const FileIcon = compactFile ? FileText : Paperclip
-  const wordFormat = /\.(docx?)$/i.exec(attachment.displayName)?.[1]?.toLowerCase()
+  const documentFormat = !kind && attachmentDocumentFormat(attachment.displayName)
   const documentRequest = { taskId, attachmentId: attachment.attachmentId, sha256: attachment.sha256 }
   const commands = useFileMenuCommands(documentRequest, attachment.displayName)
-  const [preview, setPreview] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  const [opened, setOpened] = useState(false)
 
-  useEffect(() => {
-    if (!isPreviewableImage) return
-    let active = true
-    let objectUrl: string | undefined
-    setPreview(null)
-    setFailed(false)
-    void window.electronAPI.previewAttachment({ taskId, attachmentId: attachment.attachmentId, sha256: attachment.sha256 })
-      .then(result => {
-        if (!active) return
-        if (!result.success || !result.data) { setFailed(true); return }
-        objectUrl = URL.createObjectURL(new Blob([new Uint8Array(result.data.bytes).buffer], { type: result.data.mediaType }))
-        setPreview(objectUrl)
-      })
-      .catch(() => { if (active) setFailed(true) })
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [taskId, attachment.attachmentId, attachment.sha256, isPreviewableImage, attempt])
-
-  return <span className={`ent-message-attachment${isPreviewableImage ? ' is-image' : compactFile ? ' is-compact' : ''}`} title={compactFile ? attachment.displayName : `${attachment.mediaType} · ${attachment.sha256.slice(0, 12)}`}
-    tabIndex={isPreviewableImage ? undefined : 0} {...imageCopyHandlers(onCopyMenu, undefined, commands)}>
-    {isPreviewableImage ? <button type="button" className="ent-message-attachment-preview" disabled={!preview && !failed}
-      title={failed ? '重新读取图片' : `查看图片：${attachment.displayName}`} aria-label={failed ? '重新读取图片' : `查看图片：${attachment.displayName}`}
-      {...imageCopyHandlers(onCopyMenu, undefined, commands)}
-      onClick={() => failed ? setAttempt(value => value + 1) : setOpened(true)}>
-      {preview && !failed ? <img src={preview} alt={attachment.displayName} onError={() => setFailed(true)} />
-        : <span className="ent-message-attachment-placeholder" role="status">{failed ? <RotateCcw size={18} aria-hidden /> : <LoaderCircle size={18} className="ent-spin" aria-hidden />}{failed ? '预览不可用' : '图片加载中…'}</span>}
-    </button> : null}
+  return <span className={`ent-message-attachment${visual ? ' is-media' : compactFile ? ' is-compact' : ''}`} title={compactFile ? attachment.displayName : `${attachment.mediaType} · ${attachment.sha256.slice(0, 12)}`}
+    tabIndex={kind ? undefined : 0} {...imageCopyHandlers(onCopyMenu, undefined, commands)}>
+    {visual && <AttachmentMediaPreview attachment={attachment} source={{ taskId }} className="ent-message-attachment-preview" onCopyMenu={onCopyMenu} commands={commands} />}
     <span className="ent-message-attachment-details">
-      {!isPreviewableImage ? <FileIcon size={compactFile ? 15 : 12} aria-hidden /> : null}
+      {kind === 'audio' && <AttachmentMediaPreview attachment={attachment} source={{ taskId }} className="ent-attachment-media-trigger is-small" />}
+      {!kind ? <FileIcon size={compactFile ? 15 : 12} aria-hidden /> : null}
       <span className="ent-message-attachment-name">{attachment.displayName}</span>
-      {isPreviewableImage && attachment.width && attachment.height ? <small>{attachment.width} × {attachment.height}</small> : null}
+      {kind === 'image' && attachment.width && attachment.height ? <small>{attachment.width} × {attachment.height}</small> : null}
       {!compactFile ? <small>{formatAttachmentBytes(attachment.byteLength)}</small> : null}
-      {wordFormat ? <>
-        <DocumentPreviewButton {...documentRequest} name={attachment.displayName} format={wordFormat} version={attachment.sha256} />
-        <SaveWordCopyButton request={documentRequest} name={attachment.displayName} />
-      </> : null}
+      {documentFormat && <DocumentPreviewButton {...documentRequest} name={attachment.displayName} format={documentFormat} version={attachment.sha256} />}
+      {(documentFormat === 'doc' || documentFormat === 'docx') && <SaveWordCopyButton request={documentRequest} name={attachment.displayName} />}
     </span>
-    {opened && preview && !failed ? <AttachmentImageDialog taskId={taskId} url={preview} attachment={attachment} onClose={() => setOpened(false)} onError={() => { setOpened(false); setFailed(true) }} /> : null}
   </span>
-}
-
-function AttachmentImageDialog({ taskId, url, attachment, onClose, onError }: {
-  taskId: string
-  url: string
-  attachment: NonNullable<WorkMessage['attachments']>[number]
-  onClose: () => void
-  onError: () => void
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const commands = useFileMenuCommands({ taskId, attachmentId: attachment.attachmentId, sha256: attachment.sha256 }, attachment.displayName, onClose)
-  const { imageProps, copyButtonProps, menu, triggerProps } = useImagePreviewCopy(url, undefined, commands)
-  const [zoom, setZoom] = useState(0)
-  const [width, setWidth] = useState(attachment.width ?? 800)
-  useEffect(() => {
-    const element = dialog.current
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    element?.showModal()
-    return () => { element?.close(); opener?.focus() }
-  }, [])
-  return <dialog ref={dialog} className="ent-attachment-image-dialog" aria-label={`图片预览：${attachment.displayName}`}
-    onCancel={event => { event.preventDefault(); onClose() }} onContextMenu={triggerProps.onContextMenu}
-    onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); else triggerProps.onKeyDown(event) }}
-    onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-    <header className="ent-attachment-image-heading">
-      <div><strong>{attachment.displayName}</strong><small>{attachment.width && attachment.height ? `${attachment.width} × ${attachment.height} · ` : ''}{formatAttachmentBytes(attachment.byteLength)}</small></div>
-      <div className="ent-attachment-image-actions">
-        <button type="button" title="缩小图片" aria-label="缩小图片" disabled={zoom > 0 && zoom <= 0.25} onClick={() => setZoom(value => value === 0 ? 0.75 : Math.max(0.25, value - 0.25))}><ZoomOut size={18} /></button>
-        <span>{zoom ? `${Math.round(zoom * 100)}%` : '适应'}</span>
-        <button type="button" title="放大图片" aria-label="放大图片" disabled={zoom >= 4} onClick={() => setZoom(value => value === 0 ? 1 : Math.min(4, value + 0.25))}><ZoomIn size={18} /></button>
-        <button type="button" title="适应窗口" aria-label="适应窗口" onClick={() => setZoom(0)}><Maximize size={18} /></button>
-        <button type="button" {...copyButtonProps}><Copy size={18} aria-hidden /></button>
-        <button type="button" title="关闭图片预览" aria-label="关闭图片预览" onClick={onClose} autoFocus><X size={18} /></button>
-      </div>
-    </header>
-    <div className={`ent-attachment-image-viewport${zoom ? ' is-zoomed' : ''}`}>
-      <img {...imageProps} src={url} alt={attachment.displayName} style={zoom ? { width: width * zoom } : undefined}
-        onLoad={event => { imageProps.onLoad(); setWidth(event.currentTarget.naturalWidth) }} onError={() => { imageProps.onError(); onError() }} />
-    </div>
-    {menu}
-  </dialog>
-}
-
-function formatAttachmentBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }

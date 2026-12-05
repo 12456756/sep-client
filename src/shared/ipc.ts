@@ -2,8 +2,8 @@ import type { KnowledgeSelection } from './knowledge-selection'
 import type { NotificationPage, NotificationQuery, NotificationCategoryQuery, NotificationUpdate } from './notification-contracts'
 import type { AutoPlanningInput, PlanningRecordChange, PlanningRecordSnapshot, PlanningRecordSummary } from './auto-planning'
 import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
-import type { DocumentPreview, DocumentPreviewRequest } from './document-preview'
-import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview } from './result-files'
+import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
+import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
 import type { LocalMediaSettings, LocalMediaSettingsAction } from './local-media-settings'
 import type { WindowCloseBehavior, WindowCloseCommand } from './window-close'
 import type { SpeechAudio, SpeechPermission, SpeechResult, SpeechStart } from './speech-contracts'
@@ -479,9 +479,9 @@ export interface ElectronAPI {
   getArrangementPlan: (taskId: string) => Promise<ArrangementPlanResult>
   getArrangementExecution: (taskId: string) => Promise<ArrangementExecutionResult>
   exportWorkDiagnostic: (input: { taskId: string; nodeId: string; nodeRunId: string } | { taskId: string; runId: string }) => Promise<IpcCommandResult & { cancelled?: boolean }>
-  previewArrangementDocument: (input: DocumentPreviewRequest) => Promise<IpcCommandResult & { data?: DocumentPreview }>
+  previewArrangementDocument: (input: ReadableDocumentPreviewRequest) => Promise<IpcCommandResult & { data?: DocumentPreview }>
   saveWordCopy: (input: DocumentPreviewRequest) => Promise<IpcCommandResult & { cancelled?: boolean }>
-  previewResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
+  previewResultFile: (input: ResultMediaPreviewRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
   releaseResultFilePreview: (input: { url: string }) => Promise<IpcCommandResult>
   revealResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { archiveFailed?: boolean }>
   getResultFileSaveStatus: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultArchiveStatus }>

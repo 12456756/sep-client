@@ -1,4 +1,8 @@
 import { FeedbackProvider } from '../../../components/feedback/FeedbackProvider'
+import { AttachmentComposer } from '../../../components/enterprise/attachments/AttachmentComposer'
+import { ConversationMessagesView } from '../../../components/enterprise/ConversationMessages'
+import { useEffect, useState } from 'react'
+import type { AttachmentView } from '../../../shared/attachment-contracts'
 import { WorkDetailPage } from '../../../pages/enterprise/WorkDetailPage'
 import type { WorkDeliverable, WorkItem } from '../types'
 import type { EnterpriseWorkspace } from '../useEnterpriseWorkspace'
@@ -6,6 +10,7 @@ import '../../../index.css'
 import '../../../styles/enterprise.css'
 import '../../../styles/work-hub.css'
 import '../../../styles/work-detail.css'
+import '../../../styles/arrange.css'
 
 const files: WorkDeliverable[] = [
   { id: 'node:image', nodeId: 'node', deliverableId: 'image', name: 'product.png', format: 'png', path: '', note: '' },
@@ -38,7 +43,24 @@ export function ResultFilesHarness() {
     } : {}),
   } : work
   const workspace = { works: [item], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'result-test' } as unknown as EnterpriseWorkspace
+  if (search.has('attachments')) return <AttachmentHarness work={work} dark={search.has('dark')} />
   return <FeedbackProvider><main className={`ent-shell${search.has('dark') ? ' dark' : ''}`} style={{ height: '100dvh' }}><div className="ent-work-hub" style={{ flex: 1, minWidth: 0 }}>
     <WorkDetailPage workspace={workspace} workId={item.id} />
   </div></main></FeedbackProvider>
+}
+
+function AttachmentHarness({ work, dark }: { work: WorkItem; dark: boolean }) {
+  const [listContainer, setListContainer] = useState<HTMLDivElement | null>(null)
+  const [attachments, setAttachments] = useState<AttachmentView[]>([])
+  useEffect(() => {
+    const { resultTest } = window as Window & { resultTest?: { attachments(): Promise<AttachmentView[]> } }
+    void resultTest?.attachments().then(setAttachments)
+  }, [])
+  const conversation: WorkItem = { ...work, id: 'conversation-attachments-test', kind: 'conversation', workType: { state: 'resolved', kind: 'conversation' },
+    messages: [{ id: 'uploaded', role: 'user', createdAt: 1, content: '', attachments }] }
+  return <FeedbackProvider><main className={`ent-shell${dark ? ' dark' : ''}`} style={{ minHeight: '100dvh', padding: 16 }}>
+    <ConversationMessagesView work={conversation} employees={[]} preparing={false} runs={[]} loading={false} error={null} onReload={() => undefined} />
+    <div className="ent-composer-attachments" ref={setListContainer} />
+    <AttachmentComposer listContainer={listContainer} target={{ kind: 'compose', composerId: 'attachment-preview-test' }} onConnectorChange={() => undefined} />
+  </main></FeedbackProvider>
 }

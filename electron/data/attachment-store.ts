@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, rm, statfs, writeFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { basename, dirname, extname } from 'node:path'
-import type { AttachmentImportSession, AttachmentImportTarget, AttachmentView } from '../../src/shared/attachment-contracts'
+import type { AttachmentImportSession, AttachmentImportTarget, AttachmentRef, AttachmentView } from '../../src/shared/attachment-contracts'
 import { attachmentImportSessionSchema, attachmentImportLimits, attachmentRefSchema, attachmentViewSchema } from '../../src/shared/attachment-contracts'
 import type { TaskOwnerScope } from './scope-path'
 import { ScopePath } from './scope-path'
@@ -32,6 +32,8 @@ export interface AttachmentStorePort {
   readExtraction?(scope: TaskOwnerScope, sessionId: string, attachmentId: string): Promise<AttachmentExtraction | null>
   freeze(scope: TaskOwnerScope, taskId: string, sessionId: string, refs: readonly { attachmentId: string; sha256: string }[]): Promise<InputSnapshotRef>
   readTask(scope: TaskOwnerScope, taskId: string, attachmentId: string): Promise<Buffer>
+  readTaskRefs(scope: TaskOwnerScope, taskId: string): Promise<AttachmentRef[]>
+  sessionReadPath(scope: TaskOwnerScope, sessionId: string, attachmentId: string): string
   taskReadPath?(scope: TaskOwnerScope, taskId: string, attachmentId: string): string
   readTaskMetadata(scope: TaskOwnerScope, taskId: string): Promise<{ items: AttachmentView[]; extractionTextById: Record<string, string> }>
   claimDraft(scope: TaskOwnerScope, draftId: string, sessionId: string, refs: readonly { attachmentId: string; sha256: string }[], revision: number, journalKey: string): Promise<void>
@@ -282,6 +284,12 @@ export class AttachmentStore implements AttachmentStorePort {
 
   async readTask(scope: TaskOwnerScope, taskId: string, attachmentId: string): Promise<Buffer> {
     const bytes = await readFile(this.paths.attachmentTaskBlob(scope, taskId, attachmentId))
+    const ref = (await this.readTaskRefs(scope, taskId)).find(item => item.attachmentId === attachmentId)
+    if (!ref || createHash('sha256').update(bytes).digest('hex') !== ref.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+    return bytes
+  }
+
+  async readTaskRefs(scope: TaskOwnerScope, taskId: string): Promise<AttachmentRef[]> {
     const parsed: unknown = JSON.parse(await readFile(this.paths.attachmentTaskManifest(scope, taskId), 'utf8'))
     if (!parsed || typeof parsed !== 'object') throw new Error('ATTACHMENT_MANIFEST_INVALID')
     const raw = parsed as { snapshot?: unknown; snapshots?: unknown }
@@ -292,11 +300,10 @@ export class AttachmentStore implements AttachmentStorePort {
       return Array.isArray(attachments) && attachments.every(item => attachmentRefSchema.safeParse(item).success)
     })
     if (snapshots.length !== candidates.length) throw new Error('ATTACHMENT_MANIFEST_INVALID')
-    const ref = snapshots.flatMap(snapshot => snapshot.attachments).find(item => item.attachmentId === attachmentId)
-    if (!ref || createHash('sha256').update(bytes).digest('hex') !== ref.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
-    return bytes
+    return snapshots.flatMap(snapshot => snapshot.attachments)
   }
 
+  sessionReadPath(scope: TaskOwnerScope, sessionId: string, attachmentId: string): string { return this.paths.attachmentBlobFile(scope, sessionId, attachmentId) }
   taskReadPath(scope: TaskOwnerScope, taskId: string, attachmentId: string): string { return this.paths.attachmentTaskBlob(scope, taskId, attachmentId) }
 
   async readTaskSnapshot(scope: TaskOwnerScope, taskId: string): Promise<InputSnapshotRef | null> {

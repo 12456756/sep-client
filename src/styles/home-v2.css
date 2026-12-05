@@ -83,7 +83,7 @@
 .sep-home-attachments > div { display: flex; align-items: center; gap: 6px; max-width: 240px; padding: 6px; border: 1px solid var(--home-line); border-radius: 7px; font-size: 11px; }
 .sep-home-attachments > div > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sep-home-attachments small { display: block; color: var(--home-muted); font-size: 10px; }
-.sep-home-attachments button { display: grid; place-items: center; padding: 2px; border: 0; background: transparent; color: var(--home-muted); }
+.sep-home-attachments > div > button:last-child { display: grid; place-items: center; padding: 2px; border: 0; background: transparent; color: var(--home-muted); }
 .sep-home-section-heading { display: flex; align-items: center; gap: 26px; min-height: 24px; }
 .sep-home-section-heading h2 { display: inline-flex; align-items: center; gap: 10px; margin: 0; color: var(--home-ink); font-size: var(--home-fs-section-title); font-weight: 650; white-space: nowrap; }
 .sep-home-section-heading h2 > svg { color: var(--home-brand); flex-shrink: 0; }

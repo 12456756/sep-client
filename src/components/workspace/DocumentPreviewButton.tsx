@@ -2,10 +2,11 @@ import { Eye, LoaderCircle } from 'lucide-react'
 import { Component, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { useOperationFeedback } from '../feedback/use-operation-feedback'
 import { operationFailure } from '../../shared/arrangement-feedback'
-import { supportsDocumentPreview, type DocumentPreviewRequest } from '../../shared/document-preview'
+import { supportsDocumentPreview, type ReadableDocumentPreviewRequest } from '../../shared/document-preview'
 import type { DocumentPreviewDialogProps } from './DocumentPreviewDialog'
 
-type Props = DocumentPreviewRequest & { name: string; format: string; version?: string; wrapTrigger?: (trigger: ReactNode, show: () => void) => ReactNode }
+type TriggerProps = { name: string; format: string; version?: string; className?: string; iconOnly?: boolean; wrapTrigger?: (trigger: ReactNode, show: () => void) => ReactNode }
+type Props = ReadableDocumentPreviewRequest & TriggerProps
 
 class PreviewBoundary extends Component<{ children: ReactNode; onClose(): void; onFailure(): void }, { failed: boolean }> {
   state = { failed: false }
@@ -18,17 +19,23 @@ class PreviewBoundary extends Component<{ children: ReactNode; onClose(): void; 
 }
 
 export function DocumentPreviewButton(props: Props) {
-  const previewId = 'attachmentId' in props ? props.attachmentId : 'fileId' in props ? props.fileId : `${props.nodeId}:${props.deliverableId}`
-  const { capture } = useOperationFeedback(`${props.taskId}:${previewId}`)
+  if (!supportsDocumentPreview(props.format)) return null
+  const request: ReadableDocumentPreviewRequest = 'sessionId' in props ? { sessionId: props.sessionId, attachmentId: props.attachmentId, sha256: props.sha256 }
+    : 'attachmentId' in props ? { taskId: props.taskId, attachmentId: props.attachmentId, sha256: props.sha256 }
+      : 'fileId' in props ? { taskId: props.taskId, fileId: props.fileId } : { taskId: props.taskId, nodeId: props.nodeId, deliverableId: props.deliverableId }
+  const previewKey = JSON.stringify([request, props.version])
+  return <PreviewTrigger {...props} key={previewKey} previewKey={previewKey} request={request} />
+}
+
+function PreviewTrigger({ previewKey, request, name, version, className, iconOnly, wrapTrigger }: TriggerProps & { previewKey: string; request: ReadableDocumentPreviewRequest }) {
+  const { capture } = useOperationFeedback(previewKey)
   const trigger = useRef<HTMLButtonElement>(null)
   const [Dialog, setDialog] = useState<ComponentType<DocumentPreviewDialogProps> | null>(null)
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
-  if (!supportsDocumentPreview(props.format)) return null
   const close = () => {
     setOpen(false)
-    trigger.current?.focus({ preventScroll: true })
   }
   const show = async () => {
     const notice = capture()
@@ -42,12 +49,12 @@ export function DocumentPreviewButton(props: Props) {
     finally { if (notice.isCurrent()) setLoading(false) }
   }
   const openPreview = () => { if (!loading) void show() }
-  const button = <button ref={trigger} type="button" className="ent-btn sm" title={error ? '预览加载失败，点击重试' : '预览文档'} aria-label={`预览文档：${props.name}`} disabled={loading} onClick={openPreview}>
-      {loading ? <LoaderCircle size={14} className="animate-spin" /> : <Eye size={14} />}<span>{error ? '重试' : '预览'}</span>
+  const label = `${error ? '重试预览文档' : '预览文档'}：${name}`
+  const button = <button ref={trigger} type="button" className={className ?? 'ent-btn sm'} title={label} aria-label={label} disabled={loading} onClick={openPreview}>
+      {loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : <Eye size={iconOnly ? 18 : 14} aria-hidden />}{!iconOnly && <span>{error ? '重试' : '预览'}</span>}
     </button>
-  const { wrapTrigger, ...dialogProps } = props
   return <>
     {wrapTrigger ? wrapTrigger(button, openPreview) : button}
-    {Dialog && open ? <PreviewBoundary onFailure={() => capture().show(operationFailure('documentPreview'))} onClose={close}><Dialog {...dialogProps} onClose={close} /></PreviewBoundary> : null}
+    {Dialog && open ? <PreviewBoundary onFailure={() => capture().show(operationFailure('documentPreview'))} onClose={close}><Dialog request={request} name={name} version={version} trigger={trigger} onClose={close} /></PreviewBoundary> : null}
   </>
 }

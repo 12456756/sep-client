@@ -544,7 +544,7 @@ class BackendRuntime {
       scope: this,
       archive: this.resultArchive,
       store: new ResultFileStore(userDataDir, previewFiles, taskId => this.tasks.get(taskId), mediaStore, videoStore,
-        (...args) => this.attachments.resolveTaskFile(...args)),
+        (...args) => this.attachments.resolveTaskFile(...args), (...args) => this.attachments.resolveMediaPreview(...args)),
       reveal: path => shell.showItemInFolder(path),
     })
     this.documentPreviews = new DocumentPreviewService({
@@ -561,6 +561,10 @@ class BackendRuntime {
       readAttachment: async (taskId, attachmentId, sha256) => {
         await this.tasks.get(taskId)
         return this.attachments.readTaskDocument(taskId, attachmentId, sha256)
+      },
+      readAttachmentPreview: async input => {
+        if ('taskId' in input) await this.tasks.get(input.taskId)
+        return this.attachments.readDocumentPreview(input)
       },
       writeCopy: writeWordCopy,
       render: (format, bytes, validate) => this.documentPreviewRuntime.get().then(runtime => { validate(); return runtime.render(format, bytes) }),

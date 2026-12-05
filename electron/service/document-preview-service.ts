@@ -1,4 +1,5 @@
-import { documentPreviewRequestSchema, supportsDocumentPreview, type DocumentPreview, type DocumentPreviewContent, type DocumentPreviewRequest } from '../../src/shared/document-preview'
+import { documentPreviewRequestSchema, readableDocumentPreviewRequestSchema, supportsDocumentPreview, type DocumentPreview, type DocumentPreviewContent, type DocumentPreviewRequest, type ReadableDocumentPreviewRequest } from '../../src/shared/document-preview'
+import type { AttachmentPreviewRequest } from '../../src/shared/attachment-contracts'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AppError } from '../errors/app-error'
@@ -13,6 +14,7 @@ interface Options {
   read(scope: TaskOwnerScope, taskId: string, file: FinalDeliveryFile, workspace: string): Promise<{ bytes: Uint8Array; source: DocumentPreview['source'] }>
   readConversation?(scope: TaskOwnerScope, taskId: string, fileId: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array; source?: 'arrangement-output' } | null>
   readAttachment?(taskId: string, attachmentId: string, sha256: string): Promise<{ name: string; format: string; version: string; bytes: Uint8Array }>
+  readAttachmentPreview?(input: AttachmentPreviewRequest): Promise<{ name: string; format: string; version: string; bytes: Uint8Array; validate(): Promise<void> }>
   writeCopy?(path: string, bytes: Uint8Array, format: string): Promise<void>
   render(format: string, bytes: Uint8Array, validate: () => void): Promise<DocumentPreviewContent>
   stop?: () => void
@@ -36,18 +38,19 @@ export class DocumentPreviewService {
     this.options.stop?.()
   }
 
-  async preview(raw: DocumentPreviewRequest): Promise<DocumentPreview> {
-    const input = documentPreviewRequestSchema.parse(raw)
+  async preview(raw: ReadableDocumentPreviewRequest): Promise<DocumentPreview> {
+    const input = readableDocumentPreviewRequestSchema.parse(raw)
     const scope = requireScope(this.options.scope), epoch = this.epoch
     const assert = () => {
       const current = requireScope(this.options.scope)
       if (epoch !== this.epoch || current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
     }
     if ('attachmentId' in input) {
-      const file = await this.options.readAttachment?.(input.taskId, input.attachmentId, input.sha256)
+      const file = await this.options.readAttachmentPreview?.(input)
       assert()
       if (!file) throw new AppError('NOT_FOUND')
       const content = await this.convert(JSON.stringify([scope, input, file.format, file.version]), file.format, file.bytes, assert)
+      await file.validate()
       assert()
       return { name: file.name, format: file.format, version: file.version, source: 'attachment', content }
     }

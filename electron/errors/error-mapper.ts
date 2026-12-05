@@ -76,7 +76,7 @@ const ATTACHMENT_ERRORS: Readonly<Record<string, readonly [ErrorCode, string]>> 
   ATTACHMENT_REFERENCE_INVALID: ['INVALID_STATE', '附件引用已失效，请重新添加并绑定附件。'],
   ATTACHMENT_TARGET_MISMATCH: ['INVALID_STATE', '附件属于其他输入，请在当前输入中重新添加。'],
   ATTACHMENT_INTEGRITY_MISMATCH: ['INVALID_STATE', '附件快照已损坏，请重新添加附件。'],
-  ATTACHMENT_PREVIEW_UNSUPPORTED: ['INVALID_ARGUMENT', '该附件不支持图片预览。'],
+  ATTACHMENT_PREVIEW_UNSUPPORTED: ['INVALID_ARGUMENT', '该附件格式不支持预览。'],
   ATTACHMENT_TASK_SNAPSHOT_CONFLICT: ['CONFLICT', '本轮附件已确认，请重新提交当前输入。'],
 }
 

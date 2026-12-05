@@ -1,9 +1,9 @@
 import { ChevronLeft, ChevronRight, Copy, Ellipsis, LoaderCircle, Minus, Plus, RotateCcw, X } from 'lucide-react'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
 import remarkGfm from 'remark-gfm'
-import type { DocumentPreview, DocumentPreviewRequest } from '../../shared/document-preview'
+import type { DocumentPreview, ReadableDocumentPreviewRequest } from '../../shared/document-preview'
 import { documentPreviewFrame, staticHtmlPreviewFrame } from './document-preview-frame'
 import { useOperationFeedback } from '../feedback/use-operation-feedback'
 import { operationFailure, responseError } from '../../shared/arrangement-feedback'
@@ -12,16 +12,16 @@ import { useFileMenuCommands } from './file-menu-actions'
 
 const PdfPreview = lazy(() => import('./PdfDocumentPreview'))
 const markdownPlugins = [remarkGfm, remarkCjkFriendly]
-export type DocumentPreviewDialogProps = DocumentPreviewRequest & { name: string; version?: string; onClose(): void }
+export type DocumentPreviewDialogProps = { request: ReadableDocumentPreviewRequest; name: string; version?: string; trigger?: RefObject<HTMLButtonElement | null>; onClose(): void }
 
 export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps) {
-  const { taskId, name, version, onClose } = props
-  const nodeId = 'nodeId' in props ? props.nodeId : undefined
-  const deliverableId = 'deliverableId' in props ? props.deliverableId : undefined
-  const fileId = 'fileId' in props ? props.fileId : undefined
-  const attachmentId = 'attachmentId' in props ? props.attachmentId : undefined
-  const sha256 = 'sha256' in props ? props.sha256 : undefined
-  const { capture } = useOperationFeedback(`${taskId}:${fileId}:${nodeId}:${deliverableId}:${version}`)
+  const { request, name, version, trigger, onClose } = props
+  const requestKey = JSON.stringify(request)
+  const previewKey = `${requestKey}:${version}`
+  const requestRef = useRef(request)
+  requestRef.current = request
+  const draft = 'sessionId' in request
+  const { capture } = useOperationFeedback(previewKey)
   const dialog = useRef<HTMLDialogElement>(null)
   const close = useRef<HTMLButtonElement>(null)
   const [data, setData] = useState<DocumentPreview | null>(null)
@@ -33,27 +33,26 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     const element = dialog.current
+    const opener = trigger?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     element?.showModal(); close.current?.focus()
-    return () => element?.close()
-  }, [])
+    return () => { element?.close(); if (opener?.isConnected) opener.focus({ preventScroll: true }) }
+  }, [trigger])
   useEffect(() => {
     let active = true
     const notice = capture()
     const failed = (message: string) => {
       if (!active || !notice.isCurrent()) return
       setError(message)
-      notice.show(message, 'error', `document-preview:${taskId}:${fileId}:${nodeId}:${deliverableId}:${version}:${attempt}`, true)
+      notice.show(message, 'error', `document-preview:${previewKey}:${attempt}`, true)
     }
     setData(null); setError(null); setSection(0); setShowSource(false); setZoom(1); setCopied(false)
-    const request: DocumentPreviewRequest = attachmentId !== undefined && sha256 !== undefined ? { taskId, attachmentId, sha256 }
-      : fileId !== undefined ? { taskId, fileId } : { taskId, nodeId: nodeId!, deliverableId: deliverableId! }
-    void window.electronAPI.previewArrangementDocument(request).then(result => {
+    void window.electronAPI.previewArrangementDocument(requestRef.current).then(result => {
       if (!active || !notice.isCurrent()) return
       if (!result.success || !result.data) { failed(responseError(result, 'documentPreview').message); return }
       setData(result.data)
     }).catch(() => failed(operationFailure('documentPreview')))
     return () => { active = false }
-  }, [taskId, nodeId, deliverableId, fileId, attachmentId, sha256, version, attempt, capture])
+  }, [previewKey, attempt, capture])
   const content = data?.content
   const text = content?.kind === 'text' || content?.kind === 'markdown' ? content.text : ''
   const isHtmlFile = content?.kind === 'text' && data?.format.toLowerCase().replace(/^\./, '') === 'html'
@@ -71,21 +70,19 @@ export default function DocumentPreviewDialog(props: DocumentPreviewDialogProps)
     dialog.current?.close()
     onClose()
   }
-  const request: DocumentPreviewRequest = attachmentId !== undefined && sha256 !== undefined ? { taskId, attachmentId, sha256 }
-    : fileId !== undefined ? { taskId, fileId } : { taskId, nodeId: nodeId!, deliverableId: deliverableId! }
-  const commands = useFileMenuCommands(request, name, closePreview)
+  const commands = useFileMenuCommands(draft ? null : request, name, closePreview)
   const { showMenu, menu } = useContentCopy()
   return <dialog ref={dialog} className="document-preview-dialog" aria-label={`文档预览：${name}`} onCancel={event => { event.preventDefault(); closePreview() }}
-    onContextMenu={event => showMenu(event, commands)} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); else showMenu(event, commands) }}
+    onContextMenu={commands.length ? event => showMenu(event, commands) : undefined} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); else if (commands.length) showMenu(event, commands) }}
     onClick={event => { if (event.target === event.currentTarget) closePreview() }}>
-    <header className="document-preview-heading"><div><strong title={name}>{name}</strong><small>{attachmentId !== undefined ? '对话原附件' : fileId !== undefined ? data?.source === 'arrangement-output' ? '工作区原文件' : data ? '当前对话成果' : '产出文件' : data?.source === 'verified-original' ? '已核对原件' : data?.source === 'recovered-snapshot' ? '历史恢复版本' : '节点验收版本'}</small></div>
+    <header className="document-preview-heading"><div><strong title={name}>{name}</strong><small>{draft ? '待发送附件' : 'attachmentId' in request ? '对话原附件' : 'fileId' in request ? data?.source === 'arrangement-output' ? '工作区原文件' : data ? '当前对话成果' : '产出文件' : data?.source === 'verified-original' ? '已核对原件' : data?.source === 'recovered-snapshot' ? '历史恢复版本' : '节点验收版本'}</small></div>
       <div className="document-preview-actions">
-        <button type="button" title="文件操作" aria-label="文件操作" aria-haspopup="menu" onClick={event => showMenu(event, commands)}><Ellipsis size={17} aria-hidden /></button>
+        {commands.length > 0 ? <button type="button" title="文件操作" aria-label="文件操作" aria-haspopup="menu" onClick={event => showMenu(event, commands)}><Ellipsis size={17} aria-hidden /></button> : null}
         <button type="button" title="重新读取" aria-label="重新读取文档" onClick={() => setAttempt(value => value + 1)}><RotateCcw size={17} /></button>
         <button ref={close} type="button" title="关闭预览" aria-label="关闭文档预览" onClick={closePreview}><X size={18} /></button>
       </div>
     </header>
-    {error ? <div className="document-preview-state"><button type="button" className="ent-btn sm" onClick={() => setAttempt(value => value + 1)}><RotateCcw size={14} />重试预览</button></div>
+    {error ? <div className="document-preview-state"><p role="status">{error}</p><button type="button" className="ent-btn sm" onClick={() => setAttempt(value => value + 1)}><RotateCcw size={14} />重试预览</button></div>
       : !content ? <div className="document-preview-state" role="status"><LoaderCircle size={22} className="animate-spin" /><p>正在读取文档</p></div>
         : content.kind === 'pdf' ? <Suspense fallback={<div className="document-preview-state" role="status">正在加载 PDF</div>}><PdfPreview bytes={content.bytes} /></Suspense>
           : <>

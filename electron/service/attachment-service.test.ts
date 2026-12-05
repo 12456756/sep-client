@@ -310,11 +310,12 @@ test('does not preview non-image task attachments', async () => {
   await assert.rejects(service.readTaskDocument('task-text', ref.attachmentId, ref.sha256), { code: 'INVALID_ARGUMENT' })
 })
 
-test('does not allow document previews of PDF or XLSX task attachments', async t => {
+test('PDF and XLSX attachment previews are scoped to the draft or sent snapshot and do not permit Word save', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-doc-preview-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = new AttachmentStore(root, undefined, async () => ({ status: 'not-required', text: '', warnings: [] }))
-  const service = new AttachmentService(store, () => ownerA)
+  let scope = ownerA
+  const service = new AttachmentService(store, () => scope)
   for (const [format, name] of [['pdf', 'brief.pdf'], ['xlsx', 'sales.XLSX']]) {
     const taskId = `preview-${format}`
     const { sessionId } = await service.beginSession({ kind: 'conversation', taskId })
@@ -322,9 +323,49 @@ test('does not allow document previews of PDF or XLSX task attachments', async t
     await writeFile(path, `original ${format}`)
     const { item } = (await service.importFiles(sessionId, `pick-${format}`, [path]))[0]
     const { attachmentId, sha256 } = item
-    await service.claimTask(sessionId, taskId, [{ attachmentId, sha256 }])
+    const ref = { attachmentId, sha256 }
+    const draft = { sessionId, ...ref }
+    const other = await service.beginSession({ kind: 'compose', composerId: 'other' })
+    const preview = await service.readDocumentPreview(draft)
+    assert.equal(preview.name, name)
+    assert.equal(preview.format, format)
+    assert.equal(preview.bytes.toString(), `original ${format}`)
+    await assert.rejects(service.readDocumentPreview({ ...draft, sessionId: other.sessionId }), { code: 'NOT_FOUND' })
+    await assert.rejects(service.readDocumentPreview({ ...draft, sha256: '0'.repeat(64) }), { code: 'NOT_FOUND' })
+    await service.claimTask(sessionId, taskId, [ref])
+    const sent = await service.readDocumentPreview({ taskId, ...ref })
+    assert.deepEqual(sent.bytes, preview.bytes)
+    scope = ownerB
+    await assert.rejects(sent.validate(), { code: 'AUTH_REQUIRED' })
+    scope = ownerA
     await assert.rejects(service.readTaskDocument(taskId, attachmentId, sha256), { code: 'INVALID_ARGUMENT' })
+    await service.removeFromSession(sessionId, attachmentId)
+    await assert.rejects(preview.validate(), { code: 'NOT_FOUND' })
+    await sent.validate()
   }
+})
+
+test('document preview rejects unsupported, oversized, truncated and cancelled drafts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-attachment-doc-invalid-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new AttachmentStore(root)
+  const service = new AttachmentService(store, () => ownerA)
+  const { sessionId } = await service.beginSession({ kind: 'compose', composerId: 'preview' })
+  const importFile = async (name: string, bytes: Uint8Array, type: string) => {
+    const { attachmentId, sha256 } = await store.importBytes(ownerA, sessionId, bytes, name, type, 'picker')
+    return { sessionId, attachmentId, sha256 }
+  }
+  const unsupported = await importFile('bundle.zip', Buffer.from('archive'), 'application/zip')
+  await assert.rejects(service.readDocumentPreview(unsupported), /ATTACHMENT_PREVIEW_UNSUPPORTED/)
+  const large = await importFile('large.txt', Buffer.alloc(32 * 1024 * 1024 + 1), 'text/plain')
+  await assert.rejects(service.readDocumentPreview(large), { code: 'INVALID_ARGUMENT', message: /超过 32 MiB/ })
+  const truncated = await importFile('truncated.txt', Buffer.from('content'), 'text/plain')
+  await truncate(store.sessionReadPath(ownerA, sessionId, truncated.attachmentId), 2)
+  await assert.rejects(service.readDocumentPreview(truncated), /ATTACHMENT_INTEGRITY_MISMATCH/)
+  const valid = await importFile('notes.txt', Buffer.from('readable'), 'text/plain')
+  const pending = await service.readDocumentPreview(valid)
+  await service.cancelSession(sessionId)
+  await assert.rejects(pending.validate(), { code: 'NOT_FOUND' })
 })
 
 test('reuses a saved attachment in a compose session with the original name and content', async t => {

@@ -35,5 +35,7 @@
 .ent-file-mention-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 5px; min-width: 0; }
 .ent-file-mention-chips button { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 5px; border: 0; border-radius: 4px; background: var(--ent-brand-soft); color: var(--ent-brand-ink); font-size: 11px; }
 .ent-file-mention-chip { display: inline-flex; max-width: 100%; min-width: 0; }
+.ent-file-mention-chips .ent-file-mention-preview { flex: none; cursor: pointer; }
+.ent-file-mention-preview svg { width: 14px; height: 14px; }
 .ent-file-mention-chips svg { flex: none; }
 .ent-file-mention-chips span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

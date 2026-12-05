@@ -4,7 +4,7 @@ import { DocumentPreviewService } from './document-preview-service'
 import type { FinalDeliveryFile } from '../domain/arrangement-delivery'
 import type { DocumentPreviewContent } from '../../src/shared/document-preview'
 
-function fixture(overrides: Partial<Pick<ConstructorParameters<typeof DocumentPreviewService>[0], 'getDeliveryPath' | 'getConversationPath' | 'openFileDirectory' | 'readAttachment' | 'writeCopy'>> = {}) {
+function fixture(overrides: Partial<Pick<ConstructorParameters<typeof DocumentPreviewService>[0], 'getDeliveryPath' | 'getConversationPath' | 'openFileDirectory' | 'readAttachment' | 'readAttachmentPreview' | 'writeCopy'>> = {}) {
   let scope: { memberId: string; enterpriseId: string } | null = { memberId: 'member', enterpriseId: 'enterprise' }
   let status = 'completed'
   let hash = 'a'.repeat(64)
@@ -30,6 +30,34 @@ function fixture(overrides: Partial<Pick<ConstructorParameters<typeof DocumentPr
     defer: () => { release = () => undefined }, release: () => release?.(), opened }
 }
 const request = { taskId: 'task', nodeId: 'node', deliverableId: 'report' }
+
+test('checks attachment availability and account again after slow conversion and on cache hits', async () => {
+  const request = { sessionId: 'session', attachmentId: 'attachment', sha256: 'a'.repeat(64) }
+  for (const change of ['remove', 'logout', 'cache'] as const) {
+    let available = true
+    let validations = 0
+    const f = fixture({ readAttachmentPreview: async input => ({
+      name: 'notes.md', format: 'md', version: input.sha256, bytes: Buffer.from('# Draft'),
+      validate: async () => { validations++; if (!available) throw new Error('REMOVED') },
+    }) })
+    if (change === 'cache') {
+      assert.equal((await f.service.preview(request)).source, 'attachment')
+      available = false
+      await assert.rejects(f.service.preview(request), /REMOVED/)
+      assert.equal(validations, 2)
+    } else {
+      f.defer()
+      const response = f.service.preview(request)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(f.counts().renders, 1)
+      if (change === 'logout') f.setScope(null)
+      else available = false
+      f.release()
+      await assert.rejects(response, change === 'logout' ? { code: 'AUTH_REQUIRED' } : /REMOVED/)
+    }
+    assert.equal(f.counts().renders, 1)
+  }
+})
 
 test('saves the original Word attachment bytes only after a current user chooses a destination', async () => {
   const attachment = { taskId: 'task', attachmentId: 'attachment', sha256: 'a'.repeat(64) }

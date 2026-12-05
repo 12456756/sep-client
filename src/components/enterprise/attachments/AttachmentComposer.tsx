@@ -3,11 +3,13 @@ import { FileText, Film, FolderOpen, Image, Music2, X } from 'lucide-react'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { ATTACHMENT_MAX_FILE_MIB, attachmentImportLimits, hasTruncatedXlsxSummary, type AttachmentFolderPreview, type AttachmentImportSession, type AttachmentImportTarget, type AttachmentView } from '../../../shared/attachment-contracts'
-import { isAttachmentAudioVideo } from '../../../shared/attachment-media-formats'
+import { attachmentPreviewKind, isAttachmentAudioVideo } from '../../../shared/attachment-media-formats'
 import { useAttachmentComposer, type AttachmentComposerOptions, type RetainedAttachmentState } from '../../../features/enterprise/use-attachment-composer'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
 import { ComposerAddMenu } from '../home/ComposerAddMenu'
 import { ComposerConnectorChip } from './ComposerConnectorChip'
+import { formatAttachmentBytes } from './AttachmentMediaPreview'
+import { DraftAttachmentPreview } from './DraftAttachmentPreview'
 import type { ConnectorId } from '../../../shared/connectors'
 import type { AddFileToConversation } from '../../workspace/file-menu-actions'
 
@@ -56,13 +58,16 @@ export function AttachmentComposer({ target, bindingKey, disabled = false, allow
     <div className={`ent-attachment-list${listContainer ? ' ent-attachment-list-tiles' : ''}`} aria-label="已添加附件">
       {visible.map(item => {
         const audioVideo = isAttachmentAudioVideo(item.mediaType)
-        const Icon = item.mediaType.startsWith('video/') ? Film : audioVideo ? Music2 : FileText
+        const kind = attachmentPreviewKind(item.mediaType)
+        const Icon = kind === 'image' ? Image : item.mediaType.startsWith('video/') ? Film : audioVideo ? Music2 : FileText
         return (
         <div className="ent-attachment-item" key={item.attachmentId}>
-          {listContainer ? <div className="ent-attachment-preview" aria-hidden><Icon size={28} strokeWidth={1.5} /></div> : null}
+          <DraftAttachmentPreview attachment={item} sessionId={composer.session?.sessionId}
+            className={`ent-attachment-media-trigger${listContainer ? ' ent-attachment-preview' : ' is-small'}`}
+            fallback={listContainer ? <div className="ent-attachment-preview" aria-hidden><Icon size={28} strokeWidth={1.5} /></div> : null} />
           <div className="ent-attachment-details">
             <span className="ent-attachment-name" title={item.displayName}>{item.displayName}</span>
-            <small>{formatBytes(item.byteLength)}{conversationXlsx && hasTruncatedXlsxSummary(item) ? null : <> · {audioVideo && item.extractionStatus === 'not-required' ? (Icon === Film ? '视频素材' : '音频素材') : statusLabel(item.extractionStatus)}</>}</small>
+            <small>{formatAttachmentBytes(item.byteLength)}{conversationXlsx && hasTruncatedXlsxSummary(item) ? null : <> · {audioVideo && item.extractionStatus === 'not-required' ? (Icon === Film ? '视频素材' : '音频素材') : statusLabel(item.extractionStatus)}</>}</small>
           </div>
           <button type="button" className="ent-icon-btn" aria-label={`移除 ${item.displayName}`} onClick={() => void composer.remove(item.attachmentId)} disabled={disabled || composer.busy}>
             <X size={13} aria-hidden />
@@ -103,7 +108,7 @@ function FolderMaterials({ preview, busy, disabled, onClose, onImport, restoreFo
                 onChange={event => setSelected(event.target.checked ? [...selected, item.id] : selected.filter(id => id !== item.id))} />
               <Icon size={16} aria-hidden />
               <span title={item.name}>{item.name}</span>
-              <small>{item.unavailable === 'too-large' ? `超过 ${ATTACHMENT_MAX_FILE_MIB} MiB` : item.unavailable === 'empty' ? '空文件' : formatBytes(item.byteLength)}</small>
+              <small>{item.unavailable === 'too-large' ? `超过 ${ATTACHMENT_MAX_FILE_MIB} MiB` : item.unavailable === 'empty' ? '空文件' : formatAttachmentBytes(item.byteLength)}</small>
             </label></li>
           })}
         </ul> : <p role="status">未找到支持的图片、视频或音频文件。</p>}
@@ -115,12 +120,6 @@ function FolderMaterials({ preview, busy, disabled, onClose, onImport, restoreFo
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 function statusLabel(status: AttachmentView['extractionStatus']): string {

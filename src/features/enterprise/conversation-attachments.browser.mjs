@@ -669,8 +669,8 @@ test('attachment-only messages keep files aligned right without a body bubble', 
   const file = message.locator('.ent-message-attachment.is-compact')
   await file.waitFor()
   assert.equal(await message.locator('p').count(), 0)
-  assert.equal(await file.innerText(), 'brief.pdf')
-  assert.equal(await file.locator('svg').count(), 1)
+  assert.equal(await file.getByText('brief.pdf', { exact: true }).count(), 1)
+  assert.equal(await file.getByRole('button', { name: '预览文档：brief.pdf' }).count(), 1)
   assert.equal(await message.locator('time').count(), 1)
   await page.waitForFunction(() => document.querySelector('.ent-message-attachment-preview img')?.naturalWidth > 0)
   const [fileBox, messageBox] = await Promise.all([file.boundingBox(), message.boundingBox()])
@@ -690,8 +690,11 @@ for (const width of [1280, 420]) {
     assert.equal(await page.evaluate(() => window.attachmentPreviewFixture.calls.length), 1)
     assert.deepEqual(await page.evaluate(() => window.attachmentPreviewFixture.calls[0]), { taskId: 'task-images', attachmentId: 'image', sha256: 'a'.repeat(64) })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
-    await mkdir('output/playwright', { recursive: true })
-    await page.screenshot({ path: `output/playwright/conversation-attachment-${width}.png`, fullPage: true })
+    const output = process.env.SEP_PREVIEW_SCREENSHOTS
+    if (output) {
+      await mkdir(output, { recursive: true })
+      await page.screenshot({ path: resolve(output, `conversation-attachment-${width}.png`), fullPage: true })
+    }
     await page.locator('.ent-message-attachment-preview').click()
     const dialog = page.getByRole('dialog', { name: /图片预览/ })
     await dialog.waitFor()
@@ -701,7 +704,7 @@ for (const width of [1280, 420]) {
     await page.getByRole('button', { name: '缩小图片', exact: true }).click()
     assert.match(await dialog.innerText(), /75%/)
     await page.getByRole('button', { name: '适应窗口', exact: true }).click()
-    await page.screenshot({ path: `output/playwright/conversation-attachment-dialog-${width}.png` })
+    if (output) await page.screenshot({ path: resolve(output, `conversation-attachment-dialog-${width}.png`) })
     await page.keyboard.press('Escape')
     assert.equal(await dialog.count(), 0)
     assert.equal(await page.locator('.ent-message-attachment-preview').evaluate(element => element === document.activeElement), true)

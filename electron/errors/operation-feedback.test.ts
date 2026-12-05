@@ -8,6 +8,14 @@ import { ResultFilePathError, resultFileSystemError } from './result-file-path-e
 import { planningFailure, planningContractFailure } from './planning-diagnostics'
 import { VideoRequestError } from './video-request-error'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
+import { DOCUMENT_PREVIEW_FAILURES } from './document-preview-error'
+
+it('preserves fixed oversized and missing attachment messages through the document-preview IPC envelope', () => {
+  for (const [code, message] of [['INVALID_ARGUMENT', DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_TOO_LARGE], ['NOT_FOUND', DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_UNAVAILABLE]] as const) {
+    assert.equal(toEnvelope(appError(code, { message }), { feedbackOperation: 'documentPreview' }).message, message)
+  }
+  assert.doesNotMatch(toEnvelope(appError('INVALID_ARGUMENT', { message: 'internal input' }), { feedbackOperation: 'documentPreview' }).message, /internal input/)
+})
 
 it('result file feedback distinguishes invalid paths, missing files and operating-system permissions', () => {
   for (const operation of ['documentPreview', 'workOpenDirectory'] as const) {

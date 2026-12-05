@@ -4,6 +4,11 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { WorkPlanStore } from '../../electron/data/work-plan-store'
+import { AttachmentStore } from '../../electron/data/attachment-store'
+import { AttachmentService } from '../../electron/service/attachment-service'
+import { DocumentPreviewService } from '../../electron/service/document-preview-service'
+import { createDocumentPreviewRuntime } from '../../electron/bootstrap/create-document-preview-runtime'
+import { zipSync, strToU8 } from 'fflate'
 import { ArrangementCheckpointStore } from '../../electron/data/arrangement-checkpoint-store'
 import { DocumentPreviewStore } from '../../electron/data/document-preview-store'
 import { ResultFileStore } from '../../electron/data/result-file-store'
@@ -24,6 +29,36 @@ registerResultFileScheme()
 const root = process.env.SEP_RESULT_TEST_ROOT!
 app.setPath('userData', join(root, 'profile'))
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
+
+function attachmentPdf(): Buffer {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 240] /Contents 4 0 R >>']
+  const content = '0.1 0.4 0.6 rg 25 90 250 50 re f\n'
+  objects.push(`<< /Length ${content.length} >>\nstream\n${content}endstream`)
+  let pdf = '%PDF-1.4\n'
+  const offsets = objects.map((object, index) => {
+    const offset = pdf.length
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+    return String(offset).padStart(10, '0') + ' 00000 n \n'
+  })
+  return Buffer.from(`${pdf}xref\n0 5\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`)
+}
+
+function attachmentWave(): Buffer {
+  const rate = 8000, sampleCount = rate * 3
+  const wav = Buffer.alloc(44 + sampleCount * 2)
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34)
+  wav.write('data', 36); wav.writeUInt32LE(sampleCount * 2, 40)
+  return wav
+}
+
+const attachmentWorkbook = () => zipSync({
+  'xl/workbook.xml': strToU8('<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+  'xl/_rels/workbook.xml.rels': strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'),
+  'xl/worksheets/sheet1.xml': strToU8('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Revenue</t></is></c><c r="B1"><f>40+2</f><v>42</v></c></row></sheetData></worksheet>'),
+})
 
 void app.whenReady().then(async () => {
   const workspace = join(root, 'workspace')
@@ -76,14 +111,31 @@ void app.whenReady().then(async () => {
     status: 'completed', createdAt: 1, startedAt: 1, completedAt: 2, error: null, logs: [], files: [],
     ownerId: owner.memberId, ownerEnterpriseId: owner.enterpriseId, subscriptionId: 'sub', activeRunId: null,
     workType: { state: 'resolved', kind: 'arrangement' } }
+  const attachments = new AttachmentService(new AttachmentStore(root), scopeSource.currentScope)
+  const attachmentSession = await attachments.beginSession({ kind: 'compose', composerId: 'attachment-preview-test' })
+  const testWorkbook = process.env.SEP_RESULT_TEST_LARGE_WORKBOOK
+  const extraAttachments = [['summary.pdf', attachmentPdf()], ['interview.wav', attachmentWave()], ['sales.xlsx', attachmentWorkbook()], ['bundle.zip', zipSync({})],
+    ...(testWorkbook ? [['large.xlsx', await readFile(testWorkbook)] as const] : [])] as const
+  await Promise.all(extraAttachments.map(([name, bytes]) => writeFile(join(workspace, name), bytes)))
+  const imported = (await attachments.importFiles(attachmentSession.sessionId, 'test-attachments', [...files.map(file => file.path), ...extraAttachments.map(([name]) => name)].map(name => join(workspace, name)))).map(result => result.item)
+  await attachments.claimTask(attachmentSession.sessionId, 'conversation-attachments-test', imported.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })))
   const store = new ResultFileStore(root, new DocumentPreviewStore(root, plans, checkpoints), async taskId => {
-    if (taskId === 'conversation-local-video-test' || taskId === 'conversation-test') return { ...task, id: taskId,
+    if (['conversation-local-video-test', 'conversation-test', 'conversation-attachments-test'].includes(taskId)) return { ...task, id: taskId,
       files: taskId === 'conversation-local-video-test' ? [localVideoPath] : [], workType: { state: 'resolved', kind: 'conversation' } }
     return task
-  }, new MediaStore(root), new VideoStore(root, undefined, generatedMedia))
+  }, new MediaStore(root), new VideoStore(root, undefined, generatedMedia), undefined, (scope, request) => attachments.resolveMediaPreview(scope, request))
   const service = new ResultFileService({
     scope: scopeSource, store, archive,
     reveal: path => { revealed.push(path) },
+  })
+  const documentRuntime = createDocumentPreviewRuntime()
+  const documentService = new DocumentPreviewService({
+    scope: scopeSource,
+    getDelivery: async () => null, getDeliveryPath: async () => null,
+    openFileDirectory: async () => undefined,
+    read: async () => { throw new Error('Not used in this fixture') },
+    readAttachmentPreview: input => attachments.readDocumentPreview(input),
+    render: (format, bytes) => documentRuntime.render(format, bytes),
   })
   const revealed: string[] = []
   const requests: Array<{ method: string; range: string | null; status: number }> = []
@@ -98,11 +150,19 @@ void app.whenReady().then(async () => {
   })
   invoke('preview', service.preview.bind(service))
   invoke('release', service.release.bind(service))
+  invoke('attachment-image', async (input: import('../../src/shared/attachment-contracts').AttachmentPreviewRequest) => 'taskId' in input
+    ? attachments.previewTaskAttachment(input.taskId, input.attachmentId, input.sha256)
+    : attachments.previewDraftAttachment(input.sessionId, input.attachmentId, input.sha256))
+  const selectTestAttachments = async () => attachments.listSession(attachmentSession.sessionId)
+  invoke('select-attachments', selectTestAttachments)
+  invoke('remove-attachment', async (input: { sessionId: string; attachmentId: string }) => attachments.removeFromSession(input.sessionId, input.attachmentId))
+  ipcMain.handle('result-test:attachments', () => imported)
   const revealCalls: unknown[] = []
   invoke('reveal', async (input: Parameters<typeof service.reveal>[0]) => { revealCalls.push(input); await service.reveal(input) })
-  invoke('document-preview', async (input: Parameters<typeof service.withFile>[0]) => service.withFile(input, async file => ({
-    name: file.name, format: 'md', version: file.version, source: 'verified-original', content: { kind: 'markdown', text: await readFile(file.path, 'utf8') },
-  })))
+  invoke('document-preview', async (input: Parameters<typeof documentService.preview>[0]) => 'attachmentId' in input ? documentService.preview(input)
+    : service.withFile(input, async file => ({
+      name: file.name, format: 'md', version: file.version, source: 'verified-original', content: { kind: 'markdown', text: await readFile(file.path, 'utf8') },
+    })))
   const openCalls: Array<{ action: string; path: string }> = []
   invoke('action', async raw => {
     const input = resultFileActionSchema.parse(raw)

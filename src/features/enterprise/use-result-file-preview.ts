@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ResultFileRequest } from '../../shared/result-files'
+import type { ResultMediaPreviewRequest } from '../../shared/result-files'
 
 export interface ResultFilePreviewSource {
   url: string
   mime: string
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'audio'
 }
 
-export function useResultFilePreview(request: ResultFileRequest, version?: string) {
+export function useResultFilePreview(request: ResultMediaPreviewRequest, version?: string) {
   const [preview, setPreview] = useState<ResultFilePreviewSource | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -46,10 +46,10 @@ export function useResultFilePreview(request: ResultFileRequest, version?: strin
     preview,
     error,
     retry: () => setAttempt(value => value + 1),
-    fail: () => {
+    fail: (message = '媒体无法显示，请重试或打开所在文件夹查看。') => {
       disposeRef.current?.()
       setPreview(null)
-      setError('媒体无法显示，请重试或打开所在文件夹查看。')
+      setError(message)
     },
   }
 }
