@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Type } from 'typebox'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
@@ -532,13 +533,18 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'full-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const insideWrite = mode === 'unattended-write-inside'
     const outsideWrite = mode === 'unattended-write-outside'
     const unattendedWrite = insideWrite || outsideWrite
     const textDelivery = mode === 'text-delivery-id'
+    const fullLocal = mode === 'full-local-read'
+    const outsideDirectory = join(root, 'outside documents')
+    const outsideSource = join(outsideDirectory, 'source.txt')
+    const sourceContent = 'Original document for scheduled assessment'
+    if (fullLocal) { await mkdir(outsideDirectory); await writeFile(outsideSource, sourceContent) }
     const workspaceRoot = await realpath(root)
     // Keep the app's private data separate from workspaces created under the selected directory.
     const dataRoot = join(workspaceRoot, 'userData')
@@ -578,7 +584,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     let requests = 0
     const eventTypes: string[] = []
     const livePathDenial = mode === 'tool-path-denied' || mode === 'missing-outside-read' || mode === 'skill-cache-path-denied' || outsideWrite
-    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery
+    const usePi = liveSkill || livePathDenial || missingWorkspaceRead || dailyReport || dateDirectory || insideWrite || textDelivery || fullLocal
     const skillContent = '---\nname: report-research\ndescription: Research notes for reports.\n---\nUnique skill instruction: include verified findings.'
     const reportContent = 'Verified research findings'
     let aliasAdvertised = false
@@ -643,6 +649,10 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
           const toolCalls = textDelivery ? round === 1 ? scheduledStarts === 3
             ? [{ name: 'write', args: { path: join(workspaceRoot, reportPath), content: 'must not escape' } }]
             : Array.from({ length: 2 }, () => ({ name: SCHEDULED_TEXT_DELIVERY_TOOL, args: { deliverableId: 'report', content: reportContent } })) : []
+            : fullLocal ? round === 1 ? [{ name: 'ls', args: { path: outsideDirectory } }]
+              : round === 2 ? [{ name: 'read', args: { path: outsideSource } }]
+                : round === 3 && payload.includes(sourceContent)
+                  ? [{ name: SCHEDULED_TEXT_DELIVERY_TOOL, args: { deliverableId: 'report', content: reportContent } }] : []
             : unattendedWrite ? round === 1 ? [{ name: 'write', args: { path: outsideWrite ? original : reportPath, content: reportContent } }] : []
             : dateDirectory ? round === 1 ? dateManifest.map(({ path }) => ({ name: 'write', args: { path, content: reportContent } })) : []
             : liveSkill ? round === 1 && mode === 'skill-alias' ? [{ name: 'read', args: { path: '@skill/report-research/../private.txt' } }]
@@ -694,10 +704,10 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       authorizeEmployee: async (_id, model) => { assert.equal(model, 'model'); skillLoads++; return usePi ? employee : { ...employee, additionalSkillPaths: ['current-employee-skills'] } },
       createWorker: options => usePi ? new PiTaskWorker({ ...options,
         runtime: { createSession: config => {
-          if (unattendedWrite) {
+          if (unattendedWrite || fullLocal) {
             assert.equal(config.toolPolicy?.unattended, true)
             assert.equal(config.toolPolicy?.preset, 'workspace-edit')
-            assert.equal(config.toolPolicy?.fileAccess, 'workspace')
+            assert.equal(config.toolPolicy?.fileAccess, fullLocal ? 'local' : 'workspace')
             assert.equal(config.toolPolicy?.workspaceDir, config.workspaceDir)
           }
           return new PiCodingAgentAdapter().createSession({ ...config, mcpServers: [] })
@@ -774,9 +784,9 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       await mkdir(output)
       await writeFile(join(output, reportPath), 'previous report')
     }
-    const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : 'Produce a report',
-      ...(mode === 'general-conflict' || textDelivery ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
-      scheduledAt, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
+    const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : fullLocal ? `读取 "${outsideDirectory}" 中的文档，按优先级评估。` : 'Produce a report',
+      ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
+      scheduledAt, timezone: 'Asia/Shanghai', permissions: fullLocal ? defaultScheduledPermissions : { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input, undefined, async path => path)
@@ -850,7 +860,13 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     }
     await service.scan()
     occurrence = (await service.list()).occurrences[0]
-    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory ? 'completed' : 'failed')
+    assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory || fullLocal ? 'completed' : 'failed')
+    if (fullLocal) {
+      assert.equal(await readFile(join(workspaceRoot, `scheduled-${occurrence.id}`, reportPath), 'utf8'), reportContent)
+      assert.equal(await readFile(outsideSource, 'utf8'), sourceContent)
+      assert.equal(approvalRequests, 0)
+      return
+    }
     if (mode === 'admission-uncertain' || mode === 'publication-interrupted') assert.equal(occurrence.error?.outcomeUncertain, true)
     if (unattendedWrite) {
       const task = await tasks.getTask(occurrence.taskId)

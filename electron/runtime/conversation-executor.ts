@@ -61,6 +61,7 @@ import { bindConversationSchedule, conversationScheduleContext, conversationSche
 import { conversationScheduleRestart, conversationScheduleRetry } from '../domain/scheduled-creation'
 import { bindConversationScheduleManagement, type ScheduleManagementServices } from './conversation-schedule-management'
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, REVISE_CONVERSATION_SCHEDULE_TIME, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
+import { hasScheduledFullFileAccess } from '../../src/shared/scheduled-tasks'
 import { redactModelTraceText, redactText, redactValue } from '../common/redact'
 import { LOCAL_MEDIA_TOOL, type BoundLocalMedia } from '../domain/local-media-tools'
 import type { LocalMediaRuntime } from './local-media-runtime'
@@ -545,6 +546,7 @@ export class ConversationExecutor {
             }
             const decision = await this.options.approvals.requestDecision({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: CREATE_SCHEDULED_TASK_TOOL,
               input: redactValue({ title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
+                ...(hasScheduledFullFileAccess(input.permissions) ? { fullFileAccess: true } : {}),
                 ...(delivery ? { delivery } : {}),
                 executor: input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : `指定员工：${input.subscriptionId}`,
                 ...(input.clientImages ? { clientImages: input.clientImages } : {}),

@@ -5,7 +5,7 @@ import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState, terminalSc
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
 import { describeScheduledWechatIntent, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
-import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { redactModelTraceText, redactText } from '../common/redact'
 import { AppError } from '../errors/app-error'
 import { toEnvelope } from '../errors/error-mapper'
@@ -174,7 +174,7 @@ function configurationInput(configuration: Configuration, workDir: string, curre
   if (redactModelTraceText(fields.goal) !== fields.goal) throw new AppError('INVALID_ARGUMENT', { message: '任务内容包含疑似凭据，请移除后再保存。' })
   const output = outputDirectory === undefined ? current?.outputDirectory : outputDirectory === null ? undefined : { path: outputDirectory }
   const parsed = scheduleInputSchema.safeParse({ ...fields, ...executor, workDir,
-    permissions: current?.permissions ?? { preset: 'workspace-edit', approvalMode: 'confirm-each' }, ...(output ? { outputDirectory: output } : {}) })
+    permissions: current?.permissions ?? defaultScheduledPermissions, ...(output ? { outputDirectory: output } : {}) })
   if (!parsed.success) throw new AppError('INVALID_ARGUMENT', { message: '配置无效；请核对首次执行时间、时区和重复规则。' })
   return parsed.data
 }
