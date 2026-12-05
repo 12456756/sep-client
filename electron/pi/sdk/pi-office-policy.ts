@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
-import { evaluateToolCall, isManagedReadException, isUnrestrictedToolPolicy, managedFilePath, type ToolPolicy } from '../../../pi-extension/guard'
+import { evaluateToolCall, isManagedReadException, isUnrestrictedToolPolicy, managedFilePath, managedFileWriteAccess, managedWriteTarget, type ToolPolicy } from '../../../pi-extension/guard'
 import { approvalFileName, type ToolApprovalSummary } from '../../../src/shared/tool-approval'
 
 export { OFFICE_TOOL_NAME } from '../../../src/shared/tool-approval'
@@ -12,6 +12,8 @@ export interface OfficeDecision {
   requiresApproval: boolean
   args: string[]
   lockPaths: string[]
+  writePaths?: string[]
+  outputPaths?: string[]
   summary?: OfficeApprovalSummary
   reason?: string
 }
@@ -76,6 +78,7 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
     let requiresApproval = false
     const lockPaths: string[] = []
     const writePaths = new Set<string>()
+    const outputPaths = new Set<string>()
     const unrestricted = isUnrestrictedToolPolicy(policy)
     function approvalSummary(operation: OfficeApprovalSummary['operation']): OfficeApprovalSummary | undefined {
       const targets = [...writePaths]
@@ -83,10 +86,12 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
       const names = files.flatMap(result => result.success ? [result.data] : [])
       return names.length ? { kind: 'office', operation, files: names, additionalFiles: targets.length > names.length } : undefined
     }
-    function file(value: string, writing: boolean): string {
+    function file(value: string, writing: boolean, output = false): string {
       if (value.startsWith('@original/')) throw new Error('OfficeCLI cannot use attachment original identifiers. Read the attachment snapshot, or use run_python.replaceOriginal when available; otherwise reselect the target original in this conversation before editing.')
       if (!value || /^(?:[a-z][a-z\d+.-]*:\/\/|\\\\)/i.test(value)) throw new Error('Local file paths are required.')
-      const absolute = resolve(policy.workspaceDir, value)
+      const target = output ? managedWriteTarget(value, policy) : value
+      if (target === null) throw new Error('The default conversation output folder is unavailable.')
+      const absolute = resolve(policy.workspaceDir, target)
       const actual = canonicalCandidate(absolute)
       if (policy.deniedPaths.some(path => {
         const denied = resolve(policy.workspaceDir, path)
@@ -94,14 +99,19 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
       })) throw new Error('File is denied by task policy.')
       if (writing && policy.preset === 'read-only') throw new Error('This task is read-only.')
       if (policy.fileAccess) {
-        // Office operates outside the managed text tools; never inherit their external file grants.
-        const workspacePolicy = { ...policy, fileAccess: 'workspace' as const }
-        if (!policy.allowedTools.includes(writing ? 'write' : 'read') ||
-            (!managedFilePath(absolute, workspacePolicy, writing) && (writing || !isManagedReadException(absolute, workspacePolicy)))) {
+        const pathPolicy = policy.unattended ? { ...policy, fileAccess: 'workspace' as const } : policy
+        if (writing) {
+          if (policy.unattended) throw new Error('Office changes are not available in unattended runs.')
+          if ([...(policy.originalFiles?.values() ?? [])].some(original => relative(original.path, actual) === '')) {
+            throw new Error('OfficeCLI cannot modify a bound attachment original.')
+          }
+          const access = managedFileWriteAccess(target, pathPolicy)
+          if (!access || access.path !== actual) throw new Error('File operation is outside this task permission.')
+          requiresApproval ||= access.requiresApproval
+        } else if (!pathPolicy.allowedTools.includes('read') ||
+            (managedFilePath(target, pathPolicy) !== actual && !isManagedReadException(absolute, pathPolicy))) {
           throw new Error('File operation is outside this task permission.')
         }
-        if (writing && policy.unattended) throw new Error('Office changes require interactive approval.')
-        requiresApproval ||= writing
       } else if (!unrestricted) {
         const operation = writing ? 'write' : 'read'
         const decision = evaluateToolCall(operation, { path: actual }, policy)
@@ -113,6 +123,7 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
       }
       lockPaths.push(actual)
       if (writing) writePaths.add(actual)
+      if (output) outputPaths.add(actual)
       return actual
     }
     if (legacyWord) {
@@ -127,16 +138,17 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
         }
       }
       const source = file(args[1], false)
-      const destination = file(args[2], true)
+      const destination = file(args[2], true, !importing)
       const attachmentSource = importing && policy.readableAttachmentPaths?.some(path => canonicalCandidate(path) === source)
       if ((!attachmentSource && (extname(args[1]).toLowerCase() !== sourceExt || extname(source).toLowerCase() !== sourceExt))
         || extname(destination).toLowerCase() !== destExt
         || [source, destination].some(path => /^[\\/]{2}/.test(parse(path).root))) {
         throw new Error('Use a supported local Word source and a new local destination.')
       }
-      try { lstatSync(resolve(policy.workspaceDir, args[2])); throw new Error('The destination already exists; choose a new path.') }
+      try { lstatSync(destination); throw new Error('The destination already exists; choose a new path.') }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-      return { allowed: true, requiresApproval: importing || requiresApproval, args: [verb, source, destination], lockPaths,
+      return { allowed: true, requiresApproval: (importing && !policy.fileAccess) || requiresApproval, args: [verb, source, destination], lockPaths,
+        writePaths: [...writePaths], outputPaths: [...outputPaths],
         summary: approvalSummary(importing ? 'import-doc' : 'export-doc') }
     }
     function prop(key: string, value: unknown): string {
@@ -167,7 +179,7 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
       }))
     }
     if (!args[1] || args[1].startsWith('-')) throw new Error('Document path is required.')
-    args[1] = file(args[1], write)
+    args[1] = file(args[1], write, verb === 'create')
     const positionals: number[] = []
     let hasCommands = false
     for (let i = 2; i < args.length; i++) {
@@ -177,7 +189,7 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
       if (!valueFlags.has(flag) || args[i + 1] === undefined) throw new Error('Unsupported or incomplete Office option.')
       const value = args[++i]
       if (flag === '--out' || flag === '-o') {
-        args[i] = file(value, true)
+        args[i] = file(value, true, true)
       }
       else if (flag === '--file') { if (verb !== 'import') throw new Error('--file is only supported for import.'); args[i] = file(value, false) }
       else if (flag === '--prop') {
@@ -195,7 +207,7 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
     if (verb === 'view' && !['text', 'outline', 'stats', 'issues', 'annotated', 'html'].includes(args[positionals[0]])) throw new Error('Unsupported view mode.')
     if (verb === 'import' && positionals[1] !== undefined) args[positionals[1]] = file(args[positionals[1]], false)
     if (verb === 'batch' && !hasCommands) throw new Error('Use an inline --commands batch so all operations can be checked.')
-    return { allowed: true, requiresApproval, args, lockPaths: [...new Set(lockPaths)],
+    return { allowed: true, requiresApproval, args, lockPaths: [...new Set(lockPaths)], writePaths: [...writePaths], outputPaths: [...outputPaths],
       summary: requiresApproval ? approvalSummary(verb === 'batch' ? 'batch' : write && verb !== 'create' ? 'edit' : 'write') : undefined }
   } catch (error) {
     return { allowed: false, requiresApproval: false, args: [], lockPaths: [],

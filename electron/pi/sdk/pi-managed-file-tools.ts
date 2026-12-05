@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 import { createEditToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { z } from 'zod'
-import { boundOriginal, externalEditCandidate, managedFilePath, managedWriteTarget } from '../../../pi-extension/guard'
+import { boundOriginal, externalEditCandidate, managedFilePath, managedFileWriteAccess, managedWriteTarget } from '../../../pi-extension/guard'
 import { isManagedTextPath, managedTextMaxBytes as maxBytes } from '../../common/managed-text-files'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
 import { isSafeDeliveryPath } from '../../domain/arrangement-plan'
@@ -27,11 +27,14 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const created = new Map<string, { dev: bigint; ino: bigint }>()
   const pendingCreates = new Map<string, { bytes: Buffer; result: ReturnType<typeof create> }>()
-  const safe = (input: string, selected = false) => {
-    const path = managedFilePath(input, selected ? { ...policy, fileAccess: 'local' } : policy, true)
-    if (!path || policy.preset === 'read-only') throw new Error('File access denied by task policy.')
-    return path
+  const workspace = config.isolatedWorkspace
+  const access = (input: string, selected = false, tool: 'write' | 'edit' = 'write') => {
+    const decision = managedFileWriteAccess(input, policy, { tool, allowSinglePathApproval: selected,
+      confirmWorkspaceWrite: !!workspace && !workspace.allowWorkspaceWritesWithoutApproval })
+    if (!decision) throw new Error('File access denied by task policy.')
+    return decision
   }
+  const safe = (input: string, selected = false, tool: 'write' | 'edit' = 'write') => access(input, selected, tool).path
   const inspect = async (path: string) => {
     const before = await lstat(path, { bigint: true })
     if (!before.isFile() || before.nlink !== 1n || before.ino === 0n || before.size > maxBytes) throw new Error('Unsupported text file.')
@@ -87,10 +90,8 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     if (bytes.length > maxBytes || value.includes('\0')) throw new Error('Text output exceeds the supported limit.')
     return bytes
   }
-  const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>, approvedExternalEdit = false) => {
-    const path = safe(input, selected)
-    const workspace = config.isolatedWorkspace
-    const alreadyAuthorized = workspace?.allowWorkspaceWritesWithoutApproval && policy.fileAccess === 'workspace' && !selected
+  const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>, approvedExternalEdit = false, tool: 'write' | 'edit' = 'write') => {
+    const { path, requiresApproval } = access(input, selected, tool)
     const bytes = textBytes(value)
     const conflict = async (): Promise<never> => {
       await config.reportPolicyEvent?.('tool_call_blocked', { reason: 'scheduled-file-exists' })
@@ -101,13 +102,13 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       signal?.throwIfAborted()
       const owned = await pending.result
       signal?.throwIfAborted()
-      if (selected || expected || !pending.bytes.equals(bytes) || safe(input, selected) !== path) return conflict()
+      if (selected || expected || !pending.bytes.equals(bytes) || safe(input, selected, tool) !== path) return conflict()
       const existing = await read(path).catch(() => null)
       signal?.throwIfAborted()
       workspace?.assertCurrent()
       config.assertToolCurrent?.()
       if (!existing || owned.dev !== existing.info.dev || owned.ino !== existing.info.ino ||
-        owned.birthtimeNs !== existing.info.birthtimeNs || !existing.bytes.equals(bytes) || safe(input, selected) !== path) return conflict()
+          owned.birthtimeNs !== existing.info.birthtimeNs || !existing.bytes.equals(bytes) || safe(input, selected, tool) !== path) return conflict()
       return path
     }
     // Exclusive creation also catches files appearing after admission.
@@ -129,7 +130,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       if (!existing && selected) throw new Error('Only existing files can be edited outside the workspace. Use Save As for new files.')
     }
     if (!existing) {
-      if (workspace && !alreadyAuthorized && !await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: null, after: value } })) {
+      if (requiresApproval && !await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: null, after: value } })) {
         throw new Error('File creation was not approved.')
       }
       await create(path, bytes, signal)
@@ -139,7 +140,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     if (policy.unattended && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino)) return conflict()
     const identical = existing.bytes.equals(bytes)
     if (identical && (!selected || expected)) return path
-    if (!approvedExternalEdit && !alreadyAuthorized && (workspace || policy.fileAccess !== 'local' && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino))) {
+    if (!approvedExternalEdit && requiresApproval) {
       const approved = await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: text.decode(existing.bytes), after: value },
         ...(!selected ? { registeredTool: true as const } : {}) })
       if (!approved) throw new Error('File change was not approved.')
@@ -157,7 +158,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       signal?.throwIfAborted()
       workspace?.assertCurrent()
       config.assertToolCurrent?.()
-      if (safe(input, selected) !== path) throw new Error('File changed; request approval again.')
+      if (safe(input, selected, tool) !== path) throw new Error('File changed; prepare the edit again.')
       const handle = await open(temporary, 'wx', 0o600)
       staged = true
       let identity
@@ -169,8 +170,8 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       } finally { await handle.close() }
       const current = await inspect(path)
       if (current.info.ino !== existing.info.ino || current.info.dev !== existing.info.dev || current.info.mtimeNs !== existing.info.mtimeNs ||
-        current.info.ctimeNs !== existing.info.ctimeNs || !current.bytes.equals(existing.bytes) || safe(input, selected) !== path) {
-        throw new Error('File changed; request approval again.')
+          current.info.ctimeNs !== existing.info.ctimeNs || !current.bytes.equals(existing.bytes) || safe(input, selected, tool) !== path) {
+        throw new Error('File changed; prepare the edit again.')
       }
       signal?.throwIfAborted()
       workspace?.assertCurrent()
@@ -251,7 +252,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
     promptGuidelines: [...(baseEdit.promptGuidelines ?? []), 'When the user has already provided the exact file path and replacement text, use edit directly rather than calling read just to select the file.'],
     async execute(id, input, signal, onUpdate, ctx) {
       const file = await target(input.path, signal)
-      const path = safe(file.input, file.selected)
+      const path = safe(file.input, file.selected, 'edit')
       const existing = file.existing ?? await read(path)
       if (file.external) {
         // Approve the proposed replacements before matching them against a file the model cannot read directly.
@@ -266,7 +267,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       const edit = createEditToolDefinition(config.workspaceDir, { operations: {
         access: async () => undefined,
         readFile: async () => existing.bytes,
-        writeFile: async (_path, content) => { await write(file.input, content, signal, file.selected, existing, file.external) },
+        writeFile: async (_path, content) => { await write(file.input, content, signal, file.selected, existing, file.external, 'edit') },
       } })
       const result = await edit.execute(id, input, signal, onUpdate, ctx)
       return file.external ? { ...result, details: undefined } : result

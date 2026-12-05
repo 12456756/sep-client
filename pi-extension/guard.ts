@@ -98,7 +98,8 @@ export function evaluateToolCall(
       ?? (toolName === 'ls' || toolName === 'grep' || toolName === 'find' ? policy.workspaceDir : null)
     const path = toolName === 'write' && requestedPath ? managedWriteTarget(requestedPath, policy) : requestedPath
     const writing = toolName === 'write' || toolName === 'edit'
-    if (path && (writing ? policy.preset !== 'read-only' && (boundOriginal(path, policy) || managedFilePath(path, policy, true) || externalEditCandidate(path, policy)) :
+    if (path && (writing ? managedFileWriteAccess(boundOriginal(path, policy)?.path ?? path, policy,
+      { tool: toolName, allowSinglePathApproval: true }) :
       managedFilePath(path, policy) || toolName === 'read' && (isMissingScheduledWorkspacePath(path, policy) || isManagedReadException(path, policy) || externalFileCandidate(path, policy)))) {
       return { allowed: true, requiresApproval: false }
     }
@@ -177,6 +178,20 @@ export function isManagedReadException(path: string, policy: ToolPolicy): boolea
 
 export function managedFilePath(candidate: string, policy: ToolPolicy, writing = false): string | null {
   return resolveManagedFilePath(candidate, policy, writing ? 'write' : 'read')
+}
+
+/** Host tools opt into one-time grants only when they can obtain confirmation for this exact path. */
+export function managedFileWriteAccess(candidate: string, policy: ToolPolicy,
+  options?: { tool?: 'write' | 'edit'; allowSinglePathApproval?: boolean; confirmWorkspaceWrite?: boolean },
+): { path: string; requiresApproval: boolean } | null {
+  if (!policy.fileAccess || policy.preset === 'read-only' || !policy.allowedTools.includes(options?.tool ?? 'write') ||
+      isManagedReadException(candidate, policy)) return null
+  const active = policy.unattended && policy.fileAccess === 'local' ? { ...policy, fileAccess: 'workspace' as const } : policy
+  const path = managedFilePath(candidate, active, true)
+  if (path) return { path, requiresApproval: !policy.unattended && active.fileAccess === 'workspace' && options?.confirmWorkspaceWrite === true }
+  if (!options?.allowSinglePathApproval || !externalEditCandidate(candidate, active)) return null
+  const external = managedFilePath(candidate, { ...active, fileAccess: 'local' }, true)
+  return external ? { path: external, requiresApproval: true } : null
 }
 
 // Distinguish a missing workspace file from denial without granting access to any file.

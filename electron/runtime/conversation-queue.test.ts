@@ -270,8 +270,8 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
           summary: { kind: 'browser-snapshot', savesFile: true } }), true)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { operation: 'manual-handoff' } }), true)
-      } else if (options.context.assertToolCurrent) {
-        options.context.assertToolCurrent()
+      } else if (options.context.runId.startsWith('wechat-')) {
+        options.context.assertToolCurrent!()
         assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(options.context.resumeSessionFile, sessionFile)
         assert.equal(options.context.mcpServers, undefined)
@@ -288,6 +288,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
           await options.context.conversationSchedule?.()
         }
       } else {
+        options.context.assertToolCurrent!()
         await options.onEvent({ taskId: task.id, runId: options.context.runId, subscriptionId: 'employee', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: `desktop reply: ${prompt}` } })
       }
     }, async abort() {}, async dispose() {} }),

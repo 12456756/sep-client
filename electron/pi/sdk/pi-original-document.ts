@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { boundOriginal, managedFilePath } from '../../../pi-extension/guard'
+import { boundOriginal, managedFilePath, managedFileWriteAccess } from '../../../pi-extension/guard'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../../src/shared/python-tool'
 import { redactText } from '../../common/redact'
 import { resolveUnlinkedChild } from '../../data/workspace-result-path'
@@ -29,6 +29,9 @@ export async function prepareOriginalDocument(config: PiAgentSessionConfig, alia
     throw new Error('A matching, supported attachment original is required (.docx, .xlsx, .pptx, .pdf).')
   }
   const path = original.path, folder = dirname(path)
+  const writeAccess = () => managedFileWriteAccess(path, policy, { allowSinglePathApproval: true })
+  const access = writeAccess()
+  if (!access || access.path !== path) throw new Error('File access denied by task policy.')
   const snapshot = await inspectPythonFile(path, PYTHON_FILE_LIMIT)
   const identity = `${snapshot.info.dev}:${snapshot.info.ino}:${snapshot.info.birthtimeNs}`
   if (identity !== original.identity) throw new Error('The attachment original changed. Select it again.')
@@ -37,7 +40,10 @@ export async function prepareOriginalDocument(config: PiAgentSessionConfig, alia
 
   const verifyUnchanged = async () => {
     signal?.throwIfAborted()
-    if (boundOriginal(alias, policy)?.path !== path || await realpath(folder) !== folder) throw new Error('The original document path changed.')
+    config.assertToolCurrent?.()
+    const currentAccess = writeAccess()
+    if (currentAccess?.path !== path || currentAccess.requiresApproval !== access.requiresApproval ||
+        boundOriginal(alias, policy)?.path !== path || await realpath(folder) !== folder) throw new Error('The original document path or authorization changed.')
     const current = await inspectPythonFile(path, PYTHON_FILE_LIMIT)
     const a = snapshot.info, b = current.info
     if (a.dev !== b.dev || a.ino !== b.ino || a.birthtimeNs !== b.birthtimeNs || a.mtimeNs !== b.mtimeNs ||
@@ -66,7 +72,7 @@ export async function prepareOriginalDocument(config: PiAgentSessionConfig, alia
       }
       await verifyBackupPath()
       signal?.throwIfAborted()
-      if (!await config.authorizeTool({ toolName: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: {
+      if (access.requiresApproval && !await config.authorizeTool({ toolName: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: {
         path, backup, purpose: redactText(purpose), beforeBytes: snapshot.bytes.length, afterBytes: bytes.length,
       } })) throw new Error('Document replacement was not approved. The original was not changed.')
 
@@ -98,6 +104,7 @@ export async function prepareOriginalDocument(config: PiAgentSessionConfig, alia
         await verifyBackupPath()
         await verifyUnchanged()
         signal?.throwIfAborted()
+        config.assertToolCurrent?.()
         await rename(temporary, path)
         published = true
         const result = `Original document replaced: ${basename(path)}. Backup saved in the task workspace: ${backup}. Reattach the original before editing it again.`

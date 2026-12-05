@@ -238,13 +238,19 @@ for (const outcome of ['cancelled', 'registration failed', 'file replaced'] as c
   })
 }
 
-test('a new file can be created and revised in the same run without approving a pre-existing file', async t => {
+test('workspace-edit can directly create and update files across runs', async t => {
   const { workspaceDir, config } = await fixture(t)
+  config.authorizeTool = async () => assert.fail('workspace file writes must not require approval')
   const save = write(config)
   await save('new.txt', 'first')
   await save('new.txt', 'second')
-  await assert.rejects(write(config)('new.txt', 'later run'), /not approved/)
-  assert.equal(await readFile(join(workspaceDir, 'new.txt'), 'utf8'), 'second')
+  await write(config)('new.txt', 'later run')
+  const [, edit] = managedFileTools(config)
+  await edit.execute('call', { path: 'new.txt', edits: [{ oldText: 'later run', newText: 'edited' }] }, undefined, undefined, {} as never)
+  assert.equal(await readFile(join(workspaceDir, 'new.txt'), 'utf8'), 'edited')
+  const readOnly = { ...config, toolPolicy: { ...config.toolPolicy!, preset: 'read-only' as const } }
+  await assert.rejects(write(readOnly)('new.txt', 'blocked'), /access denied/)
+  assert.equal(await readFile(join(workspaceDir, 'new.txt'), 'utf8'), 'edited')
 })
 
 for (const operation of ['write', 'edit'] as const) {
@@ -301,8 +307,8 @@ test('an external original changed while waiting for approval is not overwritten
 })
 
 test('an expired, cancelled or stale file approval does not write', async t => {
-  const { workspaceDir, config } = await fixture(t)
-  const path = join(workspaceDir, 'original.txt')
+  const { root, config } = await fixture(t)
+  const path = join(root, 'original.txt')
   await writeFile(path, 'before')
   await assert.rejects(write(config)(path, 'expired'), /not approved/)
   const controller = new AbortController()
@@ -347,7 +353,7 @@ test('a shared WeChat overwrite rechecks the binding immediately before commit',
   await writeFile(path, 'before')
   const save = write({ ...config,
     assertToolCurrent() { if (++checks === 2) controller.abort(); controller.signal.throwIfAborted() },
-    authorizeTool: async request => { assert.equal(request.registeredTool, true); return true },
+    authorizeTool: async () => assert.fail('workspace writes must not require approval'),
   })
   await assert.rejects(save(path, 'after'), { name: 'AbortError' })
   assert.equal(await readFile(path, 'utf8'), 'before')

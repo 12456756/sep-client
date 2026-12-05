@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -240,6 +240,43 @@ describe('built-in Office runtime', () => {
     assert.equal(approvals.length, 5)
   })
 
+  it('uses the effective managed file scope instead of generic MCP approval for Office operations', async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'sep-office-grant-')))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const workspaceDir = join(root, 'workspace')
+    const outside = join(root, 'desktop')
+    await mkdir(workspaceDir)
+    await mkdir(outside)
+    await writeFile(join(workspaceDir, 'source.docx'), 'source')
+    const desktopDoc = join(outside, 'result.doc')
+    const policy = { preset: 'workspace-edit' as const, fileAccess: 'workspace' as const,
+      allowedTools: ['read', 'write'], allowedPaths: [], deniedPaths: [], workspaceDir,
+      commandPolicy: 'disabled' as const, approvalMode: 'confirm-each' as const }
+    const config: PiAgentSessionConfig = { runId: 'office-grant', modelId: 'm', gatewayUrl: '', workspaceDir,
+      agentDir: root, sessionDir: root, getAccessToken: async () => '',
+      authorizeTool: async () => assert.fail('managed Office should not ask for generic tool approval'), toolPolicy: policy }
+    const runtime = { builtinOffice: true as const, tools: [], permissions: new Map([[OFFICE_TOOL_NAME, 'confirm-each' as const]]), dispose: async () => {} }
+    const handlers: Array<(event: ToolCallEvent) => Promise<ToolCallEventResult>> = []
+    const api = { on: (name: string, handler: unknown) => {
+      if (name === 'tool_call') handlers.push(handler as typeof handlers[number])
+    }, registerTool: () => {}, getActiveTools: () => [OFFICE_TOOL_NAME] } as unknown as ExtensionAPI
+    for (const extension of buildExtensions(config, runtime)) await extension(api)
+    const check = (command: string[]) => handlers[0]({ type: 'tool_call', toolCallId: 'test', toolName: OFFICE_TOOL_NAME, input: { command } })
+    for (const command of [['create', 'report.xlsx'], ['set', 'source.docx', '/body', '--prop', 'text=x'],
+      ['export-doc', 'source.docx', 'result.doc']]) assert.equal((await check(command)).block, false)
+    const desktopExport = ['export-doc', 'source.docx', desktopDoc]
+    assert.equal((await check(desktopExport)).block, true)
+    config.toolPolicy = { ...policy, fileAccess: 'local' }
+    assert.equal((await check(desktopExport)).block, false)
+    await writeFile(desktopDoc, 'keep')
+    assert.match((await check(desktopExport)).reason ?? '', /already exists/)
+    config.toolPolicy = { ...policy, preset: 'read-only' }
+    assert.equal((await check(['create', 'blocked.docx'])).block, true)
+    assert.equal((await check(['get', 'source.docx'])).block, false)
+    config.toolPolicy = { ...policy, unattended: true }
+    assert.equal((await check(['create', 'blocked.docx'])).block, true)
+  })
+
   it('creates, edits, saves and reopens real docx/xlsx/pptx through MCP', { timeout: 120_000 }, async t => {
     const asset = officeManifest.assets[`${process.platform}-${process.arch}` as keyof typeof officeManifest.assets]
     if (!asset || !existsSync(join(applicationResourcesDirectory(), 'office', asset.file))) {
@@ -307,6 +344,27 @@ describe('built-in Office runtime', () => {
     assert.deepEqual(await readFile(original), initial)
     const denied = await tool.execute('denied', { command: ['create', '../outside.docx'] }, undefined)
     assert.equal(denied.details.isError, true)
+
+    const results: string[] = []
+    config.registerWrittenFile = async path => { results.push(path) }
+    const relativePath = 'results/task'
+    await mkdir(join(root, relativePath), { recursive: true })
+    config.toolPolicy = { ...config.toolPolicy!, fileAccess: 'workspace', conversationOutput: { status: 'ready', relativePath } }
+    const fallback = join(root, relativePath, 'fallback.docx')
+    assert.ok((await call(['create', 'fallback.docx'])).includes(fallback))
+    await call(['add', fallback, '/body', '--type', 'paragraph', '--prop', 'text=Fallback document'])
+    await call(['save', fallback]); await call(['close', fallback])
+    assert.match(await call(['view', fallback, 'text']), /Fallback document/)
+    assert.deepEqual([...new Set(results)], [fallback])
+    assert.equal(existsSync(join(root, 'fallback.docx')), false)
+
+    const explicit = join(root, 'root-report.xlsx')
+    await call(['create', explicit])
+    assert.equal(results.at(-1), explicit)
+    const beforeFailure = results.length
+    const failed = await tool.execute('failed', { command: ['create', 'not-an-office-file.unknown'] }, undefined)
+    assert.equal(failed.details.isError, true)
+    assert.equal(results.length, beforeFailure)
     await attached.runtime.dispose()
   })
 })
