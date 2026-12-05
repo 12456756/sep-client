@@ -2,11 +2,13 @@ import { Type } from 'typebox'
 import { z } from 'zod'
 import { ConnectorInputError } from '../../domain/connectors'
 import type { ConnectorBinding, ConnectorCommandResult, ScheduledToolExecution } from '../../domain/connectors'
+import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { mcpToolName, type McpRuntime, type McpToolResult } from './pi-mcp-client'
 
 const executeInput = z.object({ args: z.array(z.string()).min(2).max(128) }).strict()
 
-export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution): McpRuntime {
+export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution,
+  registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']): McpRuntime {
   if (!binding) return runtime
   const permissions = new Map(runtime.permissions)
   const scheduledConnectorExecutors = new Set(runtime.scheduledConnectorExecutors)
@@ -75,6 +77,13 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                   (operation.diagnostic && result.scheduledReason === 'diagnostic-rejected')) === true
               }
             } else result = await execute(params, signal)
+            if (kind === 'execute' && !result.isError && !result.executionUncertain && result.cloudDocument && registerCloudDocument && !signal?.aborted) {
+              try { await registerCloudDocument(result.cloudDocument, signal) }
+              catch {
+                // The remote create already succeeded; do not turn a local persistence error into a retryable write.
+                return response({ ...result, text: `${result.text}\n云文档已创建，但未能登记到产出结果；请使用返回的在线链接，不要重复创建。` })
+              }
+            }
             return response(result)
           } catch (error) { return response({ text: error instanceof ConnectorInputError ? `调用未执行：${error.message} 这不表示账号已断开。` : `${provider.name}调用未完成，请核对官方说明和连接状态。`, isError: true }) }
         },

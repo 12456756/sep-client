@@ -1528,7 +1528,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       detection => config.authorizeTool({ toolName: BROWSER_MODE_TOOL, input: { operation: 'manual-handoff', ...(detection ? { autoDetect: true } : {}) } }, detection), config.scheduledTools ? undefined : config.browserOwner,
       browserTools.has(BROWSER_SAVE_ASSETS) ? config.browserArtifactTaskId : undefined,
       config.scheduledTools || !config.toolPolicy?.unattended ? config.browserProfileScopeDir : undefined,
-      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools)
+      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument)
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
       catch (error) { await discoveredMcp.dispose(); throw error }

@@ -7,7 +7,8 @@ import { WriteChain } from '../data/write-chain'
 import { logger } from '../common/logger'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorCommandBinding, type ConnectorCommandResult, type ConnectorRuntimePort } from '../domain/connectors'
 import { KdocsApi, KdocsApiError, kdocsIdentitySchema, kdocsPublicResult } from './kdocs-api'
-import { kdocsRequest, kdocsSchema } from './kdocs-command'
+import { kdocsCreatedDocument, kdocsRequest, kdocsSchema } from './kdocs-command'
+import { redactModelTraceText } from '../common/redact'
 import { ConnectorSuccessPage } from './connector-success-page'
 
 const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), identity: kdocsIdentitySchema })
@@ -163,7 +164,11 @@ export class KdocsWorkspaceRuntime implements ConnectorRuntimePort {
           launched = true
           const result = await this.api.execute(record.identity, request, combined)
           if (!valid() || combined.aborted) throw new Error('Connector account changed')
-          return { text: kdocsPublicResult(result, record.identity), isError: false }
+          const text = kdocsPublicResult(result, record.identity)
+          const cloudDocument = kdocsCreatedDocument(request, result)
+          const safeDocument = cloudDocument && [cloudDocument.name, cloudDocument.fileId, cloudDocument.url]
+            .every(value => !value.includes(record.identity.token) && redactModelTraceText(value) === value)
+          return { text, isError: false, ...(safeDocument ? { cloudDocument } : {}) }
         } catch (error) {
           if (error instanceof KdocsApiError && (error.code === 400006 || error.code === 401 || error.status === 401) && valid()) {
             this.invalidate(scope)

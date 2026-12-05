@@ -8,6 +8,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TaskStatus, type ClientTask, type ClientTaskLog } from '../../src/shared/types'
 import { externalResultReceiptSchema, resultSaveIntentSchema } from '../../src/shared/result-files'
+import { cloudDocumentResultSchema } from '../../src/shared/cloud-document-result'
 import { describeError } from '../common/redact'
 import { logger } from '../common/logger'
 import { wechatTaskOrigin } from '../domain/wechat-inbox'
@@ -88,6 +89,10 @@ function parseTask(value: unknown): ClientTask | null {
     error: item.error,
     // Array positions are persistent file IDs, including those already referenced by the archive ledger.
     files: item.files.map(file => typeof file === 'string' ? file : ''),
+    ...(Array.isArray(item.cloudDocuments) ? { cloudDocuments: item.cloudDocuments.flatMap(row => {
+      const document = cloudDocumentResultSchema.safeParse(row)
+      return document.success ? [document.data] : []
+    }) } : {}),
     ...(Array.isArray(item.conversationFileDeliveries) ? { conversationFileDeliveries: item.conversationFileDeliveries.flatMap(row => {
       if (!row || typeof row.runId !== 'string' || !row.runId || (row.callId !== undefined && (typeof row.callId !== 'string' || !row.callId))) return []
       const indexes = Array.isArray(row.fileIndexes) ? row.fileIndexes.filter(i => Number.isSafeInteger(i) && i >= 0 && typeof item.files![i] === 'string' && !!item.files![i]) : []

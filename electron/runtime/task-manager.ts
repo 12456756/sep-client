@@ -59,6 +59,7 @@ type Task = ClientTask
 function cloneTask(task: Task): Task {
   return { ...task,
     ...(task.conversationFileDeliveries ? { conversationFileDeliveries: structuredClone(task.conversationFileDeliveries) } : {}),
+    ...(task.cloudDocuments ? { cloudDocuments: task.cloudDocuments.map(document => ({ ...document })) } : {}),
     ...(task.scheduledOrigin ? { scheduledOrigin: { ...task.scheduledOrigin } } : {}),
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
@@ -653,6 +654,22 @@ export class TaskManager {
       nextTask.logs.push({ timestamp: Date.now(), message: `生成文件: ${filePath}`, level: 'info' })
       changed = true
     }, generation)
+    if (changed) this.notifyTaskUpdate(taskId)
+  }
+
+  async addCloudDocument(taskId: string, document: import('../../src/shared/cloud-document-result').CloudDocumentResult,
+    runId: string, signal: AbortSignal): Promise<void> {
+    let changed = false
+    await this.commit(nextTasks => {
+      signal.throwIfAborted()
+      const task = nextTasks.get(taskId)
+      if (task?.activeRunId !== runId) return
+      const previous = task.cloudDocuments ?? []
+      const index = previous.findIndex(item => item.provider === document.provider && item.fileId === document.fileId)
+      if (index >= 0 && previous[index].name === document.name && previous[index].url === document.url) return
+      task.cloudDocuments = index < 0 ? [...previous, { ...document }] : previous.map((item, i) => i === index ? { ...document } : item)
+      changed = true
+    }, this.generation)
     if (changed) this.notifyTaskUpdate(taskId)
   }
 

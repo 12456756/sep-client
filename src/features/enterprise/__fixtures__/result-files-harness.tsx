@@ -22,8 +22,9 @@ export function ResultFilesHarness() {
   const search = new URLSearchParams(window.location.search)
   const replay = search.get('replay')
   const empty = search.has('empty')
+  const cloud = search.has('cloud')
   const localVideo = search.has('local-video')
-  const conversation = search.has('conversation') || replay !== null || empty || localVideo
+  const conversation = search.has('conversation') || replay !== null || empty || cloud || localVideo
   const work: WorkItem = {
     id: 'results-test', title: '商品主图与展示视频', goal: '制作商品主图与展示视频', kind: 'flow',
     workType: { state: 'resolved', kind: 'arrangement' }, status: 'completed', progress: 100,
@@ -33,9 +34,10 @@ export function ResultFilesHarness() {
     stopReason: null, workDir: null,
     arrangementExecution: { activeRunId: null, status: 'completed', updatedAt: 2, nodes: [] },
   }
-  const item: WorkItem = conversation ? { ...work, id: replay ? `conversation-replay-${replay}` : empty ? 'conversation-empty' : localVideo ? 'conversation-local-video-test' : 'conversation-test', kind: 'conversation',
+  const item: WorkItem = conversation ? { ...work, id: replay ? `conversation-replay-${replay}` : empty || cloud ? 'conversation-empty' : localVideo ? 'conversation-local-video-test' : 'conversation-test', kind: 'conversation',
     ...(replay ? { status: 'failed', stopReason: '工作运行失败，请重试' } as const : {}),
     workType: { state: 'resolved', kind: 'conversation' }, deliverables: [], arrangementExecution: undefined,
+    ...(cloud ? { cloudDocuments: [{ provider: 'kdocs' as const, fileId: 'pdf-1', name: '测试文档.pdf', url: 'https://kdocs.cn/l/Pdf1' }] } : {}),
     ...(localVideo ? {
       deliverables: [{ id: 'conversation-local-video-test-file-0', name: 'local-edit.mp4', format: 'mp4', path: 'local-edit.mp4', note: '' }],
       messages: [{ id: 'local-video-reply', role: 'employee', runId: 'local-video-run', content: '本地剪辑已保存。', createdAt: 2 }],
