@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { z } from 'zod'
 import { useFeedback } from './feedback/FeedbackProvider'
-import { approvalBrowserOrigin, isBrowserHandoffRequest, isDetectedBrowserHandoff, OFFICE_TOOL_NAME, toolApprovalSummarySchema, toolApprovalTimeoutMs } from '../shared/tool-approval'
+import { approvalBrowserOrigin, isBrowserHandoffRequest, isDetectedBrowserHandoff, OFFICE_TOOL_NAME, toolApprovalSummaryMessage, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import type { ToolAuthorizationRequest } from '../shared/types'
-import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatScheduleLocalTime, formatScheduleReceiptTime } from '../shared/scheduled-creation'
+import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatScheduleLocalTime } from '../shared/scheduled-creation'
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
-import { DELETE_SCHEDULED_TASK_TOOL, scheduleActionApprovalSchema, scheduleManagementApprovalSchema, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
+import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../shared/scheduled-management'
+import { scheduleCronLabel, scheduleManagementApprovalMessage } from '../shared/schedule-approval-message'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 import { MEDIA_QUOTE_CONFIRMATION, mediaQuoteConfirmation, quotePrompt } from '../shared/media-quote-confirmation'
@@ -85,56 +86,6 @@ const messages: Readonly<Record<string, string>> = {
   mcp__playwright__browser_save_assets: '允许将当前网页已加载的素材保存到本对话的成果目录？',
 }
 
-function approvalSummaryMessage(request: ToolApprovalRequest): string | undefined {
-  if (request.registeredTool !== true) return undefined
-  const parsed = toolApprovalSummarySchema.safeParse(request.summary)
-  if (!parsed.success) return undefined
-  const summary = parsed.data
-  switch (summary.kind) {
-    case 'office': {
-      if (request.toolName !== OFFICE_TOOL_NAME) return undefined
-      const files = summary.files.map(name => `「${name}」`).join('、') + (summary.additionalFiles ? '等文件' : '')
-      if (summary.operation === 'import-doc') return `允许用本机 Microsoft Word 打开旧版 Word 文件并创建编辑副本 ${files}？仅在信任文件来源时允许。原文件不会被覆盖。`
-      if (summary.operation === 'export-doc') return `允许用本机 Microsoft Word 生成 Word 97–2003 文件 ${files}？原文件不会被覆盖。`
-      if (summary.operation === 'write') return `允许 OfficeCLI 写入 ${files}？如果目标文件已存在，原有内容可能被覆盖。`
-      return `允许 OfficeCLI ${summary.operation === 'batch' ? '批量修改' : '修改'} ${files}？更改将写入所列目标。`
-    }
-    case 'browser-navigate':
-      if (request.toolName === 'mcp__playwright__browser_navigate') {
-        return summary.origin ? `允许打开网页？目标站点：${summary.origin}` : messages[request.toolName]
-      }
-      break
-    case 'browser-snapshot':
-      if (request.toolName === 'mcp__playwright__browser_snapshot') {
-        return summary.savesFile ? '允许读取当前网页内容并将快照保存为文件？' : messages[request.toolName]
-      }
-      break
-    case 'browser-click':
-      if (request.toolName === 'mcp__playwright__browser_click') return messages[request.toolName]
-      break
-    case 'browser-save-assets':
-      if (request.toolName === 'mcp__playwright__browser_save_assets') return messages[request.toolName]
-      break
-    case 'dingtalk-message':
-      if (request.toolName === 'dingtalk_execute') {
-        return `发送钉钉消息？\n${summary.targetType === 'person' ? '收件人' : '目标群'}：${summary.target}\n\n正文：\n${summary.body}`
-      }
-      break
-  }
-}
-
-function scheduleRecurrenceLabel(expression: string): string {
-  const [minute, hour, day, month, weekday] = expression.trim().split(/\s+/)
-  if (day === '*' && month === '*' && weekday === '*') {
-    if (minute === '*' && hour === '*') return '每分钟'
-    if (minute !== undefined && /^(?:[0-5]?\d)$/.test(minute)) {
-      if (hour === '*') return `每小时第 ${Number(minute)} 分钟`
-      if (hour !== undefined && /^(?:[01]?\d|2[0-3])$/.test(hour)) return `每天 ${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
-    }
-  }
-  return `自定义（Cron：${expression}）`
-}
-
 /** The main process owns the deadline; queueing never restarts its approval budget. */
 export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseScheduleTime }: Props) {
   const feedback = useFeedback()
@@ -207,7 +158,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         factsTitle: '执行安排', detailsTitle: '完整执行说明', sections,
         facts: [
           { label: recurrence ? '预计首次执行' : '计划执行时间', value: formatScheduleLocalTime(firstRunAt, timezone) },
-          { label: '重复规则', value: recurrence ? scheduleRecurrenceLabel(recurrence) : '仅执行一次' },
+          { label: '重复规则', value: recurrence ? scheduleCronLabel(recurrence) : '仅执行一次' },
           { label: '时区', value: timezone === 'Asia/Shanghai' ? '北京时间（UTC+8）' : timezone },
           ...(executor ? [{ label: '执行方式', value: executor }] : []),
           ...(fullFileAccess ? [{ label: '文件权限', value: '完全访问（每次运行均可读写工作区外受支持的本机文件）' }] : []),
@@ -216,29 +167,10 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
         ],
       }
     }
-    const updatingSchedule = toolName === UPDATE_SCHEDULED_TASK_TOOL
-    const deletingSchedule = toolName === DELETE_SCHEDULED_TASK_TOOL
-    const scheduleAction = SCHEDULE_MANAGEMENT_TOOLS.some(name => name === toolName) && !SCHEDULE_READ_TOOLS.has(toolName)
-      ? scheduleActionApprovalSchema.safeParse(request.input) : undefined
-    if (scheduleAction?.success) message = scheduleAction.data.message
-    else if (updatingSchedule || deletingSchedule) {
-      const parsed = scheduleManagementApprovalSchema.safeParse(request.input)
-      if (!parsed.success || (updatingSchedule && !parsed.data.newTitle && !parsed.data.newTime && !parsed.data.newGoal)) { settle(false); return }
-      const { title, nextRunAt, timezone, enabled, newTitle, newTime, newGoal, delivery } = parsed.data
-      const currentTime = nextRunAt ? `\n当前下次执行：${formatScheduleReceiptTime(nextRunAt, timezone)}。` : ''
-      if (deletingSchedule) message = `删除定时任务「${title}」？${currentTime}\n\n删除后不再触发，保留历史执行记录和产出文件。`
-      else {
-        message = `修改定时任务「${title}」？${currentTime}`
-        if (newTitle) message += `\n新名称：${newTitle}`
-        if (newTime) {
-          message += `\n${enabled ? '更新后下次执行' : '新的计划时间'}：${formatScheduleReceiptTime(newTime.firstRunAt, timezone)}。`
-          message += `\n${newTime.recurrence.frequency === 'cron' ? `重复规则：${scheduleRecurrenceLabel(newTime.recurrence.expression)}。` : '仅执行一次。'}`
-        }
-        if (!enabled) message += '\n此任务当前未启用，修改不会启用它。'
-        if (delivery) message += `\n投递：${delivery}`
-        if (newGoal) message += `\n\n确认后将根据以下完整工作目标重新生成执行计划；生成失败则保留原任务。\n\n新工作目标：\n${newGoal}`
-      }
-    } else if (scheduleAction) { settle(false); return }
+    const managingSchedule = SCHEDULE_MANAGEMENT_TOOLS.some(name => name === toolName) && !SCHEDULE_READ_TOOLS.has(toolName)
+    const scheduleAction = managingSchedule ? scheduleManagementApprovalMessage(toolName, request.input) : undefined
+    if (managingSchedule && !scheduleAction) { settle(false); return }
+    if (scheduleAction) message = scheduleAction.message
     if (request.toolName === 'local_media_process' && input.success) {
       const labels = { trim: '裁剪', join: '拼接', compose: '合成视频', extract_audio: '提取音频', transcode: '转码',
         batch_transcode: '批量转码', frame: '提取视频帧', thumbnail_grid: '生成缩略图网格', gif: '导出 GIF', subtitle: '识别字幕' }
@@ -263,7 +195,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const officeCommand = input.success && request.toolName === OFFICE_TOOL_NAME ? input.data.command : null
     if (Array.isArray(officeCommand) && officeCommand[0] === 'import-doc') message = '允许用本机 Microsoft Word 打开这个旧版 Word 文件并创建编辑副本？仅在信任文件来源时允许。原文件不会被覆盖。'
     if (Array.isArray(officeCommand) && officeCommand[0] === 'export-doc') message = '允许用本机 Microsoft Word 生成一个新的 Word 97–2003 文件？原文件不会被覆盖。'
-    const summaryMessage = approvalSummaryMessage(request)
+    const summaryMessage = toolApprovalSummaryMessage(request)
     message = summaryMessage ?? message
     if (browserHandoff) message = '浏览器窗口已打开，请完成登录、扫码或验证，再点击“已完成，继续”。员工将在原页面继续操作。请在 3 分钟内完成；取消或超时会关闭此浏览器会话。'
     if (detectedHandoff) message = '请在浏览器中完成登录或验证。检测到完成后会自动继续；若未自动继续，可点击“已完成，继续”。本轮读取接管后同一标签页、同一站点的网页快照无需再确认，不包括保存文件或提交操作。请在 3 分钟内完成。'
@@ -282,7 +214,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       key: `approval:${request.requestId ?? request.timestamp ?? deadline}`,
       message: scheduleTitle ?? message,
       ...(review ? { title: '创建并启用定时任务？', review } : {}),
-      actionLabel: sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.success ? scheduleAction.data.label : updatingSchedule ? '保存修改' : deletingSchedule ? '删除' : browserHandoff ? '已完成，继续' : '允许',
+      actionLabel: sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.label ?? (browserHandoff ? '已完成，继续' : '允许'),
       ...mediaPrompt,
       ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
         reviseScheduleTime = true

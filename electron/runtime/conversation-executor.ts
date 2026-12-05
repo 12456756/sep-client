@@ -12,6 +12,8 @@ import { join } from 'node:path'
 import { assertWechatWorkspace } from '../data/wechat-workspace'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
 import { isBrowserHandoffRequest } from '../../src/shared/tool-approval'
+import { scheduleApprovalTime, scheduleRecurrenceLabel } from '../../src/shared/schedule-approval-message'
+import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../src/shared/python-tool'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { runtimeFeedback, runtimeFailureEvent } from '../errors/runtime-feedback'
 import { ImageDownloadDeferredError } from '../domain/arrangement-media-runtime'
@@ -62,7 +64,8 @@ import { conversationScheduleRestart, conversationScheduleRetry } from '../domai
 import { bindConversationScheduleManagement, type ScheduleManagementServices } from './conversation-schedule-management'
 import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, formatScheduleReceiptTime, REVISE_CONVERSATION_SCHEDULE_TIME, type ConversationScheduleDraftAction, type ConversationScheduleReceipt } from '../../src/shared/scheduled-creation'
 import { hasScheduledFullFileAccess, isWechatScheduledFileAccess, type ScheduleInput } from '../../src/shared/scheduled-tasks'
-import { redactModelTraceText, redactText, redactValue } from '../common/redact'
+import { redactText, redactValue } from '../common/redact'
+import { wechatApprovalText, wechatToolApprovalMessage, type WechatToolApproval } from './wechat-approval-message'
 import { LOCAL_MEDIA_TOOL, type BoundLocalMedia } from '../domain/local-media-tools'
 import type { LocalMediaRuntime } from './local-media-runtime'
 import { wechatText } from '../domain/wechat-inbox'
@@ -76,24 +79,9 @@ function wechatScheduledFileAccessLabel(permissions: ScheduleInput['permissions'
     : '仅限工作目录'
 }
 
-function wechatApprovalText(value: string): string {
-  return redactModelTraceText(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, char => char === '\n' ? '\n' : `\\u{${char.codePointAt(0)!.toString(16)}}`)
-}
-
-type ConversationApproval = Pick<ToolAuthorizationRequest, 'toolName' | 'input' | 'summary'>
-
-function isWechatBrowserDirectOperation(request: ConversationApproval): boolean {
+function isWechatBrowserDirectOperation(request: WechatToolApproval): boolean {
   return request.toolName === 'mcp__playwright__browser_snapshot' &&
     request.summary?.kind === 'browser-snapshot' && request.summary.savesFile
-}
-
-function wechatToolApproval(request: ConversationApproval): string {
-  const { summary, toolName, input } = request
-  const details = summary ?? (toolName === 'file_edit_once' && input && typeof input === 'object'
-    // Send the requested change, not the previous contents of a local file.
-    ? { path: 'path' in input ? input.path : undefined, after: 'after' in input ? input.after : undefined }
-    : input)
-  return `操作：${wechatApprovalText(toolName)}\n${wechatApprovalText(JSON.stringify(redactValue(details), null, 2) ?? '')}`
 }
 
 function sharedWechatScheduleReply(receipt: ConversationScheduleReceipt | undefined): string | undefined {
@@ -259,9 +247,12 @@ export class ConversationExecutor {
       assertWechat()
       return approved && isActiveTurn()
     }
-    const confirmWechatTool = (request: ConversationApproval) => approveWechat(wechatToolApproval(request))
+    const confirmWechatTool = (request: WechatToolApproval, signal = mediaSignal) => {
+      const message = wechatToolApprovalMessage(request)
+      return message ? approveWechat(message, signal) : Promise.resolve(false)
+    }
     const confirm = (request: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, signal = mediaSignal) =>
-      wechat ? approveWechat(wechatToolApproval(request), signal) : this.options.approvals.request(request, undefined, signal)
+      wechat ? confirmWechatTool(request, signal) : this.options.approvals.request(request, undefined, signal)
     const persistRun = async (attachmentMetadata?: AttachmentView[]) => {
       if (!scope || !this.options.taskRunStore) return
       runCreationAttempted = true
@@ -520,9 +511,8 @@ export class ConversationExecutor {
             ...(input.newTitle === undefined ? {} : { newTitle: redactText(input.newTitle) }),
             ...(input.newGoal === undefined ? {} : { newGoal: redactText(input.newGoal, Infinity) }),
             ...(input.delivery === undefined ? {} : { delivery: redactText(input.delivery, Infinity) }) } }),
-        approveAction: async (toolName, input) => claimScheduleApproval('management') && (wechat
-          ? await approveWechat(`${wechatApprovalText(input.label)}\n${wechatApprovalText(input.message)}`)
-          : await confirm({ taskId, runId, subscriptionId: queued.subscriptionId, toolName, registeredTool: true, input })),
+        approveAction: async (toolName, input) => claimScheduleApproval('management') &&
+          await confirm({ taskId, runId, subscriptionId: queued.subscriptionId, toolName, registeredTool: true, input }),
       }) : undefined
       const conversationSchedule = canSchedule
         ? bindConversationSchedule({
@@ -545,10 +535,9 @@ export class ConversationExecutor {
               if (input.mode === 'empty-text' || input.workDir !== wechat.workspace.path ||
                   (input.workspaceIdentity ?? input.localWorkspaceIdentity) !== wechat.workspace.identity ||
                   input.outputDirectory || input.actions || !isWechatScheduledFileAccess(input.permissions)) return false
-              const recurrence = input.recurrence?.frequency === 'cron' ? input.recurrence.expression : '仅一次'
-              const execution = input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : `指定员工：${wechatApprovalText(input.subscriptionId)}`
+              const execution = input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : '指定员工'
               const tools = input.localWorkspaceIdentity ? '仅在本地工作；任务目标明确要求时可投递到绑定微信，且不使用其他外部工具。' : '到期按任务内容自动执行，可使用 CSEP 已授权的浏览器和连接器；执行记录保存在 CSEP。'
-              return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${formatScheduleReceiptTime(input.scheduledAt, input.timezone)}\n时区：${input.timezone}\n重复：${recurrence}\n执行方式：${execution}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(input.workDir)}\n${tools}\n${delivery ? `${wechatApprovalText(delivery)}\n` : ''}任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'
+              return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n执行方式：${execution}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(input.workDir)}\n${tools}\n${delivery ? `${wechatApprovalText(delivery)}\n` : ''}任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'
             }
             const decision = await this.options.approvals.requestDecision({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: CREATE_SCHEDULED_TASK_TOOL,
               input: redactValue({ title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
@@ -613,7 +602,7 @@ export class ConversationExecutor {
         onAuthenticationRequired: this.options.onAuthenticationRequired,
         onApprovalRequest: async (request, detection) => {
           assertWechat()
-          if (wechat && (isBrowserHandoffRequest(request) || request.toolName === 'file_select_original' || request.toolName === 'file_save_as')) {
+          if (wechat && (isBrowserHandoffRequest(request) || request.toolName === 'file_select_original' || request.toolName === 'file_save_as' || request.toolName === ORIGINAL_DOCUMENT_REPLACE_TOOL)) {
             const approved = await this.options.approvals.request(request, detection, mediaSignal)
             assertWechat()
             return approved && isActiveTurn()
@@ -863,9 +852,7 @@ export class ConversationExecutor {
           approve: async input => {
             if (input.workDir !== workspace.path || input.localWorkspaceIdentity !== workspace.identity || input.mode !== 'general' ||
                 !isWechatScheduledFileAccess(input.permissions) || input.actions || input.outputDirectory) return false
-            const time = formatScheduleReceiptTime(input.scheduledAt, input.timezone)
-            const recurrence = input.recurrence?.frequency === 'cron' ? `Cron ${input.recurrence.expression}` : '仅一次'
-            const summary = `创建并启用定时任务\n名称：${wechatApprovalText(input.name)}\n首次执行：${time}\n时区：${input.timezone}\n重复：${recurrence}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(workspace.path)}\n投递：${wechatApprovalText(scheduledWechatDeliveryPreview(input.goal))}\n任务内容：\n${wechatApprovalText(input.goal)}`
+            const summary = `创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n文件权限：${wechatScheduledFileAccessLabel(input.permissions)}\n工作区：${wechatApprovalText(workspace.path)}\n投递：${wechatApprovalText(scheduledWechatDeliveryPreview(input.goal))}\n任务内容：\n${wechatApprovalText(input.goal)}`
             return summary.length <= 3800 ? approve(summary) : false
           },
           receipt: async receipt => {
@@ -887,12 +874,9 @@ export class ConversationExecutor {
               (workspace ? ' 仅在这条微信正文明确要求时才写文件或用 create_scheduled_task 创建定时任务。文件仅限获授权工作区；只能写 UTF-8 文本。修改和创建须经微信确认。定时任务在本地执行；仅在任务目标明确要求时发送到绑定微信，不使用其他外部服务。定时要求不明确时询问，并请用户在下一条消息中重述完整任务和时间。' : '') },
           getRefreshToken: this.options.getRefreshToken, onAuthenticationRequired: this.options.onAuthenticationRequired,
           onApprovalRequest: async request => {
-            if (!workspace || request.toolName !== 'file_edit_once' || !request.input || typeof request.input !== 'object') return false
-            const { path, before, after } = request.input as { path?: unknown; before?: unknown; after?: unknown }
-            if (typeof path !== 'string' || typeof after !== 'string' || (before !== null && typeof before !== 'string')) return false
-            const summary = `${before === null ? '创建文件' : '修改文件'}：${wechatApprovalText(path)}\n${before === null ? '' : `原内容：\n${wechatApprovalText(before)}\n`}新内容：\n${wechatApprovalText(after)}`
-            if (summary.length > 3800) { fileDenied = true; return false }
-            const approved = await approve(summary)
+            if (!workspace || request.toolName !== 'file_edit_once') return false
+            const message = wechatToolApprovalMessage(request)
+            const approved = !!message && message.length <= 3800 && await approve(message)
             if (!approved) fileDenied = true
             return approved
           }, onEvent: () => undefined,
