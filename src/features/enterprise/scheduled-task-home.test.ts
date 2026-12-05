@@ -4,6 +4,7 @@ import * as assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { authorizedScheduledModels, automaticPlanningSelection, emptyScheduledTaskDraft, SCHEDULE_EXAMPLES } from './scheduled-task-home'
+import { defaultScheduledPermissions } from '../../shared/scheduled-tasks'
 
 const employees = [
   { id: 'first', assignedToMe: true, availability: 'ready' as const, allowedModels: ['model-a', 'shared'] },
@@ -41,11 +42,11 @@ test('scheduled automatic mode prefers a saved default and finds an employee aut
   assert.deepEqual(automaticPlanningSelection(employees, '', 'second', 'revoked'), { subscriptionId: 'second', modelId: 'model-b' })
 })
 
-test('home drafts start without execution authority or a guessed employee and do not share mutable settings', () => {
+test('home drafts default to full file access without a guessed employee or shared mutable settings', () => {
   const first = emptyScheduledTaskDraft(), second = emptyScheduledTaskDraft()
-  assert.deepEqual(first, { goal: '', mode: 'general', subscriptionId: '', settings: { workDir: '', modelId: '', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, knowledge: { mode: 'none', knowledgeBaseIds: [] } } })
-  first.settings.permissions.approvalMode = 'auto-approve'
-  assert.equal(second.settings.permissions.approvalMode, 'confirm-each')
+  assert.deepEqual(first, { goal: '', mode: 'general', subscriptionId: '', settings: { workDir: '', modelId: '', permissions: { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true }, knowledge: { mode: 'none', knowledgeBaseIds: [] } } })
+  first.settings.permissions.approvalMode = 'confirm-each'
+  assert.equal(second.settings.permissions.approvalMode, 'auto-approve')
 })
 
 test('new editor defaults to the general assistant, hides the picker for orchestration, and preserves old local actions', async () => {
@@ -64,6 +65,7 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     assert.ok(modes)
     assert.deepEqual([...modes.matchAll(/<option value="([^"]+)"[^>]*>/g)].map(match => match[1]), ['employee', 'auto'])
     assert.match(fresh, /title="通用助手" aria-label="执行员工"/)
+    assert.match(fresh, /<option value="full-local" selected="">完全访问（本机文件）<\/option>/)
     assert.doesNotMatch(fresh, /scheduled-filename-mode/)
     const auto = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, initialDraft: { ...emptyScheduledTaskDraft(), mode: 'auto' } }))
     assert.doesNotMatch(auto, /aria-label="执行员工"/)
@@ -77,8 +79,17 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     assert.match(existing, /title="通用助手" aria-label="执行员工"/)
     assert.match(existing, /id="scheduled-goal"[^>]*>[^<]*existing\.txt/)
     assert.match(existing, /空白文本本地动作已停用/)
+    assert.match(existing, /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
     const generalInput = { mode: 'general', name: 'Report', goal: 'Create a report', workDir: 'C:/work', scheduledAt, timezone: 'Asia/Shanghai', modelId: 'model-a', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } } as const
     const generalDefinition = { id: 'general', revision: 1, enabled: false, deleted: false, plan: null, planInputKey: null, nextRunAt: null, createdAt: 1, updatedAt: 1 }
+    for (const binding of ['workspaceIdentity', 'localWorkspaceIdentity'] as const) {
+      const renderWechat = (permissions: typeof generalInput.permissions | typeof defaultScheduledPermissions) =>
+        renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
+          ...generalDefinition, input: { ...generalInput, [binding]: '1:2:3', permissions },
+        } }))
+      assert.match(renderWechat(generalInput.permissions), /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
+      assert.match(renderWechat(defaultScheduledPermissions), /<option value="full-local" selected="">完全访问（本机文件）<\/option>/)
+    }
     const renderSchedule = (expression: string) => renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression, description: expression } },
     } }))

@@ -2,12 +2,12 @@ import { useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
-import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduledClientImagesMissing, scheduledClientImagesSchema, scheduledGeneralUnavailable } from '../../../shared/scheduled-tasks'
+import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduledClientImagesMissing, scheduledClientImagesSchema, scheduledGeneralUnavailable } from '../../../shared/scheduled-tasks'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import { scheduledSaveTarget, type ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { initialTiming, timingConfiguration } from '../../../features/enterprise/scheduled-time-form'
 import { defaultRunSettings, type RunSettings } from '../../../features/enterprise/run-settings'
-import { authorizedScheduledModels, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
+import { authorizedScheduledModels, scheduledPermissionsForPreset, type ScheduledTaskDraft } from '../../../features/enterprise/scheduled-task-home'
 import { useModelPreference } from '../../workspace/model-preference-scope'
 import { resolveTaskModel } from '../../../shared/model-preferences'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
@@ -50,7 +50,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
   const [mode, setMode] = useState<ScheduledTaskDraft['mode']>(original && original.input.mode !== 'empty-text' ? original.input.mode ?? 'employee' : prefill?.mode === 'employee' || prefill?.mode === 'auto' ? prefill.mode : 'general')
   const [employeeId, setEmployeeId] = useState(original?.input.subscriptionId ?? prefill?.subscriptionId ?? '')
   const [timing, setTiming] = useState(() => initialTiming(original?.input))
-  const [draftSettings, setSettings] = useState<RunSettings>(() => ({ ...defaultRunSettings(), workDir: original?.input.workDir ?? prefill?.settings.workDir ?? '', modelId: original?.input.modelId ?? prefill?.settings.modelId ?? '', permissions: original?.input.permissions ?? prefill?.settings.permissions ?? { preset: 'workspace-edit', approvalMode: 'confirm-each' } }))
+  const [draftSettings, setSettings] = useState<RunSettings>(() => ({ ...defaultRunSettings(), workDir: original?.input.workDir ?? prefill?.settings.workDir ?? '', modelId: original?.input.modelId ?? prefill?.settings.modelId ?? '', permissions: scheduledPermissionsForPreset(original ? (hasScheduledFullFileAccess(original.input.permissions) ? 'full-local' : 'workspace-edit') : prefill?.settings.permissions.preset ?? 'full-local') }))
   const [error, setError] = useState<string | null>(null)
   const [outputDirectory, setOutputDirectory] = useState(original?.input.outputDirectory?.path ?? '')
   const employee = workspace.myEmployees.find(item => item.id === employeeId)
@@ -80,7 +80,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     if (requiresImageCounts && !clientImages) { setError(scheduledClientImagesMissing); return }
     if (clientImages && !scheduledClientImagesSchema.safeParse(clientImages).success) { setError('客户端图片交付总数不得超过 32 张。'); return }
     if (!clientImages && original?.input.clientImages && goal.trim() === original.input.goal) { setError('取消客户端图片交付时，请同时修改工作目标。'); return }
-    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
+    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), permissions: scheduledPermissionsForPreset(settings.permissions.preset), modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
     if (!input.success) { setError('请检查标题、工作目录、执行设置和时间。'); return }
     submitting.current = true
     try {

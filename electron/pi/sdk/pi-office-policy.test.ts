@@ -92,6 +92,19 @@ describe('Office command policy', () => {
     await writeFile(destination, 'keep')
     assert.match(evaluateOfficeCommand(command, local).reason ?? '', /already exists/)
   })
+  it('reads an external Office document with an unattended local grant but does not enable Office mutations', async t => {
+    const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))
+    const source = join(f.root, 'source.docx')
+    await writeFile(source, 'document')
+    const read = { command: ['get', source, '/body', '--json'] }
+    const workspace = { ...f.policy, allowedPaths: [], fileAccess: 'workspace' as const, unattended: true }
+    const local = { ...workspace, fileAccess: 'local' as const }
+    assert.equal(evaluateOfficeCommand(read, workspace).allowed, false)
+    assert.equal(evaluateOfficeCommand(read, local).allowed, true)
+    assert.equal(evaluateOfficeCommand(read, local).requiresApproval, false)
+    assert.equal(evaluateOfficeCommand(read, { ...local, deniedPaths: [source] }).allowed, false)
+    assert.equal(evaluateOfficeCommand({ command: ['set', source, '/body', '--prop', 'text=changed'] }, local).allowed, false)
+  })
   it('defaults bare Office publication paths to the task output directory without changing existing inputs', async t => {
     const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))
     const relativePath = 'results/task'

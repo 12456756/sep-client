@@ -111,6 +111,22 @@ export function mentionsCountedScheduledClientImages(text: string): boolean {
       /(?:客户端(?:的)?\s*(?:生图|生成|编辑|图像生成|图片生成|保存(?:并)?交付)|\bmedia_generate_image\b)/u.test(sentence)
   })
 }
+const scheduledPermissionsSchema = z.object({ preset: z.enum(['workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']),
+  unattendedFileAccess: z.literal(true).optional(),
+}).strict().refine(value => !value.unattendedFileAccess || (value.preset === 'full-local' && value.approvalMode === 'auto-approve'))
+type ScheduledPermissions = z.infer<typeof scheduledPermissionsSchema>
+
+export const workspaceScheduledPermissions = { preset: 'workspace-edit', approvalMode: 'confirm-each' } as const
+export const defaultScheduledPermissions = { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true } as const
+
+export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): boolean {
+  return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
+}
+
+export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): boolean {
+  return hasScheduledFullFileAccess(permissions) || (permissions.preset === 'workspace-edit' && permissions.approvalMode === 'confirm-each')
+}
+
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
@@ -125,7 +141,7 @@ const scheduleBaseSchema = z.object({
   timezone: z.string().min(1).max(128).refine(value => {
     try { new Intl.DateTimeFormat('en', { timeZone: value }); return true } catch { return false }
   }),
-  permissions: z.object({ preset: z.enum(['workspace-edit', 'full-local']), approvalMode: z.enum(['confirm-each', 'auto-approve']) }).strict(),
+  permissions: scheduledPermissionsSchema,
   actions: scheduledActionsSchema.optional(),
   // Legacy field: accepted for persisted schedules but no longer used for authorization.
   wechatDelivery: z.boolean().optional(),
@@ -147,8 +163,8 @@ export const scheduleInputSchema = z.union([
     context.addIssue({ code: 'custom', path: ['workspaceIdentity'], message: '工作区授权不能同时使用两种模式' })
   }
   if (input.localWorkspaceIdentity && (input.mode !== 'general' || input.actions || input.outputDirectory ||
-      input.permissions.preset !== 'workspace-edit' || input.permissions.approvalMode !== 'confirm-each')) {
-    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '微信定时任务仅限本地工作区' })
+      !isWechatScheduledFileAccess(input.permissions))) {
+    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '独立微信定时任务只能使用通用助手，不支持另设产出目录或附加动作' })
   }
   if (input.recurrence?.frequency !== 'cron') return
   try {

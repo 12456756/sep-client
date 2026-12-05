@@ -22,10 +22,11 @@ export function runtimeOriginalFiles(policy: TaskToolPolicy | undefined, attachm
 export function runtimeFileToolPolicy(
   saved: EffectiveTaskPermissionPolicy | undefined,
   workspaceDir: string,
-  options: { fullFileAccess?: boolean; unattended?: boolean; scheduledImageGeneration?: boolean; applicationDataRoot?: string } = {},
+  options: { fullFileAccess?: boolean; unattended?: boolean; scheduledFullFileAccess?: boolean; scheduledImageGeneration?: boolean; applicationDataRoot?: string;
+    scheduledPublicationDirectory?: string } = {},
 ): TaskToolPolicy {
   const readOnly = saved?.preset === 'read-only'
-  const local = !readOnly && saved?.preset === 'full-local' && options.fullFileAccess === true && !options.unattended
+  const local = saved?.preset === 'full-local' && (options.unattended ? options.scheduledFullFileAccess === true : options.fullFileAccess === true)
   return {
     preset: readOnly ? 'read-only' : 'workspace-edit',
     allowedTools: [...new Set([
@@ -38,5 +39,6 @@ export function runtimeFileToolPolicy(
     deniedPaths: [...(saved?.deniedPaths ?? [])],
     commandPolicy: 'disabled', approvalMode: 'confirm-each', workspaceDir,
     fileAccess: local ? 'local' : 'workspace', unattended: options.unattended, applicationDataRoot: options.applicationDataRoot,
+    ...(options.unattended && local && options.scheduledPublicationDirectory ? { scheduledPublicationDirectory: options.scheduledPublicationDirectory } : {}),
   }
 }

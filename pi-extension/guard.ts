@@ -30,6 +30,7 @@ export interface ToolPolicy {
   workspaceDir: string
   fileAccess?: 'workspace' | 'local'
   unattended?: boolean
+  scheduledPublicationDirectory?: string
   allowExternalSaveAs?: boolean
   applicationDataRoot?: string
   /** Host-owned default for conversation outputs; this grants no additional access. */
@@ -186,11 +187,12 @@ export function managedFileWriteAccess(candidate: string, policy: ToolPolicy,
 ): { path: string; requiresApproval: boolean } | null {
   if (!policy.fileAccess || policy.preset === 'read-only' || !policy.allowedTools.includes(options?.tool ?? 'write') ||
       isManagedReadException(candidate, policy)) return null
-  const active = policy.unattended && policy.fileAccess === 'local' ? { ...policy, fileAccess: 'workspace' as const } : policy
-  const path = managedFilePath(candidate, active, true)
-  if (path) return { path, requiresApproval: !policy.unattended && active.fileAccess === 'workspace' && options?.confirmWorkspaceWrite === true }
-  if (!options?.allowSinglePathApproval || !externalEditCandidate(candidate, active)) return null
-  const external = managedFilePath(candidate, { ...active, fileAccess: 'local' }, true)
+  const path = managedFilePath(candidate, policy, true)
+  if (path && policy.scheduledPublicationDirectory && containsNativePath(policy.scheduledPublicationDirectory, path) &&
+      !containsNativePath(policy.workspaceDir, path)) return null
+  if (path) return { path, requiresApproval: !policy.unattended && policy.fileAccess === 'workspace' && options?.confirmWorkspaceWrite === true }
+  if (!options?.allowSinglePathApproval || !externalEditCandidate(candidate, policy)) return null
+  const external = managedFilePath(candidate, { ...policy, fileAccess: 'local' }, true)
   return external ? { path: external, requiresApproval: true } : null
 }
 

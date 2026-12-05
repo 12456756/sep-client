@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
+import { effectivePermissionPolicy } from '../../domain/arrangement-plan'
 import { managedFileTools } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
@@ -118,6 +119,39 @@ test('unattended writes reject existing files, even identical bytes, and report 
   await save('new.md', 'draft')
   await save('new.md', 'final')
   assert.equal(await readFile(join(workspaceDir, 'new.md'), 'utf8'), 'final')
+})
+
+test('authorized unattended local access can read and edit outside, without granting shell or overwriting workspace originals', async t => {
+  const { root, workspaceDir, config } = await fixture(t)
+  const saved = effectivePermissionPolicy({ preset: 'full-local', approvalMode: 'auto-approve' })
+  const workspaceOnly = runtimeFileToolPolicy(saved, workspaceDir, { unattended: true, fullFileAccess: true })
+  const policy = runtimeFileToolPolicy(saved, workspaceDir, { unattended: true, scheduledFullFileAccess: true })
+  const source = join(root, 'source.txt')
+  await writeFile(source, 'original')
+  assert.equal(evaluateToolCall('read', { path: source }, workspaceOnly).allowed, false)
+  assert.equal(evaluateToolCall('read', { path: source }, policy).allowed, true)
+  assert.equal(evaluateToolCall('bash', { command: 'echo hello' }, policy).allowed, false)
+  const secret = join(root, '.env')
+  await writeFile(secret, 'private')
+  assert.equal(evaluateToolCall('read', { path: secret }, policy).allowed, false)
+  config.toolPolicy = policy
+  config.authorizeTool = async () => assert.fail('unexpected approval')
+  const [read] = managedReadTools(config)
+  const result = await read.execute('read', { path: source }, undefined, undefined, {} as never)
+  assert.match(JSON.stringify(result.content), /original/)
+  const [, edit] = managedFileTools(config)
+  await edit.execute('edit', { path: source, edits: [{ oldText: 'original', newText: 'updated' }] }, undefined, undefined, {} as never)
+  assert.equal(await readFile(source, 'utf8'), 'updated')
+  await assert.rejects(write(config)(source, 'overwrite'), /同名文件已存在/)
+  await writeFile(join(workspaceDir, 'existing.txt'), 'keep')
+  await assert.rejects(edit.execute('edit', { path: 'existing.txt', edits: [{ oldText: 'keep', newText: 'changed' }] }, undefined, undefined, {} as never), /同名文件已存在/)
+  assert.equal(await readFile(join(workspaceDir, 'existing.txt'), 'utf8'), 'keep')
+  const publication = join(root, 'output')
+  await mkdir(publication)
+  const published = join(publication, 'report.txt')
+  config.toolPolicy = { ...policy, scheduledPublicationDirectory: publication }
+  assert.equal(evaluateToolCall('write', { path: published }, config.toolPolicy).allowed, false)
+  await assert.rejects(write(config)(published, 'bypass publication'), /access denied/)
 })
 
 test('scheduled text delivery resolves only the current node’s ID to its planned relative path', async t => {

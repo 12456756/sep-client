@@ -299,6 +299,7 @@ export interface WorkPlan {
   scheduledOrigin?: import('../../src/shared/scheduled-tasks').ScheduledOrigin & {
     wechatIntent?: import('../../src/shared/scheduled-wechat-delivery').ScheduledWechatIntent
     execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null; localOnly?: true
+    fullFileAccess?: true; publicationDirectory?: string
   }
   knowledge?: KnowledgeSelection
   id: string

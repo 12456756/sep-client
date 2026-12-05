@@ -23,6 +23,7 @@ import { createWechatChannel } from '../bootstrap/create-wechat-channel'
 import { WechatMediaStore } from '../data/wechat-media-store'
 import type { WechatJournal } from '../domain/wechat-inbox'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>) {
@@ -203,7 +204,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
       assert.equal(review.continuation, 'clock')
       const approved = await review.approve({ mode: 'general', modelId: 'model', name: '本地检查', goal: '生成检查清单',
         scheduledAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai', workDir: workspace.path, workspaceIdentity: workspace.identity,
-        permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } })
+        permissions: defaultScheduledPermissions })
       assert.equal(approved, true)
       return { status: 'created', id: 'schedule-id', title: '本地检查', nextRunAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai' }
     },
@@ -316,6 +317,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     await conversation.enqueueTextOnly(key('b'), '北京时间九点', controller.signal, undefined, workspace.revision)
     await waitFor(async () => (await read(key('b'))).state === 'completed' && !runtime.hasConversationRun(task.id))
     assert.match((await read(key('b')) as { text: string }).text, /已启用定时任务「本地检查」/)
+    assert.match(approvals[0]!, /文件权限：完全访问（每次运行均可读写工作区外受支持的本机文件）/u)
     assert.deepEqual(submitted, [text, '北京时间九点'])
     assert.equal(approvals.length, 1)
     assert.match(approvals[0]!, /生成检查清单/)

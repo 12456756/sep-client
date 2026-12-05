@@ -118,6 +118,7 @@ export const conversationScheduleApprovalSchema = z.object({
   title: z.string().min(1).max(160), goal: textSchema, timezone: timezoneSchema,
   firstRunAt: timestampSchema, recurrence: z.string().max(200).nullable(), executor: z.string().trim().min(1).max(300).optional(),
   clientImages: scheduledClientImagesSchema.optional(),
+  fullFileAccess: z.literal(true).optional(),
   delivery: z.string().max(4500).optional(),
 }).strict()
 export const conversationScheduleReceiptSchema = z.discriminatedUnion('status', [

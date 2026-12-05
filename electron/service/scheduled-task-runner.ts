@@ -1,5 +1,5 @@
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
-import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
+import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
 import type { TaskManager } from '../runtime/task-manager'
@@ -63,7 +63,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       if (workspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: workspaceIdentity })
     }
     guard()
-    if (run.input.permissions.preset === 'full-local') throw new ScheduledPathDeniedError()
+    const fullFileAccess = hasScheduledFullFileAccess(run.input.permissions)
+    if (run.input.permissions.preset === 'full-local' && !fullFileAccess) throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (run.input.actions?.length) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用，请把收件人和正文写入工作目标后重新启用。' })
     if (missingScheduledImageContract(run.input.goal, run.plan)) throw new ScheduledImageContractError()
@@ -142,6 +143,8 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
         ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),
         ...(localIdentity ? { localOnly: true as const } : {}),
+        ...(fullFileAccess && !template ? { fullFileAccess: true as const } : {}),
+        ...(run.input.outputDirectory ? { publicationDirectory: run.input.outputDirectory.path } : {}),
         ...(general ? { execution: 'general' } : {}) } }
     await this.options.workPlans.save(scope, plan)
     guard()

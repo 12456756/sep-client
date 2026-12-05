@@ -18,7 +18,8 @@ test('Windows path preflight distinguishes explicit file access from literal tex
     assert.equal(requestsRestrictedWindowsSchedulePath(restricted, goal), false, goal)
   }
   assert.equal(requestsRestrictedWindowsSchedulePath({ preset: 'full-local', approvalMode: 'confirm-each' }, '保存到 D:/out'), true)
-  assert.equal(requestsRestrictedWindowsSchedulePath({ preset: 'full-local', approvalMode: 'auto-approve' }, '保存到 D:/out'), false)
+  assert.equal(requestsRestrictedWindowsSchedulePath({ preset: 'full-local', approvalMode: 'auto-approve' }, '保存到 D:/out'), true)
+  assert.equal(requestsRestrictedWindowsSchedulePath({ preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true }, '读取 D:/Desktop/工作 的文档'), false)
 })
 
 test('a configured destination is recognized only in an exact output clause', () => {
@@ -233,8 +234,18 @@ test('schedule IPC input rejects unknown fields, relative paths and unsafe execu
   const input = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000,
     timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
   assert.equal(scheduleInputSchema.safeParse(input).success, true)
+  const full = { ...input, permissions: { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true } }
+  assert.equal(scheduleInputSchema.safeParse(full).success, true)
+  assert.equal(scheduleInputSchema.safeParse({ ...full, workspaceIdentity: '1:2:3' }).success, true)
+  assert.equal(scheduleInputSchema.safeParse({ ...full, localWorkspaceIdentity: '1:2:3' }).success, false)
+  const { subscriptionId: _subscriptionId, ...general } = full
+  const local = { ...general, mode: 'general', localWorkspaceIdentity: '1:2:3' }
+  assert.equal(scheduleInputSchema.safeParse(local).success, true)
+  assert.equal(scheduleInputSchema.safeParse({ ...local, workspaceIdentity: '1:2:3' }).success, false)
+  assert.equal(scheduleInputSchema.safeParse({ ...local, outputDirectory: { path: 'D:/other' } }).success, false)
   for (const patch of [{ workDir: './relative' }, { timezone: 'invalid/zone' }, { scheduledAt: NaN }, { refreshToken: 'never-persist' },
-    { subscriptionId: '../other' }, { permissions: { preset: 'read-only', approvalMode: 'auto-approve' } }]) {
+    { subscriptionId: '../other' }, { permissions: { preset: 'read-only', approvalMode: 'auto-approve' } },
+    { permissions: { ...full.permissions, approvalMode: 'confirm-each' } }, { permissions: { ...input.permissions, unattendedFileAccess: true } }]) {
     assert.equal(scheduleInputSchema.safeParse({ ...input, ...patch }).success, false)
   }
 })

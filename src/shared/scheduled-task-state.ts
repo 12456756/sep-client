@@ -1,4 +1,5 @@
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledRunStatus } from './scheduled-tasks'
+import { hasScheduledFullFileAccess } from './scheduled-tasks'
 
 export const scheduledTaskGroups = ['enabled', 'disabled', 'history'] as const
 export type ScheduledTaskGroup = typeof scheduledTaskGroups[number]
@@ -47,7 +48,8 @@ export function manualRetryRestriction(run: ScheduledOccurrence): string | undef
 }
 
 export function manualExecutionConfigRestriction(run: ScheduledOccurrence): string | undefined {
-  if (run.input.mode === 'empty-text' || run.input.actions?.length || run.input.permissions.preset === 'full-local') return scheduledRetryMessages.retiredConfig
+  if (run.input.mode === 'empty-text' || run.input.actions?.length ||
+      (run.input.permissions.preset === 'full-local' && !hasScheduledFullFileAccess(run.input.permissions))) return scheduledRetryMessages.retiredConfig
 }
 
 export function scheduledRunRecordedAt(run: Pick<ScheduledOccurrence, 'scheduledAt' | 'firstEligibleAt' | 'manualRetry'>): number {

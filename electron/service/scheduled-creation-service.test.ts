@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
 import type { ScheduledSnapshot, EmployeeWorkPlan, ModelScheduledInput } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import { scheduleInterpretationSchema, scheduledCreationSchema, type ScheduledCreationInterpreterInput, type ScheduledCreationRequest, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
 import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
@@ -420,7 +421,7 @@ test('a ready conversation proposal cannot omit explicit client image counts fro
   assert.equal(h.data.definitions.length, 0)
 })
 
-for (const localOnly of [true, false]) test(`WeChat schedule confirmation preserves the workspace grant (local-only: ${localOnly})`, async t => {
+for (const localOnly of [true, false]) for (const fullAccess of [true, false]) test(`WeChat confirmation preserves the workspace grant (local-only: ${localOnly}, full access: ${fullAccess})`, async t => {
   const temp = resolve(tmpdir())
   const root = await mkdtemp(join(temp, 'csep-wechat-schedule-'))
   assert.equal(dirname(resolve(root)), temp)
@@ -431,13 +432,15 @@ for (const localOnly of [true, false]) test(`WeChat schedule confirmation preser
   const h = harness('active-desktop-connection')
   t.after(() => h.stop())
   h.setInterpret(async () => localOnly ? { ...interpretation, task: { ...interpretation.task, execution: { mode: 'general', subscriptionId: null } } } : interpretation)
-  const submission = { ...request, workDir: location.path, message: localOnly ? '每天九点生成本地报告' : request.message }
+  const permissions = fullAccess ? defaultScheduledPermissions : request.permissions
+  const submission = { ...request, workDir: location.path, message: localOnly ? '每天九点生成本地报告' : request.message, permissions }
   const grant = localOnly ? 'localWorkspaceIdentity' : 'workspaceIdentity'
   const review = { signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00:00Z'), [grant]: location.identity }
   const receipt = await h.creation.submitConversation(submission, { ...review, approve: async input => {
     assert.equal(input[grant], location.identity)
     assert.equal(input.mode, localOnly ? 'general' : 'employee')
     assert.equal(input.workDir, location.path)
+    assert.deepEqual(input.permissions, permissions)
     assert.equal(h.data.definitions.length, 0)
     return true
   } })
@@ -448,6 +451,7 @@ for (const localOnly of [true, false]) test(`WeChat schedule confirmation preser
   const { localWorkspaceIdentity: _localIdentity, workspaceIdentity: _identity, ...desktopEdit } = original.input
   const edited = await h.schedules.edit(original.id, original.revision, { ...desktopEdit, name: 'Updated schedule' })
   assert.equal(edited.input[grant], location.identity)
+  assert.deepEqual(edited.input.permissions, permissions)
   await assert.rejects(h.schedules.edit(edited.id, edited.revision, { ...desktopEdit, workDir: root }), /不能切换/u)
   const denied = await h.creation.submitConversation({ ...submission, requestId: '33333333-3333-4333-8333-333333333333' }, { ...review, approve: async () => false })
   assert.equal(denied.status, 'cancelled')

@@ -17,7 +17,7 @@ const scheduledTextInput = z.object({ deliverableId: z.string().min(1).max(128),
 
 export function scheduledTextDeliveryEnabled(config: PiAgentSessionConfig): boolean {
   const policy = config.toolPolicy
-  return !config.disableTools && policy?.unattended === true && policy.fileAccess === 'workspace' &&
+  return !config.disableTools && policy?.unattended === true && !!policy.fileAccess &&
     policy.workspaceDir === config.workspaceDir && policy.allowedTools.includes('write') &&
     policy.preset !== 'read-only' && !!config.scheduledTextDeliverables?.length
 }
@@ -93,6 +93,8 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>, approvedExternalEdit = false, tool: 'write' | 'edit' = 'write') => {
     const { path, requiresApproval } = access(input, selected, tool)
     const bytes = textBytes(value)
+    // Keep unattended writes create-only unless explicitly editing a permitted external original.
+    const createOnly = policy.unattended && !(tool === 'edit' && policy.fileAccess === 'local' && !managedFilePath(path, { ...policy, fileAccess: 'workspace' }, true))
     const conflict = async (): Promise<never> => {
       await config.reportPolicyEvent?.('tool_call_blocked', { reason: 'scheduled-file-exists' })
       throw new Error('同名文件已存在，定时任务未覆盖。')
@@ -112,7 +114,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       return path
     }
     // Exclusive creation also catches files appearing after admission.
-    if (policy.unattended && !created.has(path)) {
+    if (createOnly && !created.has(path)) {
       if (expected) return conflict()
       if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be changed.')
       // Publish the in-flight creation before either tool can begin filesystem work.
@@ -137,7 +139,7 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       return path
     }
     const owned = created.get(path)
-    if (policy.unattended && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino)) return conflict()
+    if (createOnly && (selected || owned?.dev !== existing.info.dev || owned.ino !== existing.info.ino)) return conflict()
     const identical = existing.bytes.equals(bytes)
     if (identical && (!selected || expected)) return path
     if (!approvedExternalEdit && requiresApproval) {

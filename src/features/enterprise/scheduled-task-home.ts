@@ -2,6 +2,7 @@ import { defaultRunSettings, type RunSettings } from './run-settings'
 import type { SiliconEmployee } from './types'
 import { resolveTaskModel } from '../../shared/model-preferences'
 import type { ModelScheduledInput } from '../../shared/scheduled-tasks'
+import { defaultScheduledPermissions, workspaceScheduledPermissions } from '../../shared/scheduled-tasks'
 import type { ScheduledCreation } from '../../shared/scheduled-creation'
 
 export const scheduledCreationLabels: Record<ScheduledCreation['stage'], string> = {
@@ -17,7 +18,11 @@ export interface ScheduledTaskDraft {
 }
 
 export function emptyScheduledTaskDraft(): ScheduledTaskDraft {
-  return { goal: '', mode: 'general', subscriptionId: '', settings: { ...defaultRunSettings(), permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } } }
+  return { goal: '', mode: 'general', subscriptionId: '', settings: { ...defaultRunSettings(), permissions: { ...defaultScheduledPermissions } } }
+}
+
+export function scheduledPermissionsForPreset(preset: RunSettings['permissions']['preset']): ModelScheduledInput['permissions'] {
+  return { ...(preset === 'full-local' ? defaultScheduledPermissions : workspaceScheduledPermissions) }
 }
 
 export function authorizedScheduledModels(employees: ReadonlyArray<Pick<SiliconEmployee, 'assignedToMe' | 'availability' | 'allowedModels'>>): string[] {

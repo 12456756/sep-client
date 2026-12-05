@@ -99,17 +99,16 @@ export function evaluateOfficeCommand(input: unknown, policy: ToolPolicy): Offic
       })) throw new Error('File is denied by task policy.')
       if (writing && policy.preset === 'read-only') throw new Error('This task is read-only.')
       if (policy.fileAccess) {
-        const pathPolicy = policy.unattended ? { ...policy, fileAccess: 'workspace' as const } : policy
         if (writing) {
           if (policy.unattended) throw new Error('Office changes are not available in unattended runs.')
           if ([...(policy.originalFiles?.values() ?? [])].some(original => relative(original.path, actual) === '')) {
             throw new Error('OfficeCLI cannot modify a bound attachment original.')
           }
-          const access = managedFileWriteAccess(target, pathPolicy)
+          const access = managedFileWriteAccess(target, policy)
           if (!access || access.path !== actual) throw new Error('File operation is outside this task permission.')
           requiresApproval ||= access.requiresApproval
-        } else if (!pathPolicy.allowedTools.includes('read') ||
-            (managedFilePath(target, pathPolicy) !== actual && !isManagedReadException(absolute, pathPolicy))) {
+        } else if (!policy.allowedTools.includes('read') ||
+            (managedFilePath(target, policy) !== actual && !isManagedReadException(absolute, policy))) {
           throw new Error('File operation is outside this task permission.')
         }
       } else if (!unrestricted) {

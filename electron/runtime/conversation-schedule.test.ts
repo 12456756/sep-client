@@ -125,7 +125,7 @@ test('the host submits the current user message and settings once, without model
       assert.equal(request.message, userMessage)
       assert.equal(request.modelId, 'chat-model')
       assert.equal(request.workDir, 'D:/workspace')
-      assert.deepEqual(request.permissions, { preset: 'workspace-edit', approvalMode: 'confirm-each' })
+      assert.deepEqual(request.permissions, { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true })
       assert.equal(request.requestId, conversationScheduleRequestId('chat', 'message:stable'))
       assert.equal(review.receivedAt, 42)
       return { status: 'created', id: 'definition', title: '简报', nextRunAt: 100, timezone: 'Asia/Shanghai' }
@@ -137,6 +137,19 @@ test('the host submits the current user message and settings once, without model
   assert.deepEqual(receipts.map(receipt => receipt.status), ['pending', 'created'])
   current = false
   await assert.rejects(tool(), /no longer active/)
+})
+
+test('both WeChat scheduling modes default to full file access without losing their workspace binding', async () => {
+  for (const key of ['workspaceIdentity', 'localWorkspaceIdentity'] as const) {
+    const tool = bindConversationSchedule({ taskId: 'chat', messageId: 'new', userMessage: '每天早上八点帮我生成简报', receivedAt: 42,
+      modelId: 'chat-model', workDir: 'D:/workspace', signal: new AbortController().signal, isCurrent: () => true,
+      [key]: '1:2:3', approve: async () => false, receipt: async () => {}, submit: async (request, review) => {
+        assert.equal(review[key], '1:2:3')
+        assert.deepEqual(request.permissions, { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true })
+        return { status: 'pending' }
+      } })
+    assert.equal((await tool()).status, 'pending')
+  }
 })
 
 test('empty, quoted, and fenced user messages do not reach scheduled creation', async () => {

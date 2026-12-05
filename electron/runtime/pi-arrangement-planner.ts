@@ -230,7 +230,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           nextPhase('provider-request', { promptLength: continueWith.length })
           return { continueWith }
         }
-      }, trace, draft.goal, stageTitle, undefined, input.scheduledDelivery)
+      }, trace, draft.goal, stageTitle, undefined, input.scheduledDelivery ? { fullFileAccess: draft.permissions.preset === 'full-local' } : undefined)
       let abortHandler: (() => void) | null = null
       const abortPromise = new Promise<never>((_resolve, reject) => {
         abortHandler = (): void => {
@@ -345,7 +345,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     taskTitle?: string,
     tracePhase?: string,
     systemRules?: string,
-    scheduledDelivery?: boolean,
+    scheduledDelivery?: { fullFileAccess: boolean },
   ): TaskWorkerPort {
     const workspaceDir = this.options.workspaceRoot
     const context: PiTaskWorkerOptions['context'] = {
@@ -360,7 +360,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       sessionDir: this.options.getSessionDir?.(planningId) ?? join(workspaceDir, '.pi-arrangement-planning', planningId, 'sessions'),
       additionalSkillPaths: this.options.additionalSkillPaths ? [...this.options.additionalSkillPaths] : undefined,
       transformSystemPrompt: systemRules ? () => systemRules : scheduledDelivery
-        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules}\n${scheduledAssessmentPlanningRule}`
+        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}`
         : transformArrangementPlannerSystemPrompt,
       toolPolicy: {
         ...PLANNER_POLICY,
