@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RememberedAccount } from '../shared/types';
-import { LOGIN_FEEDBACK } from '../shared/login-feedback';
+import { FORGOT_PASSWORD_OPEN_ERROR, LOGIN_FEEDBACK } from '../shared/login-feedback';
 import { useFeedback } from '../components/feedback/FeedbackProvider';
 import logoImage from '../assets/logo.png';
 
@@ -46,6 +46,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [activeAccountIndex, setActiveAccountIndex] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [openingForgotPassword, setOpeningForgotPassword] = useState(false);
   const [deletingEmail, setDeletingEmail] = useState<string | null>(null);
   const [revealing, setRevealing] = useState(false);
   const credentialRevision = useRef(0);
@@ -53,6 +54,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const emailInputRef = useRef<HTMLInputElement>(null);
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const submitting = useRef(false);
+  const openingPasswordPage = useRef(false);
 
   const filteredAccounts = useMemo(() => {
     const query = email.trim().toLowerCase();
@@ -189,6 +191,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       if (revision === credentialRevision.current && session === feedback.getRevision()) feedback.show({ tone: 'error', message: LOGIN_FEEDBACK.password_read.message });
     } finally {
       if (revision === credentialRevision.current) setRevealing(false);
+    }
+  };
+
+  const openForgotPassword = async (): Promise<void> => {
+    if (openingPasswordPage.current) return;
+    openingPasswordPage.current = true;
+    setOpeningForgotPassword(true);
+    const session = feedback.getRevision();
+    try {
+      const result = await window.electronAPI.openForgotPassword();
+      if (!result.success) throw new Error(FORGOT_PASSWORD_OPEN_ERROR);
+    } catch {
+      if (session === feedback.getRevision()) feedback.show({ tone: 'error', message: FORGOT_PASSWORD_OPEN_ERROR });
+    } finally {
+      openingPasswordPage.current = false;
+      setOpeningForgotPassword(false);
     }
   };
 
@@ -398,6 +416,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 />
                 <span>记住密码</span>
               </label>
+              <button
+                type="button"
+                className="login-forgot-password"
+                aria-busy={openingForgotPassword || undefined}
+                disabled={loading || openingForgotPassword}
+                onClick={() => { void openForgotPassword(); }}
+              >
+                忘记密码？
+              </button>
             </div>
 
             <button

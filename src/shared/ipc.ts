@@ -437,6 +437,7 @@ export interface ElectronAPI {
   /** Only invoked by an explicit password reveal gesture; never cache this response. */
   revealRememberedPassword: (email: string) => Promise<RememberedPasswordResult>
   forgetAccount: (email: string) => Promise<ForgetAccountResult>
+  openForgotPassword: () => Promise<IpcCommandResult>
   logout: () => Promise<LogoutResult>
   getSubscriptions: () => Promise<InstanceListResult>
   getMultimediaSettings: (input: { subscriptionId: string }) => Promise<IpcCommandResult & { data?: MultimediaSettings }>
