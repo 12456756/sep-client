@@ -533,16 +533,14 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'full-local-read', 'wechat-shared-read', 'wechat-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'full-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const insideWrite = mode === 'unattended-write-inside'
     const outsideWrite = mode === 'unattended-write-outside'
     const unattendedWrite = insideWrite || outsideWrite
     const textDelivery = mode === 'text-delivery-id'
-    const wechatLocal = mode === 'wechat-local-read'
-    const wechatBound = wechatLocal || mode === 'wechat-shared-read'
-    const fullLocal = mode === 'full-local-read' || wechatBound
+    const fullLocal = mode === 'full-local-read'
     const outsideDirectory = join(root, 'outside documents')
     const outsideSource = join(outsideDirectory, 'source.txt')
     const sourceContent = 'Original document for scheduled assessment'
@@ -712,12 +710,6 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
             assert.equal(config.toolPolicy?.fileAccess, fullLocal ? 'local' : 'workspace')
             assert.equal(config.toolPolicy?.workspaceDir, config.workspaceDir)
           }
-          if (wechatLocal) {
-            assert.equal(config.disableSkills, true)
-            assert.equal(config.disablePython, true)
-            assert.deepEqual(config.mcpServers, [])
-            assert.equal(config.enableCommonTools, undefined)
-          }
           return new PiCodingAgentAdapter().createSession({ ...config, mcpServers: [] })
         } },
         createTokenManager: () => ({ async initialize() {}, async getValidToken() { return 'test-only' }, stop() {} }),
@@ -792,13 +784,9 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       await mkdir(output)
       await writeFile(join(output, reportPath), 'previous report')
     }
-    const scheduleRoot = wechatBound ? join(workspaceRoot, 'wechat-workspace') : workspaceRoot
-    if (wechatBound) await mkdir(scheduleRoot)
-    const bound = wechatBound ? await captureWechatWorkspace(scheduleRoot, dataRoot) : undefined
     const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : fullLocal ? `读取 "${outsideDirectory}" 中的文档，按优先级评估。` : 'Produce a report',
-      ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: bound?.path ?? root,
+      ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
       scheduledAt, timezone: 'Asia/Shanghai', permissions: fullLocal ? defaultScheduledPermissions : { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
-      ...(bound ? wechatLocal ? { localWorkspaceIdentity: bound.identity } : { workspaceIdentity: bound.identity } : {}),
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input, undefined, async path => path)
@@ -874,7 +862,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     occurrence = (await service.list()).occurrences[0]
     assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory || fullLocal ? 'completed' : 'failed')
     if (fullLocal) {
-      assert.equal(await readFile(join(scheduleRoot, `scheduled-${occurrence.id}`, reportPath), 'utf8'), reportContent)
+      assert.equal(await readFile(join(workspaceRoot, `scheduled-${occurrence.id}`, reportPath), 'utf8'), reportContent)
       assert.equal(await readFile(outsideSource, 'utf8'), sourceContent)
       assert.equal(approvalRequests, 0)
       return

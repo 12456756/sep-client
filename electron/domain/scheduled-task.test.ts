@@ -236,13 +236,9 @@ test('schedule IPC input rejects unknown fields, relative paths and unsafe execu
   assert.equal(scheduleInputSchema.safeParse(input).success, true)
   const full = { ...input, permissions: { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true } }
   assert.equal(scheduleInputSchema.safeParse(full).success, true)
-  assert.equal(scheduleInputSchema.safeParse({ ...full, workspaceIdentity: '1:2:3' }).success, true)
-  assert.equal(scheduleInputSchema.safeParse({ ...full, localWorkspaceIdentity: '1:2:3' }).success, false)
-  const { subscriptionId: _subscriptionId, ...general } = full
-  const local = { ...general, mode: 'general', localWorkspaceIdentity: '1:2:3' }
-  assert.equal(scheduleInputSchema.safeParse(local).success, true)
-  assert.equal(scheduleInputSchema.safeParse({ ...local, workspaceIdentity: '1:2:3' }).success, false)
-  assert.equal(scheduleInputSchema.safeParse({ ...local, outputDirectory: { path: 'D:/other' } }).success, false)
+  for (const key of ['workspaceIdentity', 'localWorkspaceIdentity']) {
+    assert.equal(scheduleInputSchema.safeParse({ ...full, [key]: '1:2:3' }).success, false)
+  }
   for (const patch of [{ workDir: './relative' }, { timezone: 'invalid/zone' }, { scheduledAt: NaN }, { refreshToken: 'never-persist' },
     { subscriptionId: '../other' }, { permissions: { preset: 'read-only', approvalMode: 'auto-approve' } },
     { permissions: { ...full.permissions, approvalMode: 'confirm-each' } }, { permissions: { ...input.permissions, unattendedFileAccess: true } }]) {

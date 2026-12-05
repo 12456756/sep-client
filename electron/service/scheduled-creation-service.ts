@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { isScheduledCreationFinished, isScheduledCreationWorking, scheduledCreationProgressAction, scheduledCreationRequestSchema, scheduleInterpretationSchema, type ScheduledCreation, type ScheduledCreationRequest, type ScheduledCreationInterpreterInput, type ConversationScheduleDraft, type ConversationScheduleReceipt, type ScheduleInterpretation } from '../../src/shared/scheduled-creation'
-import { isWechatScheduledFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduledClientImagesMissing, type ModelScheduledInput, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { occurrenceId, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceErrorMessage } from '../domain/scheduled-task'
@@ -432,7 +432,7 @@ export class ScheduledCreationService {
       }
       if (localIdentity) {
         if (configured.mode !== 'general' || configured.workDir !== submitted.workDir || configured.outputDirectory || configured.actions ||
-            !isWechatScheduledFileAccess(configured.permissions)) {
+            configured.permissions.preset !== 'workspace-edit' || configured.permissions.approvalMode !== 'confirm-each') {
           throw new AppError('INVALID_ARGUMENT', { message: '微信只能创建使用通用助手的本地定时任务。' })
         }
         configured = { ...configured, localWorkspaceIdentity: localIdentity }

@@ -139,13 +139,13 @@ test('the host submits the current user message and settings once, without model
   await assert.rejects(tool(), /no longer active/)
 })
 
-test('both WeChat scheduling modes default to full file access without losing their workspace binding', async () => {
+test('both WeChat scheduling modes retain workspace-only permission', async () => {
   for (const key of ['workspaceIdentity', 'localWorkspaceIdentity'] as const) {
     const tool = bindConversationSchedule({ taskId: 'chat', messageId: 'new', userMessage: '每天早上八点帮我生成简报', receivedAt: 42,
       modelId: 'chat-model', workDir: 'D:/workspace', signal: new AbortController().signal, isCurrent: () => true,
       [key]: '1:2:3', approve: async () => false, receipt: async () => {}, submit: async (request, review) => {
         assert.equal(review[key], '1:2:3')
-        assert.deepEqual(request.permissions, { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true })
+        assert.deepEqual(request.permissions, { preset: 'workspace-edit', approvalMode: 'confirm-each' })
         return { status: 'pending' }
       } })
     assert.equal((await tool()).status, 'pending')

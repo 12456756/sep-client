@@ -123,10 +123,6 @@ export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): b
   return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
 }
 
-export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): boolean {
-  return hasScheduledFullFileAccess(permissions) || (permissions.preset === 'workspace-edit' && permissions.approvalMode === 'confirm-each')
-}
-
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
@@ -162,9 +158,12 @@ export const scheduleInputSchema = z.union([
   if (input.workspaceIdentity && input.localWorkspaceIdentity) {
     context.addIssue({ code: 'custom', path: ['workspaceIdentity'], message: '工作区授权不能同时使用两种模式' })
   }
+  if (input.workspaceIdentity && hasScheduledFullFileAccess(input.permissions)) {
+    context.addIssue({ code: 'custom', path: ['permissions'], message: '微信定时任务仅限本地工作区' })
+  }
   if (input.localWorkspaceIdentity && (input.mode !== 'general' || input.actions || input.outputDirectory ||
-      !isWechatScheduledFileAccess(input.permissions))) {
-    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '独立微信定时任务只能使用通用助手，不支持另设产出目录或附加动作' })
+      input.permissions.preset !== 'workspace-edit' || input.permissions.approvalMode !== 'confirm-each')) {
+    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '微信定时任务仅限本地工作区' })
   }
   if (input.recurrence?.frequency !== 'cron') return
   try {

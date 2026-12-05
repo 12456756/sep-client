@@ -553,7 +553,7 @@ export class ArrangementExecutor {
       !!node.deliverables?.some(file => file.artifact?.kind === 'image' || file.artifact?.kind === 'video')
     // File-only scheduled assistants have a model grant but no task-level employee binding.
     const localOnly = plan.scheduledOrigin?.localOnly === true
-    const scheduledFullFileAccess = plan.scheduledOrigin?.fullFileAccess === true && plan.permissions.preset === 'full-local'
+    const scheduledFullFileAccess = !localOnly && plan.scheduledOrigin?.fullFileAccess === true && plan.permissions.preset === 'full-local'
     const scheduledImageGeneration = !!plan.scheduledOrigin && !localOnly && hasScheduledImageContract(node)
     const scheduledGeneralImage = scheduledImageGeneration && plan.scheduledOrigin?.execution === 'general'
     const scheduledImageOnly = scheduledGeneralImage && node.deliverables?.every(file => file.artifact?.kind === 'image' && file.artifact.source === 'media-output')
@@ -867,7 +867,7 @@ export class ArrangementExecutor {
           ...(recovery ? { resumeSessionFile: recovery.sessionFile } : {}),
           additionalSkillPaths: plan.scheduledOrigin?.localOnly ? undefined : employee.additionalSkillPaths,
           employeeProfile: plan.scheduledOrigin?.localOnly ? undefined : employee.employeeProfile,
-          ...(scheduledFullFileAccess && !localOnly ? { enableCommonTools: true } : {}),
+          ...(scheduledFullFileAccess ? { enableCommonTools: true } : {}),
           ...(localOnly ? { mcpServers: [], disableSkills: true, disablePython: true } : {}),
           arrangementNodeId: node.id,
           scheduledTextDeliverables,

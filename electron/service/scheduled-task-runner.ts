@@ -63,7 +63,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       if (workspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: workspaceIdentity })
     }
     guard()
-    const fullFileAccess = hasScheduledFullFileAccess(run.input.permissions)
+    const fullFileAccess = !workspaceIdentity && hasScheduledFullFileAccess(run.input.permissions)
     if (run.input.permissions.preset === 'full-local' && !fullFileAccess) throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (run.input.actions?.length) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用，请把收件人和正文写入工作目标后重新启用。' })

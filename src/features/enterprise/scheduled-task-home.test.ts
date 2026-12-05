@@ -4,7 +4,6 @@ import * as assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { authorizedScheduledModels, automaticPlanningSelection, emptyScheduledTaskDraft, SCHEDULE_EXAMPLES } from './scheduled-task-home'
-import { defaultScheduledPermissions } from '../../shared/scheduled-tasks'
 
 const employees = [
   { id: 'first', assignedToMe: true, availability: 'ready' as const, allowedModels: ['model-a', 'shared'] },
@@ -82,14 +81,10 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     assert.match(existing, /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
     const generalInput = { mode: 'general', name: 'Report', goal: 'Create a report', workDir: 'C:/work', scheduledAt, timezone: 'Asia/Shanghai', modelId: 'model-a', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } } as const
     const generalDefinition = { id: 'general', revision: 1, enabled: false, deleted: false, plan: null, planInputKey: null, nextRunAt: null, createdAt: 1, updatedAt: 1 }
-    for (const binding of ['workspaceIdentity', 'localWorkspaceIdentity'] as const) {
-      const renderWechat = (permissions: typeof generalInput.permissions | typeof defaultScheduledPermissions) =>
-        renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
-          ...generalDefinition, input: { ...generalInput, [binding]: '1:2:3', permissions },
-        } }))
-      assert.match(renderWechat(generalInput.permissions), /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
-      assert.match(renderWechat(defaultScheduledPermissions), /<option value="full-local" selected="">完全访问（本机文件）<\/option>/)
-    }
+    const wechat = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
+      ...generalDefinition, input: { ...generalInput, workspaceIdentity: '1:2:3' },
+    } }))
+    assert.doesNotMatch(wechat, /<option value="full-local"/)
     const renderSchedule = (expression: string) => renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression, description: expression } },
     } }))
