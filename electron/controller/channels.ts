@@ -8,6 +8,7 @@
 /** renderer -> main，`ipcRenderer.invoke` / `ipcMain.handle`。 */
 export const INVOKE_CHANNELS = {
   MARKETPLACE_OPEN: 'marketplace:open',
+  AUTH_OPEN_FORGOT_PASSWORD: 'auth:open-forgot-password',
   MULTIMEDIA_GET_SETTINGS: 'multimedia:get-settings',
   MULTIMEDIA_QUOTE_PREFERENCE: 'multimedia:quote-preference',
   SKILL_IMPORT_STATE: 'skill-import:state',

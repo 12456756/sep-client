@@ -6,10 +6,12 @@ import { runInNewContext } from 'node:vm'
 import * as ts from 'typescript'
 import { z } from 'zod'
 import { appError } from '../errors/app-error'
+import { externalWebLink } from '../common/external-web-link'
 import * as windowLayout from '../common/window-layout'
 import { INVOKE_CHANNELS, SEND_CHANNELS } from './channels'
 import type { SelectDirectoryResult } from '../../src/shared/ipc'
 import { windowCloseCommand } from '../../src/shared/window-close'
+import { FORGOT_PASSWORD_OPEN_ERROR } from '../../src/shared/login-feedback'
 import type { Listener } from './router'
 
 interface TestRoute {
@@ -34,7 +36,10 @@ function harness(result = { canceled: false, filePaths: [join(process.cwd(), 'se
     } },
     'node:path': { isAbsolute },
     zod: { z },
+    '../../common/config': { config: { SEP_WEB_BASE_URL: 'https://sep.example.test' } },
+    '../../common/external-web-link': { externalWebLink },
     '../../errors/app-error': { appError },
+    '../../../src/shared/login-feedback': { FORGOT_PASSWORD_OPEN_ERROR },
     '../../../src/shared/window-close': { windowCloseCommand },
     '../../common/window-layout': windowLayout,
     '../channels': { INVOKE_CHANNELS, SEND_CHANNELS },

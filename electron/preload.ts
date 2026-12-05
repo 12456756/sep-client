@@ -271,6 +271,7 @@ const electronAPI = {
   getRememberedPassword: email => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_REMEMBERED_PASSWORD, email),
   revealRememberedPassword: email => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_REVEAL_REMEMBERED_PASSWORD, email),
   forgetAccount: email => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_FORGET_ACCOUNT, email),
+  openForgotPassword: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_OPEN_FORGOT_PASSWORD),
   logout: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_LOGOUT),
   getSubscriptions: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_INSTANCES),
   getEmployeeStatus: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_EMPLOYEE_STATUS),

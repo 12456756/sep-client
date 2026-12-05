@@ -1,5 +1,7 @@
 import type { AuthErrorCode } from './types'
 
+export const FORGOT_PASSWORD_OPEN_ERROR = '无法打开密码找回页面，请重试。'
+
 interface LoginFeedbackSpec {
   code: AuthErrorCode
   message: string

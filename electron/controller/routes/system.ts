@@ -7,7 +7,10 @@
 import { dialog, shell } from 'electron'
 import { isAbsolute } from 'node:path'
 import { z } from 'zod'
+import { config } from '../../common/config'
+import { externalWebLink } from '../../common/external-web-link'
 import { appError } from '../../errors/app-error'
+import { FORGOT_PASSWORD_OPEN_ERROR } from '../../../src/shared/login-feedback'
 import { windowCloseCommand } from '../../../src/shared/window-close'
 import { WINDOW_CHROME_HEIGHT, WINDOW_THEME_COLORS } from '../../common/window-layout'
 import { INVOKE_CHANNELS, SEND_CHANNELS } from '../channels'
@@ -71,6 +74,16 @@ export const systemRoutes = [
       await shell.openExternal('https://sep.longdaoec.com/marketplace')
     } catch (cause) {
       throw appError('SERVICE_UNAVAILABLE', { message: '无法打开员工市场，请重试', cause })
+    }
+    return { success: true }
+  }, { ...trusted, errorShape: 'ipc' }),
+  route(INVOKE_CHANNELS.AUTH_OPEN_FORGOT_PASSWORD, NO_INPUT, async () => {
+    try {
+      const url = externalWebLink(new URL('/forgot-password', config.SEP_WEB_BASE_URL).href)
+      if (!url) throw new Error('Invalid SEP Web URL')
+      await shell.openExternal(url)
+    } catch (cause) {
+      throw appError('SERVICE_UNAVAILABLE', { message: FORGOT_PASSWORD_OPEN_ERROR, cause })
     }
     return { success: true }
   }, { ...trusted, errorShape: 'ipc' }),
