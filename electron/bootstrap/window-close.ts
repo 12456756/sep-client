@@ -3,6 +3,11 @@ import type { WindowCloseBehavior, WindowCloseCommand } from '../../src/shared/w
 import type { WindowCloseSettings } from '../data/window-close-settings'
 import { appError } from '../errors/app-error'
 
+const WM_CLOSE = 0x0010
+const WM_SYSCOMMAND = 0x0112
+const SC_CLOSE = 0xF060
+const SYSTEM_COMMAND_MASK = 0xFFF0
+
 interface WindowCloseOptions {
   settings: Pick<WindowCloseSettings, 'write'>
   initialBehavior: WindowCloseBehavior
@@ -21,7 +26,19 @@ export class WindowCloseController {
     this.behavior = options.initialBehavior
   }
 
-  attach(window: BrowserWindow): void {
+  attach(window: BrowserWindow, platform: NodeJS.Platform = process.platform): void {
+    if (platform === 'win32') {
+      // The native taskbar uses Win32 close messages; Electron's title bar overlay
+      // calls Widget::Close directly, so its button still follows the preference.
+      const quitFromSystem = () => {
+        if (!this.quitting && !this.options.isUpdateInstallPrepared()) this.apply(window, 'quit')
+      }
+      window.hookWindowMessage(WM_CLOSE, quitFromSystem)
+      window.hookWindowMessage(WM_SYSCOMMAND, wParam => {
+        if ((wParam.readUInt32LE() & SYSTEM_COMMAND_MASK) === SC_CLOSE) quitFromSystem()
+      })
+    }
+
     const clear = () => { if (this.pending?.windowId === window.id) this.pending = undefined }
     const contents = window.webContents
     let ready = false

@@ -8,11 +8,18 @@ import type { WindowCloseBehavior } from '../../src/shared/window-close'
 class TestWindow extends EventEmitter {
   id = 1
   webContents = Object.assign(new EventEmitter(), { isDestroyed: () => false, isCrashed: () => false })
+  private readonly messageHooks = new Map<number, (wParam: Buffer) => void>()
   minimized = false
   isDestroyed() { return false }
   isMinimized() { return this.minimized }
   minimize() { this.minimized = true }
   restore() { this.minimized = false }
+  hookWindowMessage(message: number, callback: (wParam: Buffer) => void) { this.messageHooks.set(message, callback) }
+  systemMessage(message: number, wParam = 0) {
+    const parameter = Buffer.alloc(8)
+    parameter.writeUInt32LE(wParam)
+    this.messageHooks.get(message)?.(parameter)
+  }
   requestClose() {
     let prevented = false
     this.emit('close', { preventDefault: () => { prevented = true } })
@@ -20,7 +27,7 @@ class TestWindow extends EventEmitter {
   }
 }
 
-function setup(behavior: WindowCloseBehavior = 'ask', write?: (behavior: WindowCloseBehavior) => Promise<void>) {
+function setup(behavior: WindowCloseBehavior = 'ask', write?: (behavior: WindowCloseBehavior) => Promise<void>, platform: NodeJS.Platform = 'win32') {
   const window = new TestWindow()
   const requests: number[] = []
   const saved: WindowCloseBehavior[] = []
@@ -30,10 +37,63 @@ function setup(behavior: WindowCloseBehavior = 'ask', write?: (behavior: WindowC
     settings: { write: write ?? (async value => { saved.push(value) }) },
     publish: id => requests.push(id), quit: () => { state.quits++ }, isUpdateInstallPrepared: () => state.installing,
   })
-  controller.attach(browserWindow)
+  controller.attach(browserWindow, platform)
   window.webContents.emit('did-finish-load')
   return { controller, window, state, requests, saved, command: controller.command.bind(controller, browserWindow) }
 }
+
+test('Windows system close exits a minimized window without changing its title bar preference', async () => {
+  const { window, state, requests, saved, command } = setup('minimize')
+  assert.equal(window.requestClose(), true, 'title bar close still follows the preference')
+  assert.equal(window.isMinimized(), true)
+  assert.equal(state.quits, 0)
+
+  window.systemMessage(0x0010) // WM_CLOSE
+  assert.equal(window.requestClose(), true, 'native close waits for ordered shutdown')
+  window.systemMessage(0x0010)
+  assert.equal(state.quits, 0, 'do not enter app.quit inside a native callback')
+  await Promise.resolve()
+  assert.equal(state.quits, 1)
+  assert.equal(window.isMinimized(), true, 'do not restore to show a prompt')
+  assert.equal(await command({ type: 'get' }), 'minimize')
+  assert.deepEqual(requests, [])
+  assert.deepEqual(saved, [])
+})
+
+test('only the close system command bypasses ask and invalidates a pending prompt', async () => {
+  const { window, state, requests, saved, command } = setup()
+  window.systemMessage(0x0112, 0xF020) // SC_MINIMIZE
+  window.requestClose()
+  assert.deepEqual(requests, [1])
+  window.systemMessage(0x0112, 0xF063) // SC_CLOSE with reserved low bits
+  window.systemMessage(0x0010) // A system command may also deliver WM_CLOSE.
+  window.requestClose()
+  await assert.rejects(command({ type: 'resolve', requestId: 1, action: 'minimize', remember: true }))
+  assert.equal(state.quits, 1)
+  assert.equal(window.isMinimized(), false)
+  assert.deepEqual(requests, [1])
+  assert.deepEqual(saved, [])
+})
+
+test('Windows close messages do not interfere with updater-owned shutdown', async () => {
+  const { window, state, requests } = setup()
+  state.installing = true
+  window.systemMessage(0x0112, 0xF060)
+  window.systemMessage(0x0010)
+  assert.equal(window.requestClose(), false)
+  await Promise.resolve()
+  assert.equal(state.quits, 0)
+  assert.deepEqual(requests, [])
+})
+
+test('non-Windows window close still uses the existing preference', async () => {
+  const { window, state } = setup('minimize', undefined, 'darwin')
+  window.systemMessage(0x0010)
+  assert.equal(window.requestClose(), true)
+  assert.equal(window.isMinimized(), true)
+  await Promise.resolve()
+  assert.equal(state.quits, 0)
+})
 
 test('close prompts once at a time; cancellation never persists or executes an action', async () => {
   const { window, requests, command, saved, state } = setup()

@@ -50,7 +50,7 @@ export function WindowCloseSettings() {
   }
 
   return <div className="ent-default-model-settings">
-    <div className="ent-default-model-label"><label htmlFor="client-close-behavior">点击关闭按钮时</label></div>
+    <div className="ent-default-model-label"><label htmlFor="client-close-behavior">点击标题栏关闭按钮时</label></div>
     {error && !behavior ? <button className="ent-btn" type="button" disabled={loading} onClick={() => setRevision(value => value + 1)}>重试</button> :
       <select id="client-close-behavior" value={behavior ?? ''} disabled={loading || saving} onChange={event => void change(event.target.value)}>
         {behavior === null && <option value="">正在读取…</option>}
