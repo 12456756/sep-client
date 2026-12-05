@@ -1,6 +1,9 @@
 import type { KnowledgeSelection } from './knowledge-selection'
 import type { NotificationPage, NotificationQuery, NotificationCategoryQuery, NotificationUpdate } from './notification-contracts'
 import type { AutoPlanningInput, PlanningRecordChange, PlanningRecordSnapshot, PlanningRecordSummary } from './auto-planning'
+import type {
+  AccountEmailChangeInput, AccountMessage, AccountNameInput, AccountPasswordInput, AccountPasswordResult, AccountProfile,
+} from './account-settings-contracts'
 import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
 import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
 import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
@@ -134,6 +137,8 @@ export interface UploadInput {
 export interface ClientProfileResult extends IpcCommandResult {
   data?: ClientProfile
 }
+
+export type AccountSettingsResult<T> = IpcCommandResult & { data?: T }
 
 export interface UserAvatarUploadResult extends IpcCommandResult {
   data?: UserAvatarUploadResponse
@@ -446,6 +451,11 @@ export interface ElectronAPI {
   getEnterpriseOrganization: () => Promise<OrganizationResult>
   getEnabledModels: () => Promise<ModelCatalogResult>
   getClientProfile: () => Promise<ClientProfileResult>
+  getAccountProfile: () => Promise<AccountSettingsResult<AccountProfile>>
+  updateAccountName: (input: AccountNameInput) => Promise<AccountSettingsResult<AccountProfile>>
+  verifyAccountEmail: () => Promise<AccountSettingsResult<AccountMessage>>
+  changeAccountEmail: (input: AccountEmailChangeInput) => Promise<AccountSettingsResult<AccountMessage>>
+  changeAccountPassword: (input: AccountPasswordInput) => Promise<AccountSettingsResult<AccountPasswordResult>>
   uploadUserAvatar: (input: UploadInput) => Promise<UserAvatarUploadResult>
   uploadEnterpriseLogo: (input: UploadInput) => Promise<EnterpriseLogoUploadResult>
   createPersonalRecharge: (input: PersonalRechargeRequest) => Promise<PersonalRechargeOrderResult>
