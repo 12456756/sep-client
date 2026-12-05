@@ -12,7 +12,7 @@ import type { WindowCloseBehavior, WindowCloseCommand } from './window-close'
 import type { SpeechAudio, SpeechPermission, SpeechResult, SpeechStart } from './speech-contracts'
 import type { MediaAssetView, MediaGenerationInput, MediaJobView, MediaPreview, MediaTaskView } from './media'
 import type { VideoGenerationInput, VideoJobView, VideoTaskView } from './video-host'
-import type { EnterpriseOrganization } from './platform-supplement-contracts'
+import type { EnterpriseOrganization, PlatformEmployeeCatalogEntry } from './platform-supplement-contracts'
 import type { ModelCatalogEntry } from './model-catalog-contracts'
 import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPermissionPreset, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
 import type { MultimediaSettings } from './multimedia-settings'
@@ -445,6 +445,7 @@ export interface ElectronAPI {
   openForgotPassword: () => Promise<IpcCommandResult>
   logout: () => Promise<LogoutResult>
   getSubscriptions: () => Promise<InstanceListResult>
+  getPlatformEmployeeCatalog: () => Promise<IpcCommandResult & { data?: PlatformEmployeeCatalogEntry[] }>
   getMultimediaSettings: (input: { subscriptionId: string }) => Promise<IpcCommandResult & { data?: MultimediaSettings }>
   mediaQuotePreference: (input: MediaQuotePreferenceAction) => Promise<IpcCommandResult & { data?: { enabled: boolean } }>
   getEmployeeStatus: () => Promise<EmployeeStatusResult>

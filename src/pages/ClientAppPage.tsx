@@ -17,6 +17,7 @@ import { AppSideNav } from '../components/enterprise/AppSideNav';
 import { InlineFileApprovals } from '../components/enterprise/InlineFileApproval';
 import { ConversationSessionsContext, createConversationSessions } from '../features/enterprise/conversation-sessions';
 import { AppTopBar } from '../components/enterprise/AppTopBar';
+import { IconHint } from '../components/enterprise/IconHint';
 import { CommandPalette } from '../components/enterprise/CommandPalette';
 import { NotificationCenter } from '../components/enterprise/NotificationCenter';
 import { ProfileSettingsDialog } from '../components/enterprise/ProfileSettingsDialog';
@@ -30,7 +31,7 @@ import { useHomeDraftOwner } from '../features/enterprise/home-draft';
 import { ConversationPermissionProvider, useConversationPermissionPreference } from '../features/enterprise/conversation-permission-scope';
 import { useEmployeePageScroll } from '../features/enterprise/use-employee-page-scroll';
 import { useSkillPageScroll } from '../features/enterprise/use-skill-page-scroll';
-import type { EmployeeLoadState } from '../features/enterprise/use-workspace-employees';
+import type { EmployeeLoadState, UnsubscribedEmployeeStat } from '../features/enterprise/use-workspace-employees';
 import type { AppRoute } from '../features/enterprise/types';
 import type { UpdateModel } from '../features/update/use-update';
 import type { EmployeeAvatarSource, EmployeeStatus, Subscription } from '../shared/types';
@@ -64,6 +65,7 @@ interface Props {
   employeeStatuses: EmployeeStatus[];
   employeeLoad?: EmployeeLoadState;
   employeeStatusLoad?: EmployeeLoadState;
+  unsubscribedEmployees?: UnsubscribedEmployeeStat;
   onLogout: () => void | Promise<void>;
   /** 企业管理员才看到技能审核与员工权限入口。平台接口未开放，暂按 false。 */
   canManage?: boolean;
@@ -80,7 +82,7 @@ export function ClientAppPage(props: Props) {
   </MediaPreferenceScopeContext.Provider>;
 }
 
-function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseName, userAvatar: initialUserAvatar, instances, employeeStatuses, employeeLoad, employeeStatusLoad, onLogout, canManage = false }: Props) {
+function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseName, userAvatar: initialUserAvatar, instances, employeeStatuses, employeeLoad, employeeStatusLoad, unsubscribedEmployees, onLogout, canManage = false }: Props) {
   useRuntimeFeedback(userId, enterpriseId);
   const { defaultModelId } = useModelPreference();
   const { preset: defaultConversationPermission } = useConversationPermissionPreference();
@@ -168,13 +170,13 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
       }}
       actions={(
         <div className="ent-top-actions-group">
-          {pendingFileApproval && <button type="button" className="ent-btn ghost sm" title="查看待审批的文件操作" aria-label="查看待审批的文件操作" onClick={() => openWorkspacePage({ name: 'work', workId: pendingFileApproval.taskId })}><ShieldCheck size={16} aria-hidden />待审批</button>}
+          {pendingFileApproval && <IconHint label="查看待审批的文件操作" side="bottom"><button type="button" className="ent-btn ghost sm" aria-label="查看待审批的文件操作" onClick={() => openWorkspacePage({ name: 'work', workId: pendingFileApproval.taskId })}><ShieldCheck size={16} aria-hidden />待审批</button></IconHint>}
           <div className="ent-view-switch" role="group" aria-label="页面切换">
-            <button type="button" className={contentRoute.name === 'organization' ? undefined : 'active'} onClick={() => openWorkspacePage({ name: 'home' })} aria-pressed={contentRoute.name !== 'organization'} title="切换到个人工作台"><LayoutGrid size={14} aria-hidden />个人</button>
-            <button type="button" className={contentRoute.name === 'organization' ? 'active' : undefined} onClick={() => openWorkspacePage({ name: 'organization' })} aria-pressed={contentRoute.name === 'organization'} title="切换到企业组织"><Network size={14} aria-hidden />企业</button>
+            <IconHint label="切换到个人工作台" side="bottom"><button type="button" className={contentRoute.name === 'organization' ? undefined : 'active'} onClick={() => openWorkspacePage({ name: 'home' })} aria-pressed={contentRoute.name !== 'organization'}><LayoutGrid size={14} aria-hidden />个人</button></IconHint>
+            <IconHint label="切换到企业组织" side="bottom"><button type="button" className={contentRoute.name === 'organization' ? 'active' : undefined} onClick={() => openWorkspacePage({ name: 'organization' })} aria-pressed={contentRoute.name === 'organization'}><Network size={14} aria-hidden />企业</button></IconHint>
           </div>
-          <button type="button" className="ent-top-command" onClick={() => setCommandOpen(true)} title="打开命令入口（⌘K / Ctrl+K）" aria-label="打开命令入口"><Command size={14} aria-hidden /><span>⌘K</span></button>
-          <button type="button" className="ent-top-icon" onClick={() => setDarkMode(value => !value)} title={darkMode ? '切换到浅色主题' : '切换到深色主题'} aria-label={darkMode ? '切换到浅色主题' : '切换到深色主题'}>{darkMode ? <Sun size={16} aria-hidden /> : <Moon size={16} aria-hidden />}</button>
+          <IconHint label="打开命令入口（⌘K / Ctrl+K）" side="bottom"><button type="button" className="ent-top-command" onClick={() => setCommandOpen(true)} aria-label="打开命令入口"><Command size={14} aria-hidden /><span>⌘K</span></button></IconHint>
+          <IconHint label={darkMode ? '切换到浅色主题' : '切换到深色主题'} side="bottom"><button type="button" className="ent-top-icon" onClick={() => setDarkMode(value => !value)} aria-label={darkMode ? '切换到浅色主题' : '切换到深色主题'}>{darkMode ? <Sun size={16} aria-hidden /> : <Moon size={16} aria-hidden />}</button></IconHint>
           <NotificationCenter onOpenAction={async notification => {
             if (notification.category === 'USAGE_ALERT' || notification.type === 'CONTRIBUTION_REWARD_CREDITED') workspace.navigate({ name: 'compute-center' });
             else if (notification.type === 'SKILL_VERSION_UPDATED') workspace.navigate({ name: 'skills' });
@@ -212,7 +214,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
         >
           <ConversationSessionsContext.Provider value={conversationSessions}>
             <ModelCatalogProvider models={contentWorkspace.modelCatalog} error={contentWorkspace.modelCatalogLoad?.error} retry={contentWorkspace.modelCatalogLoad?.retry}>
-              <PageBody workspace={contentWorkspace} userName={displayUserName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} draft={homeDraft} />
+              <PageBody workspace={contentWorkspace} userName={displayUserName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} unsubscribedEmployees={unsubscribedEmployees} draft={homeDraft} />
             </ModelCatalogProvider>
           </ConversationSessionsContext.Provider>
         </div>
@@ -273,7 +275,7 @@ function EmployeeLoadNotice({ state, loadingLabel, retryLabel }: { state?: Emplo
   return <div className="ent-load-bar" role="status"><LoaderCircle size={14} aria-hidden /><span>{loadingLabel}</span></div>;
 }
 
-function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, draft }: { workspace: ReturnType<typeof useEnterpriseWorkspace>; userName: string; employeeLoad?: EmployeeLoadState; employeeStatusLoad?: EmployeeLoadState; draft: ReturnType<typeof useHomeDraftOwner> }) {
+function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, unsubscribedEmployees, draft }: { workspace: ReturnType<typeof useEnterpriseWorkspace>; userName: string; employeeLoad?: EmployeeLoadState; employeeStatusLoad?: EmployeeLoadState; unsubscribedEmployees?: UnsubscribedEmployeeStat; draft: ReturnType<typeof useHomeDraftOwner> }) {
   const { route } = workspace;
   switch (route.name) {
     case 'organization':
@@ -303,6 +305,6 @@ function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, draft
     case 'knowledge':
       return <KnowledgePage kbId={route.kbId} navigate={workspace.navigate} />;
     default:
-      return <HomePage workspace={workspace} userName={userName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} draft={draft} />;
+      return <HomePage workspace={workspace} userName={userName} employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} unsubscribedEmployees={unsubscribedEmployees} draft={draft} />;
   }
 }
