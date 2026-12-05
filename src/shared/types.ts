@@ -126,6 +126,7 @@ export interface ClientTask {
   error: string | null
   files: string[]
   conversationFileDeliveries?: ConversationFileDelivery[]
+  cloudDocuments?: import('./cloud-document-result').CloudDocumentResult[]
   externalFileReceipts?: Record<string, import('./result-files').ExternalResultReceipt>
   fileSaveIntents?: Record<string, ResultSaveIntent>
   logs: ClientTaskLog[]

@@ -598,6 +598,10 @@ export class ConversationExecutor {
             assertAttachmentScope()
             await this.options.taskManager.addTaskFile(taskId, path, undefined, { runId, signal: mediaSignal, external })
           } : undefined,
+          registerCloudDocument: scope && queued.conversation ? async (document, signal) => {
+            assertAttachmentScope(signal)
+            await this.options.taskManager.addCloudDocument(taskId, document, runId, signal ? AbortSignal.any([mediaSignal, signal]) : mediaSignal)
+          } : undefined,
           employeeProfile: general ? undefined : employee.employeeProfile,
           inputImages: attachmentImages,
         },

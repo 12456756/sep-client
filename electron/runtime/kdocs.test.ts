@@ -194,6 +194,29 @@ test('Kdocs drops late document content after signout and detects storage/probe 
   assert.equal(await f.store.read(owner), null)
 })
 
+test('Kdocs emits a cloud result only for a current, confirmed create with a safe link', async t => {
+  const f = await fixture(); t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner); await f.finish()
+  const command = (await f.runtime.binding(owner))!.commands![0]
+  const valid = { file_id: 'created_1', link_url: 'https://www.kdocs.cn/l/Document1' }
+  const create = (extension = 'pdf') => args('drive', 'create-file-with-content', { name: '测试文档', file_extension: extension, content: '测试' })
+  f.api.execute = async () => valid
+  for (const extension of ['pdf', 'docx', 'otl', 'md']) {
+    assert.deepEqual((await command.execute(create(extension), f.root)).cloudDocument,
+      { provider: 'kdocs', fileId: valid.file_id, name: `测试文档.${extension}`, url: valid.link_url })
+  }
+  assert.equal((await command.execute(args('drive', 'get-file-link', { file_id: 'created_1' }), f.root)).cloudDocument, undefined)
+  for (const reply of [{ file_id: valid.file_id }, { ...valid, link_url: 'https://kdocs.cn.example/l/Document1' },
+    { ...valid, link_url: `${valid.link_url}?token=secret` }, { ...valid, file_id: identity.token }]) {
+    f.api.execute = async () => reply
+    assert.equal((await command.execute(create(), f.root)).cloudDocument, undefined)
+  }
+  f.api.execute = async () => { f.scope = other; return valid }
+  const stale = await command.execute(create(), f.root)
+  assert.equal(stale.cloudDocument, undefined)
+  assert.equal(stale.executionUncertain, true)
+})
+
 test('Kdocs durable save precedes success page and cancellation during save removes late credentials', async t => {
   const f = await fixture(); t.after(() => f.runtime.cancel())
   const write = f.store.write.bind(f.store)

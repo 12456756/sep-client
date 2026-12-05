@@ -1,7 +1,7 @@
 /** 会话显示对话，编排显示实时节点消息；结果和工作信息按需查看。 */
 
 import {
-  AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Copy, FileOutput, History, Inbox, Info, LoaderCircle, MessageCircle,
+  AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, Cloud, Copy, ExternalLink, FileOutput, History, Inbox, Info, LoaderCircle, MessageCircle,
   RotateCcw, Sparkles, StopCircle, Trash2, X, XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -16,6 +16,7 @@ import { WorkStatusIcon, WorkTypeTag } from '../../components/enterprise/WorkInd
 import { WorkSkills } from '../../components/enterprise/WorkSkills';
 import { MediaArtifactsPanel, type MediaArtifactsSummary } from '../../components/workspace/MediaArtifactsPanel';
 import { mediaRetryNotice, type MediaRetryState } from '../../shared/media-retry';
+import { cloudDocumentResultSchema } from '../../shared/cloud-document-result';
 import { ArrangementMediaPanel, savedArrangementImages } from '../../components/workspace/ArrangementMediaPanel';
 import { ResultFileCard } from '../../components/workspace/ResultFileCard';
 import { FileAttachmentTarget, type AddFileToConversation } from '../../components/workspace/file-menu-actions';
@@ -113,9 +114,13 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const [conversationSkipped, setConversationSkipped] = useState(false);
   const handleMediaSummary = useCallback((summary: typeof mediaSummary) => setMediaSummary(summary), []);
   const noConversationResults = mediaSummary.images === 0 && mediaSummary.videos === 0 && !mediaSummary.error && mediaSummary.retryState === 'clear';
-  const showEmptyResults = work.deliverables.length === 0 && (isConversation ? noConversationResults : !work.arrangementExecution?.media?.length);
+  const cloudDocuments = (work.cloudDocuments ?? []).flatMap(document => {
+    const parsed = cloudDocumentResultSchema.safeParse(document);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const showEmptyResults = work.deliverables.length === 0 && cloudDocuments.length === 0 && (isConversation ? noConversationResults : !work.arrangementExecution?.media?.length);
   const savedImages = !isConversation && scheduledExecutionClosed ? savedArrangementImages(work.arrangementExecution?.media ?? [], work.deliverables) : [];
-  const resultCount = work.deliverables.length + (isConversation ? (mediaSummary.images ?? 0) + (mediaSummary.videos ?? 0) : savedImages.length);
+  const resultCount = work.deliverables.length + cloudDocuments.length + (isConversation ? (mediaSummary.images ?? 0) + (mediaSummary.videos ?? 0) : savedImages.length);
   const inspectorCloseButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const dialog = inspector.current;
@@ -276,7 +281,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             <FileAttachmentTarget.Provider value={isConversation && !work.fromWechat ? addFromResults : null}>
             {isConversation ? <MediaArtifactsPanel taskId={work.id} retryRunId={work.lastRunId} visible={panel === 'results'} onSummary={handleMediaSummary} presentation="results" /> : null}
             {!isConversation && panel === 'results' && work.arrangementExecution?.media?.length ? <ArrangementMediaPanel media={work.arrangementExecution.media} deliverables={work.deliverables} closed={scheduledExecutionClosed} /> : null}
-            {work.deliverables.length || savedImages.length ? (
+            {work.deliverables.length || savedImages.length || cloudDocuments.length ? (
               <div className="ent-wk-final-files">
                 {groupDeliverables(work.deliverables, isConversation).map(group => (
                   <section key={group.key} className="ent-wk-final-group">
@@ -286,6 +291,21 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
                     </div>
                   </section>
                 ))}
+                {cloudDocuments.length ? <section className="ent-wk-final-group" aria-label="云文档">
+                  <div className="result-file-list">
+                    {cloudDocuments.map(document => <div className="result-file-card-list" key={`${document.provider}:${document.fileId}`}>
+                      <div className="result-file-footer">
+                        <span className="result-list-file-icon"><Cloud size={17} aria-hidden /></span>
+                        <div className="result-list-file-label"><strong className="result-file-name" title={document.name}>{document.name}</strong><small>金山文档 · 在线</small></div>
+                        <div className="result-file-actions">
+                          <a className="ent-btn" href={document.url} target="_blank" rel="noopener noreferrer" aria-label={`打开在线文档：${document.name}`}>
+                            <ExternalLink size={14} aria-hidden />打开在线文档
+                          </a>
+                        </div>
+                      </div>
+                    </div>)}
+                  </div>
+                </section> : null}
                 {panel === 'results' && savedImages.length > 0 ? <section className="ent-wk-final-group">
                   <h3>已保存 · 未验收</h3>
                   <div className="result-file-list">

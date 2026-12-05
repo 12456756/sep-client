@@ -91,6 +91,41 @@ try {
       loadFailures.push(`${response.status()} ${new URL(response.url()).pathname}`)
     }
   })
+  await electron.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents
+    wc.setWindowOpenHandler(({ url }) => {
+      Reflect.set(wc, 'resultTestExternalUrl', url)
+      return { action: 'deny' }
+    })
+  })
+  const resultTrigger = page.getByRole('button', { name: '查看产出结果', exact: true })
+  const cloudDialog = page.locator('.ent-wk-inspector[open]')
+  await mkdir(screenshotDirectory, { recursive: true })
+  for (const [theme, viewport] of [['light', { width: 1280, height: 900 }], ['dark', { width: 420, height: 800 }]]) {
+    await page.setViewportSize(viewport)
+    await page.goto(`${origin}/__result-test?cloud=1${theme === 'dark' ? '&dark=1' : ''}`)
+    await resultTrigger.focus()
+    await page.keyboard.press('Enter')
+    const close = cloudDialog.getByRole('button', { name: '关闭详情面板', exact: true })
+    const link = cloudDialog.getByRole('link', { name: '打开在线文档：测试文档.pdf' })
+    await link.waitFor()
+    assert.equal(await close.evaluate(el => el === document.activeElement), true)
+    await page.keyboard.press('Tab')
+    assert.equal(await link.evaluate(el => el === document.activeElement && window.getComputedStyle(el).outlineStyle !== 'none'), true)
+    assert.equal(await cloudDialog.getByText('1 个文件', { exact: true }).count(), 1)
+    assert.equal(await cloudDialog.getByText('暂无产出结果').count(), 0)
+    assert.equal(await cloudDialog.locator('.ent-wk-results-content').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+    await cloudDialog.screenshot({ path: join(screenshotDirectory, `cloud-document-${theme}.png`) })
+    await page.keyboard.press('Enter')
+    assert.equal(await electron.evaluate(({ BrowserWindow }) => Reflect.get(BrowserWindow.getAllWindows()[0].webContents, 'resultTestExternalUrl')), 'https://kdocs.cn/l/Pdf1')
+    await page.keyboard.press('Shift+Tab')
+    assert.equal(await close.evaluate(el => el === document.activeElement), true)
+    await page.keyboard.press('Escape')
+    assert.equal(await resultTrigger.evaluate(el => el === document.activeElement), true)
+  }
+  console.log('PASS Electron cloud document: result count, external link, focus, light and narrow dark layouts')
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${origin}/__result-test`)
   await page.getByRole('button', { name: '查看产出结果', exact: true }).click()
   const inspector = page.locator('.ent-wk-inspector[open]')
   const width = await inspector.evaluate(dialog => dialog.getBoundingClientRect().width)

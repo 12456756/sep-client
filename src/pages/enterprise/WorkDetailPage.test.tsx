@@ -18,6 +18,7 @@ import { buildArrangementTranscript } from '../../features/enterprise/arrangemen
 import { MediaArtifactsPanel } from '../../components/workspace/MediaArtifactsPanel';
 import { IMAGE_MISSING_TARGET_MESSAGE } from '../../shared/media-failure';
 import * as mediaRetry from '../../shared/media-retry';
+import * as cloudDocumentResult from '../../shared/cloud-document-result';
 import { ArrangementMediaPanel, savedArrangementImages } from '../../components/workspace/ArrangementMediaPanel';
 import { DocumentPreviewButton } from '../../components/workspace/DocumentPreviewButton';
 import { ResultFileOpenMenu } from '../../components/workspace/ResultFileOpenMenu';
@@ -76,6 +77,7 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/InlineFileApproval': { InlineFileApproval: () => null },
   '../../components/workspace/MediaArtifactsPanel': { MediaArtifactsPanel },
   '../../shared/media-retry': mediaRetry,
+  '../../shared/cloud-document-result': cloudDocumentResult,
   '../../components/workspace/ArrangementMediaPanel': { ArrangementMediaPanel, savedArrangementImages },
   '../../components/workspace/DocumentPreviewButton': { DocumentPreviewButton },
   '../../components/workspace/ResultFileCard': { ResultFileCard },
@@ -852,6 +854,21 @@ describe('WorkDetailPage media entry', () => {
     const html = renderDetail({ ...work, deliverables: [{ id: 'report', name: 'report.docx', path: 'C:\\work\\report.docx', note: '内部节点交付说明', format: 'docx' }] });
     assert.match(html, /report\.docx/);
     assert.doesNotMatch(html, /内部节点交付说明|暂无产出结果|员工还没有产出文件/);
+  });
+
+  it('renders registered Kdocs PDFs as online results only and ignores unsafe URLs', () => {
+    const item = buildWorkItem({ task: {
+      id: 'cloud-work', title: '生成 PDF', prompt: '生成 PDF', status: 'completed', workDir: null,
+      createdAt: 1, startedAt: 2, completedAt: 3, error: null, files: [], logs: [],
+      ownerId: 'member', ownerEnterpriseId: 'enterprise', activeRunId: null,
+      workType: { state: 'resolved', kind: 'conversation' }, cloudDocuments: [
+      { provider: 'kdocs', fileId: '1', name: '测试文档.pdf', url: 'https://www.kdocs.cn/l/Pdf1' },
+      { provider: 'kdocs', fileId: '2', name: '不可信.pdf', url: 'https://www.kdocs.cn.example/l/Pdf2' },
+    ] }, employees: [] });
+    const html = renderDetail(item);
+    assert.match(html, /href="https:\/\/www\.kdocs\.cn\/l\/Pdf1" target="_blank" rel="noopener noreferrer" aria-label="打开在线文档：测试文档\.pdf"/);
+    assert.match(html, /金山文档 · 在线/);
+    assert.doesNotMatch(html, /暂无产出结果|预览文档：测试文档|另存为：测试文档|不可信\.pdf/);
   });
 
   it('shows one short empty state for an arrangement with no file or media results', () => {
