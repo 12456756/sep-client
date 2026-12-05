@@ -1,10 +1,15 @@
 import { lstat, realpath } from 'node:fs/promises'
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { isSafeDeliveryPath } from '../domain/arrangement-plan'
 import { ResultFilePathError, resultFileSystemError } from '../errors/result-file-path-error'
 
 function inside(relativePath: string): boolean {
   return !!relativePath && relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath)
+}
+
+function canonicallyInside(root: string, path: string): boolean {
+  // Do not case-fold canonical paths: Windows can have case-sensitive directories.
+  return path !== root && path.startsWith(root.endsWith(sep) ? root : root + sep)
 }
 
 function samePathSpelling(requested: string, actual: string): boolean {
@@ -13,18 +18,22 @@ function samePathSpelling(requested: string, actual: string): boolean {
 
 /** Resolve an existing child of a canonical directory without accepting a link or a different parent. */
 export async function resolveUnlinkedChild(parent: string, name: string, kind: 'file' | 'directory') {
+  if (!name || basename(name) !== name || name === '.' || name === '..') throw new ResultFilePathError('invalidPath')
   const requested = join(parent, name)
   const stat = await lstat(requested)
   if (stat.isSymbolicLink()) throw new ResultFilePathError('link')
   if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) throw new ResultFilePathError('notFile')
   const path = await realpath(requested)
-  if (dirname(path) !== parent || !samePathSpelling(requested, path)) {
-    throw new ResultFilePathError('outside')
+  if (dirname(path) === parent && samePathSpelling(requested, path)) return { path, stat }
+  if (process.platform === 'win32' && dirname(path) === await realpath(parent)) {
+    // Windows may expand an 8.3 name. Require the original entry and the canonical entry to be the same object.
+    const actual = await lstat(path)
+    if (!actual.isSymbolicLink() && stat.ino !== 0 && actual.ino === stat.ino && actual.dev === stat.dev) return { path, stat }
   }
-  return { path, stat }
+  throw new ResultFilePathError('outside')
 }
 
-/** Managed paths, unlike configured workspace roots, must not traverse aliases at any level. */
+/** Managed paths, unlike configured workspace roots, must not traverse links at any level. */
 export async function resolveUnlinkedDirectory(input: string): Promise<string> {
   if (!isAbsolute(input)) throw new ResultFilePathError('invalidPath')
   const absolute = resolve(input)
@@ -37,8 +46,15 @@ export async function resolveUnlinkedDirectory(input: string): Promise<string> {
     if (!stat.isDirectory()) throw new ResultFilePathError('notFile')
   }
   const path = await realpath(absolute)
-  if (!samePathSpelling(absolute, path)) throw new ResultFilePathError('outside')
-  return path
+  if (samePathSpelling(absolute, path)) return path
+  if (process.platform === 'win32') {
+    let canonical = await realpath(root)
+    for (const name of absolute.slice(root.length).split(sep).filter(Boolean)) {
+      canonical = (await resolveUnlinkedChild(canonical, name, 'directory')).path
+    }
+    if (canonical === path) return path
+  }
+  throw new ResultFilePathError('outside')
 }
 
 /** Trust the configured workspace root, but reject links within its result paths. */
@@ -60,10 +76,22 @@ export async function resolveWorkspaceResult(workspace: string, file: string) {
   const candidates = [relative(configured, declared), relative(root, declared)]
   if (candidates.includes('')) throw new ResultFilePathError('notFile')
   const suffix = candidates.find(inside)
-  if (!suffix) throw new ResultFilePathError('outside')
-  if (!isSafeDeliveryPath(suffix)) throw new ResultFilePathError('invalidPath')
-
   try {
+    if (!suffix) {
+      if (process.platform !== 'win32' || !isAbsolute(file)) throw new ResultFilePathError('outside')
+      // An absolute result can spell the workspace using a DOS short name even when workDir spells it in full.
+      // Only consider an existing canonical descendant, and still validate the original path without following links.
+      const canonical = await realpath(declared).catch(() => null)
+      if (!canonical || !canonicallyInside(root, canonical)) throw new ResultFilePathError('outside')
+      if (!isSafeDeliveryPath(relative(root, canonical)) || !isSafeDeliveryPath(basename(declared))) {
+        throw new ResultFilePathError('invalidPath')
+      }
+      const parent = await resolveUnlinkedDirectory(dirname(declared))
+      const source = await resolveUnlinkedChild(parent, basename(declared), 'file')
+      if (source.path !== canonical) throw new ResultFilePathError('outside')
+      return { root, ...source }
+    }
+    if (!isSafeDeliveryPath(suffix)) throw new ResultFilePathError('invalidPath')
     const parts = suffix.split(sep)
     let current = root
     for (const [index, part] of parts.entries()) {
@@ -73,8 +101,7 @@ export async function resolveWorkspaceResult(workspace: string, file: string) {
       if (index < parts.length - 1 ? !entry.isDirectory() : !entry.isFile()) throw new ResultFilePathError('notFile')
     }
     const path = await realpath(current)
-    // Both sides are canonical. Exact containment also respects case-sensitive directories on Windows.
-    if (!path.startsWith(root.endsWith(sep) ? root : root + sep) || path === root) throw new ResultFilePathError('outside')
+    if (!canonicallyInside(root, path)) throw new ResultFilePathError('outside')
     if (isAbsolute(file) && await realpath(declared) !== path) throw new ResultFilePathError('outside')
     const stat = await lstat(path)
     if (stat.isSymbolicLink()) throw new ResultFilePathError('link')
