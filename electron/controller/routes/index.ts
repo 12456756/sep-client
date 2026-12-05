@@ -13,6 +13,7 @@ import { taskRoutes } from './task'
 import { arrangementRoutes } from './arrangement'
 import { computeCreditRoutes } from './compute-credit'
 import { profileWalletRoutes } from './profile-wallet'
+import { accountSettingsRoutes } from './account-settings'
 import { notificationRoutes } from './notifications'
 import { updateRoutes } from './update'
 import { mediaRoutes } from './media'
@@ -44,6 +45,7 @@ export const routes: readonly Route[] = [
   ...arrangementRoutes,
   ...computeCreditRoutes,
   ...profileWalletRoutes,
+  ...accountSettingsRoutes,
   ...notificationRoutes,
   ...systemRoutes,
   ...updateRoutes,

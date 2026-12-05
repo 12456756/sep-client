@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ClientProfile } from '../../shared/profile-wallet-contracts'
 import type { UploadInput } from '../../shared/ipc'
+import type { AccountProfile } from '../../shared/account-settings-contracts'
 
 type UploadKind = 'avatar' | 'logo' | null
 
@@ -10,6 +11,7 @@ export function useClientProfile() {
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState<UploadKind>(null)
   const [error, setError] = useState<string | null>(null)
+  const [account, setAccount] = useState<AccountProfile | null>(null)
 
   const refresh = useCallback(async (): Promise<ClientProfile> => {
     setLoading(true)
@@ -54,7 +56,11 @@ export function useClientProfile() {
   }, [refresh])
 
   return {
-    profile,
+    profile: profile && account?.id === profile.user.id
+      ? { ...profile, user: { ...profile.user, name: account.name, email: account.email } }
+      : profile,
+    account,
+    setAccount,
     loading,
     uploading,
     error,

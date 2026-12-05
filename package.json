@@ -20,6 +20,7 @@
     "check:boundaries": "tsx scripts/check-boundaries.ts",
     "test:renderer": "tsx --test src/features/enterprise/*.test.ts src/features/knowledge/*.test.ts src/features/speech/*.test.ts src/shared/*.test.ts src/components/ToolApprovalDialog.test.tsx src/components/workspace/WorkspaceComposer.test.tsx src/components/enterprise/arrange/*.test.tsx src/components/enterprise/scheduled/*.test.tsx src/features/update/*.test.ts src/components/enterprise/UpdateNotice.test.tsx src/components/enterprise/update-restart.test.ts src/pages/enterprise/WorkDetailPage.test.tsx src/pages/enterprise/EmployeesPage.test.tsx src/pages/enterprise/EmployeeDetailPage.test.tsx src/components/enterprise/AppSideNav.test.tsx src/components/enterprise/DefaultWorkspaceSettings.test.tsx src/pages/enterprise/WorkListPane.test.tsx src/pages/enterprise/WorkListActions.test.tsx src/features/skill-import/*.test.ts src/pages/SkillImportPage.test.tsx",
     "test:employees:ui": "node scripts/test-employees-ui.mjs",
+    "test:account:ui": "node scripts/test-account-settings-ui.mjs",
     "test:marketplace:ui": "node scripts/test-marketplace-ui.mjs",
     "test:results:electron": "node scripts/test-result-files-electron.mjs",
     "test:html-preview:electron": "node scripts/test-static-html-preview-electron.mjs",

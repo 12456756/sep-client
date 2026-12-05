@@ -106,7 +106,7 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
   const [updateOpen, setUpdateOpen] = useState(false);
   const profile = profileWorkspace.profile;
   const userAvatar = displayedUserAvatar(profile, initialUserAvatar ?? null, userName);
-  const displayUserName = profile?.user.name || userName;
+  const displayUserName = profileWorkspace.account?.name || profileWorkspace.account?.email || profile?.user.name || userName;
   const displayEnterpriseName = profile ? profile.enterprise?.name || overview.name : overview.name;
   const displayEnterpriseLogo = displayedEnterpriseLogo(profile, overview.logo);
   const isHome = contentRoute.name === 'home';
@@ -229,7 +229,9 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
       {settingsOpen ? (
         <ProfileSettingsDialog
           profile={profile}
-          userName={userName}
+          userName={displayUserName}
+          onProfile={profileWorkspace.setAccount}
+          onLogout={onLogout}
           models={[...new Set(workspace.myEmployees.flatMap(employee => employee.allowedModels))]}
           canManage={canManage}
           uploading={profileWorkspace.uploading}

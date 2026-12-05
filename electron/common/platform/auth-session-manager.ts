@@ -76,6 +76,15 @@ export class AuthSessionManager {
     return this.meta
   }
 
+  updateProfileMeta(profile: { id: string; name: string | null; email: string }): void {
+    if (!this.meta || this.meta.memberId !== profile.id) return
+    const displayName = profile.name || profile.email
+    if (this.meta.displayName === displayName && this.meta.email === profile.email) return
+    const next = { ...this.meta, displayName, email: profile.email }
+    saveAuthMeta(next)
+    this.meta = next
+  }
+
   getSessionRevision(): number {
     return this.sessionRevision
   }
