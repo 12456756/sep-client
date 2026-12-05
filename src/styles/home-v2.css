@@ -42,8 +42,51 @@
 .sep-home-welcome p { margin: 5px 0 0; color: #6f788b; font-size: var(--ent-fs-body); }
 .sep-home-stats { display: flex; gap: 10px; align-self: stretch; }
 .sep-home-stat { display: flex; align-items: center; gap: 11px; min-width: 120px; padding: 10px 14px; background: var(--home-panel); border: 1px solid #e7e5eb; border-radius: 11px; }
-.sep-home-stat-icon { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 7px; color: white; background: linear-gradient(135deg, #94aabd, #60778e); box-shadow: inset 0 1px 4px #ffffff90; }
+.sep-home-stat-icon { display: grid; place-items: center; flex-shrink: 0; width: 35px; height: 35px; border-radius: 7px; color: white; background: linear-gradient(135deg, #94aabd, #60778e); box-shadow: inset 0 1px 4px #ffffff90; }
 .sep-home-stat-icon svg { width: 23px; height: 23px; stroke-width: 1.6; }
+.sep-home-stat.unsubscribed .sep-home-stat-icon { background: linear-gradient(135deg, #e3b572, #a8682c); }
+button.sep-home-stat { color: inherit; text-align: left; }
+button.sep-home-stat:hover small { text-decoration: underline; }
+.feedback-dialog.home-subscription-dialog { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 16px; width: 640px; border-color: var(--ent-line); background: var(--ent-panel); color: var(--ent-ink); }
+.home-subscription-dialog:has(.home-subscription-toolbar) { height: min(432px, 70dvh); }
+:root:has(.ent-shell.dark) .feedback-dialog.home-subscription-dialog { border-color: var(--ent-line); background: var(--ent-panel); color: var(--ent-ink); }
+.home-subscription-header { display: flex; align-items: center; gap: 12px; padding-inline-end: 24px; }
+.home-subscription-heading-icon { display: grid; flex: 0 0 40px; width: 40px; height: 40px; place-items: center; border-radius: 8px; background: var(--ent-brand-soft); color: var(--ent-brand-ink); }
+.home-subscription-header .feedback-title { margin: 0; }
+.home-subscription-header p { margin: 2px 0 0; color: var(--ent-ink-3); font-size: 12px; }
+.home-subscription-body { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; min-height: 0; }
+.home-subscription-toolbar { display: grid; gap: 10px; }
+.home-subscription-segment { justify-self: start; max-width: 100%; box-sizing: border-box; }
+.home-subscription-segment button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding-inline: 11px; white-space: nowrap; }
+.home-subscription-segment button span { min-width: 22px; padding: 1px 5px; border-radius: 999px; background: var(--ent-panel); color: var(--ent-ink-3); font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
+.home-subscription-segment button.active span { background: var(--ent-brand-soft); color: var(--ent-brand-ink); }
+.home-subscription-search { min-width: 0; padding-inline: 12px; }
+.home-subscription-search input { min-width: 0; min-height: 36px; }
+.home-subscription-dialog :is(.home-subscription-segment button, .home-subscription-scroll):focus-visible { outline: 2px solid var(--ent-brand-ink) !important; box-shadow: none !important; }
+.home-subscription-scroll { outline-offset: -2px; }
+.home-subscription-result { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 0 0; border-top: 1px solid var(--ent-line-soft); color: var(--ent-ink-3); font-size: 12px; }
+.home-subscription-result strong { color: var(--ent-ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+.home-subscription-scroll { grid-row: 2; min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.home-subscription-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.home-subscription-card { display: grid; width: 100%; height: 100%; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0; padding: 9px 10px; border: 1px solid var(--ent-line-soft); border-radius: 8px; background: var(--ent-panel-subtle); color: var(--ent-ink); font: inherit; text-align: left; cursor: pointer; }
+.home-subscription-card:hover { border-color: var(--ent-line); background: var(--ent-panel); }
+.home-subscription-dialog .home-subscription-card:focus-visible { background: var(--ent-brand-softer); outline: 1px solid var(--ent-brand-ink) !important; outline-offset: -1px; box-shadow: none !important; }
+.home-subscription-card-chevron { color: var(--ent-ink-3); }
+.home-subscription-card:is(:hover, :focus-visible) .home-subscription-card-chevron { color: var(--ent-brand-ink); }
+.home-subscription-grid li strong { display: block; line-height: 1.4; }
+.home-subscription-grid li small, .home-subscription-note { color: var(--ent-ink-3); }
+.home-subscription-grid li small { display: block; margin-top: 2px; font-size: 12px; }
+.home-subscription-note { margin: 0; padding-block: 8px; }
+.home-subscription-dialog .feedback-actions { border-top: 1px solid var(--ent-line-soft); padding-top: 12px; }
+@media (max-width: 520px) {
+  .feedback-dialog.home-subscription-dialog { gap: 12px; padding: 16px; }
+  .home-subscription-grid { grid-template-columns: minmax(0, 1fr); }
+  .home-subscription-segment button { padding-inline: 7px; }
+}
+@media (max-width: 360px) {
+  .home-subscription-segment { width: 100%; border-radius: 8px; }
+  .home-subscription-segment button { flex: 1; min-width: 0; flex-wrap: wrap; gap: 2px 4px; border-radius: 6px; white-space: normal; }
+}
 .sep-home-stat.working .sep-home-stat-icon { background: linear-gradient(135deg, #f0969c, #c11b2b 80%); }
 .sep-home-stat.idle .sep-home-stat-icon { background: linear-gradient(135deg, #90bfb1, #468172); }
 .sep-home-stat strong { display: block; font-size: 23px; font-weight: 650; line-height: 1.05; font-variant-numeric: tabular-nums; }
@@ -212,6 +255,7 @@
   .sep-home-main { gap: 18px; }
   .sep-home-welcome h1 { font-size: 20px; }
   .sep-home-welcome p { font-size: var(--ent-fs-body); }
+  .sep-home-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sep-home-stat { min-width: 0; gap: 7px; padding: 8px; }
   .sep-home-stat-icon { width: 28px; height: 28px; }
   .sep-home-stat strong { font-size: 20px; }

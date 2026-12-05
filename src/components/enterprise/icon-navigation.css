@@ -260,38 +260,6 @@
   color: var(--ent-danger);
 }
 
-.ent-icon-hint {
-  z-index: 100;
-  max-width: min(280px, calc(100vw - 80px));
-  overflow-wrap: anywhere;
-  padding: 6px 8px;
-  border: 1px solid var(--ent-line);
-  border-radius: 5px;
-  color: var(--ent-ink);
-  background: var(--ent-panel);
-  box-shadow: var(--ent-shadow-lift);
-  font-size: var(--ent-fs-note);
-  line-height: 1.25;
-  animation: ent-icon-hint-in 150ms ease-out;
-}
-
-.ent-icon-hint-arrow {
-  fill: var(--ent-panel);
-}
-
-:root:has(.ent-shell.dark) .ent-icon-hint {
-  border-color: var(--ent-dark-line);
-  color: var(--ent-dark-ink);
-  background: var(--ent-dark);
-}
-
-:root:has(.ent-shell.dark) .ent-icon-hint-arrow { fill: var(--ent-dark); }
-
-@keyframes ent-icon-hint-in {
-  from { opacity: 0; transform: translateX(-3px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .ent-side.ent-icon-nav,
   .ent-side.ent-icon-nav .ent-icon-brand-button,
@@ -301,8 +269,7 @@
   .ent-side.ent-icon-nav .ent-icon-brand-button svg,
   .ent-side.ent-icon-nav .ent-icon-account-button svg,
   .ent-side.ent-icon-nav .ent-enterprise-logo,
-  .ent-side.ent-icon-nav .ent-icon-account-button .ent-face,
-  .ent-icon-hint { transition: none; animation: none; }
+  .ent-side.ent-icon-nav .ent-icon-account-button .ent-face { transition: none; animation: none; }
   .ent-side.ent-icon-nav button.ent-icon-brand-button:active,
   .ent-side.ent-icon-nav .ent-icon-account-button:active,
   .ent-side.ent-icon-nav .ent-icon-nav-item:active { transform: none; }

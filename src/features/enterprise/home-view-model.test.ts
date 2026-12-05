@@ -1,8 +1,37 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { GENERAL_ASSISTANT_ID } from './general-assistant';
-import { createHomeViewModel } from './home-view-model';
+import { createHomeViewModel, groupUnsubscribedEmployees, listUnsubscribedEmployees } from './home-view-model';
 import type { SiliconEmployee, WorkItem } from './types';
+
+describe('unsubscribed employees', () => {
+  const catalog = (...ids: string[]) => ids.map(employeeId => ({ employeeId, name: employeeId, position: 'Role', description: '', capabilities: [] }));
+
+  it('lists unique published employees without an active subscription for this member', () => {
+    assert.deepEqual(listUnsubscribedEmployees(catalog('subscribed', 'subscribed', 'paused', 'revoked', 'missing', 'missing'), [
+      { employeeId: 'subscribed', status: 'ACTIVE' },
+      { employeeId: 'subscribed', status: 'ACTIVE' },
+      { employeeId: 'paused', status: 'PAUSED' },
+      { employeeId: 'revoked', status: 'REVOKED' },
+      { employeeId: 'delisted', status: 'ACTIVE' },
+    ]), catalog('paused', 'revoked', 'missing'));
+  });
+
+  it('handles empty and fully subscribed directories without negative counts', () => {
+    const subscriptions = [{ employeeId: 'listed', status: 'ACTIVE' }] as const;
+    assert.deepEqual(listUnsubscribedEmployees([], subscriptions), []);
+    assert.deepEqual(listUnsubscribedEmployees(catalog('listed'), subscriptions), []);
+    assert.deepEqual(listUnsubscribedEmployees(catalog('listed'), []), catalog('listed'));
+  });
+
+  it('separates unassigned employees from employees without an active enterprise subscription', () => {
+    const entries = listUnsubscribedEmployees(catalog('personal', 'enterprise-only', 'other'), [{ employeeId: 'personal', status: 'ACTIVE' }]);
+    assert.deepEqual(groupUnsubscribedEmployees(entries, new Set(['enterprise-only', 'personal', 'delisted'])), {
+      memberUnassigned: catalog('enterprise-only'), enterpriseUnsubscribed: catalog('other'),
+    });
+    assert.deepEqual(groupUnsubscribedEmployees(entries, new Set()), { memberUnassigned: [], enterpriseUnsubscribed: entries });
+  });
+});
 
 const employee = (id: string, patch: Partial<SiliconEmployee> = {}): SiliconEmployee => ({
   id, name: id, avatar: null, avatarAsset: null, mark: id, roleName: '员工', department: null,

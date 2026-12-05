@@ -1,5 +1,25 @@
 import { GENERAL_ASSISTANT_ID } from './general-assistant';
+import type { Subscription } from '../../shared/types';
+import type { PlatformEmployeeCatalogEntry } from '../../shared/platform-supplement-contracts';
 import type { SiliconEmployee, WorkItem } from './types';
+
+export function listUnsubscribedEmployees(catalog: readonly PlatformEmployeeCatalogEntry[], subscriptions: readonly Pick<Subscription, 'employeeId' | 'status'>[]): PlatformEmployeeCatalogEntry[] {
+  const seen = new Set(subscriptions.filter(item => item.status === 'ACTIVE').map(item => item.employeeId));
+  return catalog.filter(({ employeeId }) => {
+    if (seen.has(employeeId)) return false;
+    seen.add(employeeId);
+    return true;
+  });
+}
+
+export function groupUnsubscribedEmployees(entries: readonly PlatformEmployeeCatalogEntry[], activeEnterpriseEmployeeIds: ReadonlySet<string>) {
+  const enterpriseUnsubscribed: PlatformEmployeeCatalogEntry[] = [];
+  const memberUnassigned: PlatformEmployeeCatalogEntry[] = [];
+  for (const entry of entries) {
+    (activeEnterpriseEmployeeIds.has(entry.employeeId) ? memberUnassigned : enterpriseUnsubscribed).push(entry);
+  }
+  return { enterpriseUnsubscribed, memberUnassigned };
+}
 
 export interface HomeViewModel {
   roster: SiliconEmployee[];

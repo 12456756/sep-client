@@ -1,0 +1,23 @@
+.ent-icon-hint {
+  z-index: 100;
+  box-sizing: border-box;
+  max-width: min(280px, calc(100vw - 16px), var(--radix-tooltip-content-available-width, 280px));
+  overflow-wrap: anywhere;
+  padding: 6px 9px;
+  border: 1px solid var(--ent-line-strong);
+  border-radius: var(--ent-radius-xs);
+  color: var(--ent-ink);
+  background: var(--ent-panel);
+  box-shadow: var(--ent-shadow-lift);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Portaled hints for Radix dialogs must sit above the dialog and overlay. */
+.ent-icon-hint.in-dialog { z-index: 10004; }
+
+:root:has(.ent-shell.dark) .ent-icon-hint {
+  border-color: var(--ent-dark-line);
+  color: var(--ent-dark-ink);
+  background: var(--ent-dark);
+}

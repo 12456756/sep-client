@@ -657,7 +657,12 @@ export async function getPlatformEmployees(
   params: { keyword?: string; capabilityId?: string; functionalCategory?: string; page?: number; pageSize?: number; sort?: 'updatedAt_desc' | 'createdAt_desc' | 'name_asc' } = {},
 ): Promise<PlatformEmployeePage> {
   const query = platformQuery(params)
-  return platformEmployeePageSchema.parse(await getJson('/client/platform-employees' + query, accessToken, 'employee-directory'))
+  const page = platformEmployeePageSchema.parse(await getJson('/client/platform-employees' + query, accessToken, 'employee-directory'))
+  return { ...page, items: page.items.map(employee => ({
+    ...employee,
+    avatar: resolvePlatformAssetUrl(employee.avatar),
+    avatarAsset: normalizeAvatarAsset(employee.avatarAsset),
+  })) }
 }
 
 export async function getAllPlatformEmployees(accessToken: string): Promise<PlatformEmployeePage['items']> {

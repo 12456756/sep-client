@@ -6,7 +6,7 @@
  */
 import { app, safeStorage } from 'electron'
 import { z } from 'zod'
-import { AuthApiError, getEmployeeSkills, getEmployeeStatus, getEnabledModels, getEnterpriseOrganization, login, previewSkill } from '../../common/platform/platform-api'
+import { AuthApiError, getAllPlatformEmployees, getEmployeeSkills, getEmployeeStatus, getEnabledModels, getEnterpriseOrganization, login, previewSkill } from '../../common/platform/platform-api'
 import { AuthenticationRequiredError } from '../../common/platform/authentication-required-error'
 import { LoginFeedbackError } from '../../common/platform/login-error'
 import { getDeviceFingerprint } from '../../common/platform/device-fingerprint'
@@ -185,6 +185,27 @@ export const authRoutes = [
       throw error
     }
   }),
+
+  route(INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG, NO_INPUT, async ctx => {
+    const { authSession } = ctx.backend
+    const revision = authSession.getSessionRevision()
+    try {
+      const accessToken = await authSession.getValidAccessToken()
+      const employees = await getAllPlatformEmployees(accessToken)
+      if (revision !== authSession.getSessionRevision()) throw new AuthenticationRequiredError()
+      return { success: true, data: employees.filter(employee => employee.employeeStatus === 'APPROVED')
+        .map(({ employeeId, name, position, description, capabilities, avatar, avatarAsset }) => ({
+          employeeId, name, position, description, avatar: avatar ?? null,
+          capabilities: capabilities.map(({ id, name, description }) => ({ id, name, description })),
+          avatarAsset: avatarAsset ? { id: avatarAsset.id, version: avatarAsset.version, faceUrl: avatarAsset.faceUrl, portraitUrl: avatarAsset.portraitUrl } : null })) }
+    } catch (error) {
+      if (revision === authSession.getSessionRevision() &&
+        (error instanceof AuthenticationRequiredError || (error instanceof AuthApiError && error.isUnauthorized))) {
+        ctx.backend.invalidateAuthentication()
+      }
+      throw error
+    }
+  }, { trustedMainFrame: true }),
 
   route(INVOKE_CHANNELS.AUTH_GET_ORGANIZATION, NO_INPUT, async ctx => {
     const revision = ctx.backend.authSession.getSessionRevision()

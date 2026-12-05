@@ -39,6 +39,7 @@ export const enterpriseOverviewSchema = z.object({
 
 export const platformEmployeeSchema = z.object({
   employeeId: resourceId, name: z.string(), position: z.string(), description: z.string(),
+  avatar: nullableText.optional(), avatarAsset: avatarAssetSchema.nullable().optional(),
   functionalCategory: z.string().nullable().optional(), employeeStatus: z.string(),
   availability: z.string(), canApply: z.boolean(), capabilities: z.array(platformEmployeeCapabilitySchema),
   updatedAt: z.string(),
@@ -67,6 +68,9 @@ export const employeeAccessRequestInputSchema = z.object({
 
 export type PlatformEmployeeCapability = z.infer<typeof platformEmployeeCapabilitySchema>
 export type PlatformEmployee = z.infer<typeof platformEmployeeSchema>
+export type PlatformEmployeeCatalogEntry = Pick<PlatformEmployee, 'employeeId' | 'name' | 'position' | 'avatar' | 'avatarAsset' | 'description'> & {
+  capabilities: Pick<PlatformEmployeeCapability, 'id' | 'name' | 'description'>[]
+}
 export type PlatformEmployeePage = z.infer<typeof platformEmployeePageSchema>
 export type EmployeeAccessRequest = z.infer<typeof employeeAccessRequestSchema>
 export type EmployeeAccessRequestInput = z.infer<typeof employeeAccessRequestInputSchema>

@@ -273,6 +273,7 @@ const electronAPI = {
   forgetAccount: email => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_FORGET_ACCOUNT, email),
   logout: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_LOGOUT),
   getSubscriptions: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_INSTANCES),
+  getPlatformEmployeeCatalog: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG),
   getEmployeeStatus: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_EMPLOYEE_STATUS),
   getEnabledModels: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS),
   getEnterpriseOrganization: () => ipcRenderer.invoke(INVOKE_CHANNELS.AUTH_GET_ORGANIZATION),

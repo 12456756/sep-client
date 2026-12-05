@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 export const FEEDBACK_OPERATIONS = {
-  employees: '员工列表加载', employeeStatus: '员工状态加载',
+  employees: '员工列表加载', employeeStatus: '员工状态加载', platformEmployees: '平台员工目录加载',
   create: '工作安排创建', read: '工作安排读取', settings: '执行设置保存',
   attachments: '附件分配保存', preflight: '工作启动检查', start: '工作启动',
   planning: '自动编排', cancel: '取消自动编排', request: '员工申请', requestStatus: '员工申请状态查询',

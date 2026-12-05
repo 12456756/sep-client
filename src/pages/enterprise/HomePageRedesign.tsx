@@ -3,11 +3,12 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { useMemo, useState, type ReactNode } from 'react'
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace'
 import { HomeAssistantCard } from '../../components/enterprise/home/HomeAssistantCard'
+import { HomeUnsubscribedEmployees, type HomeEnterpriseSubscriptions } from '../../components/enterprise/home/HomeUnsubscribedEmployees'
 import { workTypeLabel } from '../../components/enterprise/WorkIndicators'
 import { createHomeDraft, type HomeDraft } from '../../features/enterprise/home-draft'
 import { createHomeViewModel } from '../../features/enterprise/home-view-model'
 import type { EnterpriseWorkspace, ConversationOptions } from '../../features/enterprise/useEnterpriseWorkspace'
-import type { EmployeeLoadState } from '../../features/enterprise/use-workspace-employees'
+import type { EmployeeLoadState, UnsubscribedEmployeeStat } from '../../features/enterprise/use-workspace-employees'
 import type { AppRoute, SiliconEmployee, WorkItem } from '../../features/enterprise/types'
 import { relativeTime } from '../../features/enterprise/vocabulary'
 import '../../styles/home-v2.css'
@@ -24,6 +25,8 @@ export interface HomeDashboardProps {
   visualStats?: { total: number; working: number; idle: number }
   employeeLoad?: EmployeeLoadState
   employeeStatusLoad?: EmployeeLoadState
+  unsubscribedEmployees?: UnsubscribedEmployeeStat
+  enterpriseSubscriptions?: HomeEnterpriseSubscriptions
   workListLoad?: EmployeeLoadState
   busy?: boolean
 }
@@ -33,17 +36,19 @@ interface Props {
   userName?: string
   employeeLoad?: EmployeeLoadState
   employeeStatusLoad?: EmployeeLoadState
+  unsubscribedEmployees?: UnsubscribedEmployeeStat
   draft?: HomeDraft
 }
 
-export function HomePageRedesign({ workspace, userName, employeeLoad, employeeStatusLoad, draft }: Props) {
+export function HomePageRedesign({ workspace, userName, employeeLoad, employeeStatusLoad, unsubscribedEmployees, draft }: Props) {
   const [fallbackDraft] = useState(createHomeDraft)
   return <HomeDashboard userName={userName ?? workspace.userName} employees={workspace.employees} works={workspace.works}
     draft={draft ?? fallbackDraft} onNavigate={workspace.navigate} onSubmit={workspace.startConversation} busy={workspace.busy}
-    employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} workListLoad={workspace.workListLoad} />
+    employeeLoad={employeeLoad} employeeStatusLoad={employeeStatusLoad} unsubscribedEmployees={unsubscribedEmployees} workListLoad={workspace.workListLoad}
+    enterpriseSubscriptions={{ activeEmployeeIds: workspace.activeEnterpriseEmployeeIds, loading: workspace.organizationStatus === 'loading', retry: workspace.retryOrganization }} />
 }
 
-export function HomeDashboard({ userName, employees, works, draft, onNavigate, onSubmit, demo = false, now = Date.now(), visualStats, employeeLoad, employeeStatusLoad, workListLoad, busy = false }: HomeDashboardProps) {
+export function HomeDashboard({ userName, employees, works, draft, onNavigate, onSubmit, demo = false, now = Date.now(), visualStats, employeeLoad, employeeStatusLoad, unsubscribedEmployees, enterpriseSubscriptions, workListLoad, busy = false }: HomeDashboardProps) {
   const model = useMemo(() => createHomeViewModel(employees, works), [employees, works])
   const [tab, setTab] = useState<'recommended' | 'recent'>('recommended')
   const [batch, setBatch] = useState(0)
@@ -64,6 +69,7 @@ export function HomeDashboard({ userName, employees, works, draft, onNavigate, o
       <header className="sep-home-greeting">
         <div className="sep-home-welcome"><Sun size={29} strokeWidth={1.6} aria-hidden /><div><h1>{userName}，{greeting}</h1><p>AI 让工作更简单，让团队更强大！</p></div></div>
         <div className="sep-home-stats" aria-label="员工概览">
+          <HomeUnsubscribedEmployees directory={unsubscribedEmployees} enterprise={enterpriseSubscriptions} />
           <Stat icon={<Users />} label="总数" value={statsUnknown ? null : stats.total} tone="total" />
           <Stat icon={<Zap fill="currentColor" />} label="工作中" value={activityUnknown ? null : stats.working} tone="working" />
           <Stat icon={<ChartPie />} label="空闲" value={activityUnknown ? null : stats.idle} tone="idle" />
@@ -123,7 +129,7 @@ export function HomeDashboard({ userName, employees, works, draft, onNavigate, o
 }
 
 function Stat({ icon, label, value, tone }: { icon: ReactNode; label: string; value: number | null; tone: string }) {
-  return <div className={`sep-home-stat ${tone}`}><span className="sep-home-stat-icon">{icon}</span><span><strong>{value ?? '—'}</strong><small>{label}</small></span></div>
+  return <div className={`sep-home-stat ${tone}`}><span className="sep-home-stat-icon" aria-hidden="true">{icon}</span><span><strong>{value ?? '—'}</strong><small>{label}</small></span></div>
 }
 function More({ label, onClick }: { label: string; onClick: () => void }) {
   return <button type="button" className="sep-home-more" onClick={onClick}>{label}<ChevronRight size={14} aria-hidden /></button>

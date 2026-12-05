@@ -253,6 +253,7 @@ export interface EnterpriseWorkspace extends SkillLibraryWorkspace {
   chooseFolder: (currentPath?: string) => Promise<string | null>;
   organizationMembers: OrganizationCarbonEmployee[];
   organizationEmployees: SiliconEmployee[];
+  activeEnterpriseEmployeeIds: ReadonlySet<string> | null;
   organizationStatus: 'loading' | 'ready' | 'empty' | 'error';
   organizationError: string | null;
   /** Current human member's SEP avatar, if the organization endpoint provides it. */
@@ -471,6 +472,10 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
 
   const organizationEmployees = useMemo(() => organizationData
     ? mapOrganizationEmployees(organizationData, employees) : [], [organizationData, employees]);
+  const activeEnterpriseEmployeeIds = useMemo(() =>
+    (organizationStatus === 'ready' || organizationStatus === 'empty') && organizationData?.enterprise.id === enterpriseId
+      ? new Set(organizationData.employees.filter(employee => employee.active).map(employee => employee.employeeId))
+      : null, [enterpriseId, organizationData, organizationStatus]);
 
   const currentUserAvatar = useMemo(() => {
     const member = organizationData?.members.find(item => item.userId === userId);
@@ -1178,7 +1183,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     stopWork, retryWork, rerunWork, requestReplacementAccess: arrangement.requestReplacementAccess, renameWork, setWorkPinned, deleteWork,
     saveFlow, deleteSavedFlow, runSavedFlow,
     setPermission, setPermissionScope, chooseFolder,
-    organizationMembers, organizationEmployees, organizationStatus, organizationError, currentUserAvatar,
+    organizationMembers, organizationEmployees, activeEnterpriseEmployeeIds, organizationStatus, organizationError, currentUserAvatar,
     refreshOrganization,
     retryOrganization: () => { void refreshOrganization(); },
   };

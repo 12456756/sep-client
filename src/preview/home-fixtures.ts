@@ -69,5 +69,21 @@ export const homePreviewWorks: WorkItem[] = workTitles.map((title, index) => ({
 } as WorkItem));
 
 export const homePreviewStats = { total: 27, working: 0, idle: 10 };
+export const homePreviewUnsubscribed = [
+  { employeeId: 'market-research', name: '市场调研分析师', position: '市场调研', description: '收集行业与竞品信息，梳理市场机会，并产出供业务团队参考的调研简报。',
+    capabilities: [{ id: 'competitor-research', name: '竞品分析', description: '对比目标竞品的定位、定价与渠道策略。' }] },
+  { employeeId: 'brand-strategy', name: '品牌策略顾问', position: '品牌建设' },
+  { employeeId: 'supply-chain', name: '供应链流程顾问', position: '供应链运营' },
+  { employeeId: 'sales-data', name: '销售数据分析师', position: '销售分析',
+    description: '汇总多个渠道的销售数据，核对订单、退款和实收金额，帮助运营人员定位异常并整理复盘材料。',
+    capabilities: [
+      { id: 'sales-reconciliation', name: '销售明细核对', description: '按订单编号关联销售、退款和结算明细，逐项核对商品、渠道归属与实收金额。遇到多次退款、重复入账或跨期结算时，将异常单独列出，保留原始记录和差异来源。\n\n输出可筛选的 Excel 差异明细与汇总表，方便财务和运营人员按渠道复核。' },
+      { id: 'sales-reporting', name: '渠道表现复盘', description: '比较各渠道的销售额、订单量和退款率，标记明显波动并整理复盘要点。' },
+    ] },
+  { employeeId: 'customer-service', name: '客户服务质检员', position: '服务质检', description: '根据质检标准检查客服记录，归纳常见问题并给出改进建议。' },
+  { employeeId: 'campaign-design', name: '活动创意策划师', position: '活动策划' },
+].map((employee, index) => ({ ...employee, description: employee.description ?? '', capabilities: employee.capabilities ?? [],
+  avatar: index === 5 ? null : createAvatar(toonHead, { seed: employee.employeeId }).toDataUri() }));
+export const homePreviewEnterpriseEmployeeIds = new Set(['sales-data', 'customer-service']);
 export const homePreviewUserName = '刘凌';
 export const homePreviewGeneralAssistantId = GENERAL_ASSISTANT_ID;
