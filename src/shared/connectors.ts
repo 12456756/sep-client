@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'tmeet', 'qqmail', 'kdocs', 'github'])
+export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'kdocs', 'github'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
 export const connectorStateSchema = z.object({
   id: connectorIdSchema,
@@ -8,11 +8,14 @@ export const connectorStateSchema = z.object({
   dependency: z.object({ phase: z.enum(['downloading', 'verifying']), received: z.number().int().nonnegative(), total: z.number().int().positive() }).optional(),
   connectedAt: z.number().optional(),
   phase: z.enum(['setup', 'authorization']).optional(),
-  coverage: z.enum(['documents', 'workspace', 'messaging', 'meetings', 'mail', 'development']).optional(),
+  coverage: z.enum(['documents', 'workspace', 'messaging', 'social', 'meetings', 'mail', 'development']).optional(),
   readOnly: z.boolean().optional(),
   accountLabel: z.string().max(256).optional(),
   error: z.string().optional(),
   notice: z.string().optional(),
+  unavailable: z.boolean().optional(),
+  canDisconnect: z.boolean().optional(),
+  douyinQr: z.object({ png: z.string().max(174764).regex(/^[a-z0-9+/]+={0,2}$/i), expiresAt: z.number().int().positive() }).optional(),
 })
 export type ConnectorState = z.infer<typeof connectorStateSchema>
 

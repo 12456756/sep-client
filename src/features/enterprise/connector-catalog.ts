@@ -5,6 +5,7 @@ import tmeetLogo from '../../assets/tencent-meeting.ico';
 import qqMailLogo from '../../assets/qq-mail.ico';
 import kdocsLogo from '../../assets/kdocs.png';
 import githubLogo from '../../assets/github.png';
+import douyinLogo from '../../assets/douyin.svg';
 import type { ConnectorId } from '../../shared/connectors';
 
 export interface ConnectorDefinition {
@@ -18,6 +19,16 @@ export interface ConnectorDefinition {
 }
 
 export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
+  {
+    id: 'douyin', name: '抖音', category: '内容创作', description: '个人作品、收藏与公开视频文本研究',
+    logoUrl: douyinLogo, authorizationAvailable: true,
+    capabilities: [
+      { name: '我的作品', description: '查询当前用户已发布的作品列表。' },
+      { name: '我的收藏', description: '查询当前用户收藏的作品，整理个人选题。' },
+      { name: '作品文本', description: '读取当前授权可访问作品的文本内容。' },
+      { name: '公开内容研究', description: '按作品 ID 读取可用文本，辅助脚本与选题分析。' },
+    ],
+  },
   {
     id: 'github', name: 'GitHub', category: '研发协作', description: '仓库、代码、Issue 与 Pull Request',
     logoUrl: githubLogo, authorizationAvailable: true,

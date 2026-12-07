@@ -58,7 +58,7 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
       </> : <>
         <button type="button" role="menuitem" onClick={() => setView('main')}><ArrowLeft size={16} aria-hidden /><span>连接器</span></button>
         <div role="separator" />
-        <ConnectorChoices demo={demo} selected={selected} onSelect={connectorId => { close(); onSelect(connectorId) }} onGitHubConnect={() => { close(); setGithubOpen(true) }} />
+        <ConnectorChoices demo={demo} selected={selected} onSelect={connectorId => { close(); onSelect(connectorId) }} onGitHubConnect={() => { close(); setGithubOpen(true) }} onDouyinConnect={() => { close(); if (onManage) onManage(); else setManaging(true) }} />
         <div role="separator" />
         <button type="button" role="menuitem" onClick={() => { close(); if (onManage) onManage(); else setManaging(true) }}><Settings size={16} aria-hidden /><span>管理连接器</span><ChevronRight size={15} aria-hidden /></button>
       </>}
@@ -76,19 +76,20 @@ function GitHubComposerConnect({ onClose, restoreFocus }: { onClose(): void; res
   return <GitHubConnectDialog busy={connection.busy} error={connection.error} onConnect={connection.connect} onClose={onClose} restoreFocus={restoreFocus} />
 }
 
-function ConnectorChoices({ demo, selected, onSelect, onGitHubConnect }: Pick<Props, 'demo' | 'selected' | 'onSelect'> & { onGitHubConnect(): void }): React.JSX.Element {
-  return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} demo={demo} selected={selected} onSelect={onSelect} onGitHubConnect={onGitHubConnect} />)}</>
+type ConnectActions = { onGitHubConnect(): void; onDouyinConnect(): void }
+function ConnectorChoices({ demo, selected, onSelect, ...actions }: Pick<Props, 'demo' | 'selected' | 'onSelect'> & ConnectActions): React.JSX.Element {
+  return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} demo={demo} selected={selected} onSelect={onSelect} {...actions} />)}</>
 }
 
-function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect }: Pick<Props, 'demo' | 'selected' | 'onSelect'> & { connector: ConnectorDefinition; onGitHubConnect(): void }): React.JSX.Element {
+function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onDouyinConnect }: Pick<Props, 'demo' | 'selected' | 'onSelect'> & { connector: ConnectorDefinition } & ConnectActions): React.JSX.Element {
   const connection = useConnectors(connector.id)
   const connected = !demo && connection.state.status === 'connected'
   const authorizing = !demo && connection.state.status === 'authorizing'
   const preparing = !demo && connection.state.status === 'preparing'
   const status = demo || !connection.available ? '仅限桌面客户端' : connection.loading ? '加载中' : connection.error ? '状态不可用' : connected ? '已连接' : preparing ? connectorPreparationText(connection.state) : authorizing ? '等待授权' : connection.state.status === 'error' ? '点击重试' : '点击连接'
   return <>
-    <button type="button" role="menuitem" aria-label={`${connector.name}，${status}`} disabled={demo || !connection.available || connection.loading || connection.busy || preparing || authorizing || Boolean(connection.error)}
-      onClick={() => { if (connected) onSelect(connector.id); else if (connector.id === 'github') onGitHubConnect(); else void connection.connect() }}>
+    <button type="button" role="menuitem" aria-label={`${connector.name}，${status}`} disabled={demo || !connection.available || connection.loading || connection.busy || connection.state.unavailable || connector.id !== 'douyin' && (preparing || authorizing) || Boolean(connection.error)}
+      onClick={() => { if (connected) onSelect(connector.id); else if (connector.id === 'github') onGitHubConnect(); else if (connector.id === 'douyin') onDouyinConnect(); else void connection.connect() }}>
       <img src={connector.logoUrl} alt="" /><span>{connector.name}<small>{status}</small></span>
       {connection.loading || connection.busy || preparing || authorizing ? <LoaderCircle size={15} className="spin" aria-hidden /> : connected && selected === connector.id ? <Check size={15} aria-hidden /> : null}
     </button>
