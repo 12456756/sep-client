@@ -89,6 +89,7 @@ import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
 import { managedFileTools, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
+import { workspaceXlsxEnabled, workspaceXlsxTool, XLSX_FILE_TOOL } from './pi-xlsx-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
@@ -503,6 +504,7 @@ export function sessionToolOptions(
   wechatSendEnabled = false,
   wechatOutboundEnabled = false,
   scheduledTextDelivery = false,
+  workspaceXlsx = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
@@ -517,6 +519,7 @@ export function sessionToolOptions(
     ...registeredMediaNames,
     ...registeredVideoNames,
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
+    ...(workspaceXlsx ? [XLSX_FILE_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
@@ -823,6 +826,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     }
     if (selected.includes(CURRENT_TIME_TOOL_NAME)) pi.registerTool(currentTimeToolDefinition())
     if (conversationAttachmentsEnabled(config) && config.conversationAttachments) pi.registerTool(conversationAttachmentTool(config.conversationAttachments))
+    if (workspaceXlsxEnabled(config)) pi.registerTool(workspaceXlsxTool(config))
     if (!config.disableTools && config.localMedia) pi.registerTool(localMediaTool(config.localMedia))
     if (!config.disableTools && config.sendWechatFile) pi.registerTool(wechatSendFileTool(config.sendWechatFile))
     if (!config.disableTools && config.sendWechat) pi.registerTool(wechatSendTool(config.sendWechat))
@@ -935,6 +939,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       if (toolName === CONVERSATION_ATTACHMENT_TOOL) {
         return conversationAttachmentsEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Conversation attachments are not enabled for this run.' }
+      }
+      if (toolName === XLSX_FILE_TOOL) {
+        return workspaceXlsxEnabled(config) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'Workspace XLSX analysis is unavailable.' }
       }
       if (toolName === CURRENT_TIME_TOOL_NAME) {
         const enabled = sessionToolOptions(config.toolPolicy, config.disableTools).tools?.includes(toolName) === true
@@ -1630,7 +1638,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config)),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), workspaceXlsxEnabled(config)),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

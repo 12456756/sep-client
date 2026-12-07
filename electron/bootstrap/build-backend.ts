@@ -1027,6 +1027,7 @@ class BackendRuntime {
       scheduledCreationManagement: this.scheduledCreations,
       selectScheduledOutputDirectory: this.selectScheduledOutputDirectory,
       attachmentInputs: this.attachments,
+      workspaceXlsx: async (bytes, query, signal) => (await this.xlsxAnalysisRuntime.get()).run(bytes, query, signal),
     })
     log.info('task runtime loaded')
     return runtime

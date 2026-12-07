@@ -688,7 +688,8 @@ describe('conversation attachments through the real Pi SDK', () => {
         assert.equal(id, 'attachment-xlsx')
         assert.deepEqual(received, query)
         return { operation: query.operation, sheet: query.sheet, range: query.range, kind: query.kind, scannedRows: 8001,
-          emptyRows: 1, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 8000, includedRows: 8000, excludedKeyRows: 0, excludedValueRows: 0 }
+          emptyRows: 1, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 8000, includedRows: 8000, excludedKeyRows: 0, excludedValueRows: 0,
+          hiddenRows: 0, skippedHiddenRows: 0, filledMergedKeyRows: 0 }
       },
     }
     const { bodies, approvals } = await mediaSession({ conversationAttachments, mediaTools: undefined }, call)
@@ -698,6 +699,57 @@ describe('conversation attachments through the real Pi SDK', () => {
     assert.match(text, /^\{/, text)
     assert.equal(JSON.parse(text).includedRows, 8000)
     assert.equal(approvals, 0)
+  })
+
+  it('exposes XLSX analysis for unattended workspace reads and rejects paths outside the grant', async () => {
+    const call = { name: 'xlsx_file', input: { path: 'daily.xlsx', operation: 'xlsx_inspect' } }
+    let queries = 0
+    const { bodies, approvals } = await mediaSession({ mediaTools: undefined,
+      toolPolicy: { ...readOnlyPolicy, fileAccess: 'workspace', unattended: true, deniedPaths: ['private.xlsx'] },
+      workspaceXlsx: async (bytes, query) => {
+        queries++
+        assert.equal(Buffer.from(bytes).toString(), 'workbook bytes')
+        assert.deepEqual(query, { operation: 'xlsx_inspect' })
+        return { operation: 'xlsx_inspect', visibleSheets: 0, omittedSheets: 0, sheets: [] }
+      },
+    }, [call, { ...call, input: { ...call.input, path: '../outside.xlsx' } },
+      { ...call, input: { ...call.input, path: 'private.xlsx' } }], undefined, async root => {
+      await writeFile(join(root, 'daily.xlsx'), 'workbook bytes')
+      await writeFile(join(root, 'private.xlsx'), 'private bytes')
+    })
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === call.name))
+    assert.equal(queries, 1)
+    assert.equal(approvals, 0)
+    assert.match(messageText(bodies[1].messages.find(message => message.role === 'tool')!.content), /visibleSheets/)
+    for (const body of bodies.slice(2)) {
+      const result = body.messages.filter(message => message.role === 'tool').at(-1)!
+      assert.match(messageText(result.content), /File access denied/)
+    }
+  })
+
+  it('analyzes an external XLSX for unattended local reads without bypassing denied paths', async t => {
+    const external = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-xlsx-'))
+    t.after(() => rm(external, { recursive: true, force: true }))
+    const allowed = join(external, 'daily.xlsx')
+    const denied = join(external, 'private.xlsx')
+    await writeFile(allowed, 'workbook bytes')
+    await writeFile(denied, 'private bytes')
+    const name = 'xlsx_file'
+    let queries = 0
+    const { bodies, approvals } = await mediaSession({ mediaTools: undefined,
+      toolPolicy: { ...readOnlyPolicy, fileAccess: 'local', unattended: true, deniedPaths: [denied] },
+      workspaceXlsx: async (bytes, query) => {
+        queries++
+        assert.equal(Buffer.from(bytes).toString(), 'workbook bytes')
+        assert.deepEqual(query, { operation: 'xlsx_inspect' })
+        return { operation: 'xlsx_inspect', visibleSheets: 0, omittedSheets: 0, sheets: [] }
+      },
+    }, [allowed, denied].map(path => ({ name, input: { path, operation: 'xlsx_inspect' } })))
+    assert.ok(bodies[0].tools?.some(tool => tool.function.name === name))
+    assert.equal(queries, 1)
+    assert.equal(approvals, 0)
+    const result = bodies.at(-1)?.messages.filter(message => message.role === 'tool').at(-1)
+    assert.match(messageText(result!.content), /File access denied/)
   })
 
   it('forwards a selected attachment image as image content, not an encoded text result', async () => {

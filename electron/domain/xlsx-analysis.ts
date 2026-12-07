@@ -17,6 +17,8 @@ export const xlsxQuerySchema = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('xlsx_analyze'), sheet, range, kind: z.enum(xlsxKinds),
     columns: z.array(column).min(1).max(5).optional(),
     valueColumn: column.optional(),
+    visibleRowsOnly: z.boolean().optional(),
+    fillMergedKeys: z.boolean().optional(),
     filters: z.array(z.object({ column, op: z.enum(xlsxComparisons), value: scalar }).strict()).max(8).optional(),
   }).strict(),
 ])
@@ -30,12 +32,13 @@ export type XlsxSample = z.infer<typeof sampleCell>
 const samples = z.array(sampleCell).max(120)
 export const xlsxResultSchema = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('xlsx_inspect'), visibleSheets: count, omittedSheets: count,
-    sheets: z.array(z.object({ name: sheet, usedRange: range.nullable(), nonEmptyRows: count, samples,
+    sheets: z.array(z.object({ name: sheet, usedRange: range.nullable(), nonEmptyRows: count, verticalMergedRanges: count, samples,
       sampleClipped: z.boolean() }).strict()).max(16),
   }).strict(),
   z.object({ operation: z.literal('xlsx_read_range'), sheet, range, cells: samples }).strict(),
   z.object({ operation: z.literal('xlsx_analyze'), sheet, range, kind: z.enum(xlsxKinds),
     scannedRows: count, emptyRows: count, filteredRows: count, unavailableFilterRows: count, matchedRows: count, includedRows: count,
+    hiddenRows: count, skippedHiddenRows: count, filledMergedKeyRows: count,
     excludedKeyRows: count, excludedValueRows: count, missingRows: count.optional(),
     missingByColumn: z.array(z.object({ column, blank: count, error: count, uncachedFormula: count }).strict()).max(5).optional(),
     duplicateRows: count.optional(), duplicateExtraRows: count.optional(),

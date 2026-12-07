@@ -53,6 +53,7 @@ export async function extractAttachment(mediaType: string, bytes: Uint8Array): P
       const { workbook } = await loadXlsxWorkbook(bytes)
       let cells = 0
       for (const sheet of workbook.worksheets) {
+        if (sheet.state !== 'visible') continue
         text += `\n[${sheet.name}]\n`
         sheet.eachRow(row => {
           if (text.length > maxText) return
