@@ -16,6 +16,7 @@ const historyLabelsOnly = process.argv.includes('--history-labels')
 const groupingOnly = process.argv.includes('--task-grouping')
 const defaultWorkspaceOnly = process.argv.includes('--default-workspace')
 const outputDirectoryOnly = process.argv.includes('--output-directory')
+const dataRangeOnly = process.argv.includes('--data-range')
 const fixture = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -147,7 +148,7 @@ createRoot(document.getElementById('root')).render(<FeedbackProvider><React.Stri
 const importRoot = createRoot(document.body.appendChild(document.createElement('div')));
 window.openWorkSchedule = () => importRoot.render(<React.StrictMode><WorkScheduleDialog source={{id:'source-work',title:'原工作标题'}} scopeKey='test-user' onClose={() => importRoot.render(null)} onCreated={saved => { importRoot.render(null); window.scheduleNavigate({name:'scheduled',taskId:saved.id,view:'configuration'}); }} /></React.StrictMode>);
 `
-const bundle = await build({ stdin: { contents: fixture, loader: 'tsx', resolveDir: root }, bundle: true, write: false, outfile: 'fixture.js', format: 'iife', jsx: 'automatic', loader: { '.png': 'dataurl', '.ico': 'dataurl' },
+const bundle = await build({ stdin: { contents: fixture, loader: 'tsx', resolveDir: root }, bundle: true, write: false, outfile: 'fixture.js', format: 'iife', jsx: 'automatic', loader: { '.png': 'dataurl', '.ico': 'dataurl', '.svg': 'dataurl' },
   define: { 'process.env.NODE_ENV': JSON.stringify('development') },
   plugins: [{ name: 'scheduled-ui-asset-stubs', setup(build) {
     // Document rendering is outside this scheduling fixture.
@@ -179,6 +180,48 @@ try {
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`http://127.0.0.1:${server.address().port}${viewport.width === 1280 ? '/?dark' : ''}`)
+    if (dataRangeOnly) {
+      await page.getByRole('button', { name: '新建任务', exact: true }).first().waitFor()
+      await page.evaluate(async () => {
+        const input = { name: '数据日期报告', goal: '调研前一天的数据', subscriptionId: 'employee', modelId: 'test-model', workDir: 'D:/reports', scheduledAt: Date.now() + 3600000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } }
+        const api = window.electronAPI
+        await api.createScheduledTask({ requestId: 'data-range', input })
+        await api.planScheduledTask({ id: 'data-range', expectedRevision: 1 })
+        window.seedRun('completed')
+        window.testData.occurrences[0].resolvedDataRange = { from: Date.parse('2026-12-05T16:00:00Z'), until: Date.parse('2026-12-06T16:00:00Z') }
+        window.scheduleNavigate({ name: 'scheduled', taskId: 'data-range', view: 'configuration' })
+      })
+      await page.getByText('本轮日期基准的上一自然日 · Asia/Shanghai', { exact: true }).waitFor()
+      await page.getByRole('tab', { name: '执行记录', exact: true }).click()
+      await page.getByText(/2026\/12\/06 00:00:00 至 2026\/12\/07 00:00:00（不含结束）/).waitFor()
+      await page.getByRole('tab', { name: '任务配置', exact: true }).click()
+      const edit = page.getByRole('button', { name: '编辑任务配置', exact: true })
+      await edit.click()
+      const dialog = page.getByRole('dialog', { name: '编辑定时任务', exact: true })
+      const kind = dialog.getByLabel('数据日期', { exact: true })
+      assert.equal(await kind.inputValue(), 'calendar')
+      assert.equal(await dialog.getByLabel('向前推几个周期（0 为本期）').inputValue(), '1')
+      await kind.selectOption('fixed')
+      const from = dialog.getByLabel('开始日期', { exact: true })
+      const through = dialog.getByLabel('结束日期（含）', { exact: true })
+      await from.fill('2026-12-05')
+      await through.fill('2026-12-06')
+      await kind.focus()
+      await page.keyboard.press('Tab')
+      assert.equal(await from.evaluate(element => document.activeElement === element && getComputedStyle(element).outlineStyle === 'solid'), true)
+      assert.equal(await dialog.locator('.ent-sch-data-range').evaluate(element => element.scrollWidth <= element.clientWidth + 1), true)
+      await dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await page.getByText('2026-12-05 至 2026-12-06（含） · Asia/Shanghai', { exact: true }).waitFor()
+      await edit.click()
+      assert.equal(await from.inputValue(), '2026-12-05')
+      await kind.selectOption('')
+      await dialog.getByRole('button', { name: '保存', exact: true }).click()
+      await dialog.waitFor({ state: 'detached' })
+      assert.equal(await page.evaluate(() => window.testData.definitions[0].input.dataRange), undefined)
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
     if (creationDeletionOnly) {
       await page.getByRole('button', { name: '新建任务', exact: true }).first().waitFor()
       await page.evaluate(async () => {
@@ -882,5 +925,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

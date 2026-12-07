@@ -358,6 +358,7 @@ export class ScheduledCreationService {
             parsed.task.goal = previous.task.goal ?? parsed.task.goal
             if (previous.task.deliverables.length) parsed.task.deliverables = previous.task.deliverables
             parsed.task.clientImages = previous.task.clientImages
+            parsed.task.dataRange = previous.task.dataRange
             if (!previous.questions.some(item => item.field === 'execution')) parsed.task.execution = previous.task.execution
             parsed.task.schedule.timezone = previous.task.schedule.timezone
             if (previous.task.schedule.kind && parsed.task.schedule.kind !== previous.task.schedule.kind) {

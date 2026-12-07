@@ -7,6 +7,7 @@ import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatS
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
 import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../shared/scheduled-management'
 import { scheduleCronLabel, scheduleManagementApprovalMessage } from '../shared/schedule-approval-message'
+import { describeScheduledDataRange } from '../shared/scheduled-data-range'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 import { MEDIA_QUOTE_CONFIRMATION, mediaQuoteConfirmation, quotePrompt } from '../shared/media-quote-confirmation'
@@ -148,7 +149,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (scheduling) {
       const schedule = conversationScheduleApprovalSchema.safeParse(request.input)
       if (!schedule.success) { settle(false); return }
-      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery, fullFileAccess } = schedule.data
+      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery, dataRange, fullFileAccess } = schedule.data
       scheduleTitle = title
       const separator = '\n\nDeliverables:\n'
       const split = goal.lastIndexOf(separator)
@@ -160,6 +161,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
           { label: recurrence ? '预计首次执行' : '计划执行时间', value: formatScheduleLocalTime(firstRunAt, timezone) },
           { label: '重复规则', value: recurrence ? scheduleCronLabel(recurrence) : '仅执行一次' },
           { label: '时区', value: timezone === 'Asia/Shanghai' ? '北京时间（UTC+8）' : timezone },
+          ...(dataRange ? [{ label: '数据范围', value: describeScheduledDataRange(dataRange) }] : []),
           ...(executor ? [{ label: '执行方式', value: executor }] : []),
           ...(fullFileAccess ? [{ label: '文件权限', value: '完全访问（每次运行均可读写工作区外受支持的本机文件）' }] : []),
           ...(delivery ? [{ label: '投递', value: delivery }] : []),

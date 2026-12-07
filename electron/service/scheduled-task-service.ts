@@ -506,6 +506,9 @@ export class ScheduledTaskService {
         throw new AppError('INVALID_STATE', { message: '此类型的定时任务不能通过会话修改工作内容。' })
       }
       const input = revisedInput(snapshot)
+      if (input.goal !== snapshot.input.goal && snapshot.input.dataRange) {
+        throw new AppError('INVALID_ARGUMENT', { message: '请在定时任务配置中同时核对工作目标和数据范围。原任务未修改。' })
+      }
       if (input.goal !== snapshot.input.goal && (snapshot.input.clientImages || mentionsCountedScheduledClientImages(input.goal))) {
         throw new AppError('INVALID_ARGUMENT', { message: '请在定时任务配置中修改工作目标，并核对客户端生图和参考图编辑的张数。原任务未修改。' })
       }
@@ -564,26 +567,30 @@ export class ScheduledTaskService {
       const source = data.occurrences.find(run => run.id === runId)
       const definition = source && data.definitions.find(item => item.id === source.definitionId)
       if (!source || !definition || definition.deleted) throw new AppError('NOT_FOUND', { message: scheduledRetryMessages.notFound })
-      const rerun = requestId !== undefined && source.status === 'completed'
-      const reason = rerun ? manualExecutionConfigRestriction(source) : manualRetryRestriction(source)
+      const rerun = requestId !== undefined
+      const completedRerun = rerun && source.status === 'completed'
+      const reason = completedRerun ? manualExecutionConfigRestriction(source) : manualRetryRestriction(source)
       if (reason) throw new AppError('INVALID_STATE', { message: reason })
-      // Failure retry stays idempotent per source; successful re-execution is idempotent per click.
+      // Failure recovery is idempotent per source; a fresh rerun is idempotent per request.
       const id = occurrenceId(rerun ? `manual-rerun:${JSON.stringify([runId, requestId])}` : `manual-retry:${runId}`, 0)
       if (data.occurrences.some(run => run.id === id)) return id
       if (rerun && (!isDeepStrictEqual(executionInputs(source.input), executionInputs(definition.input))
         || !isDeepStrictEqual(source.plan, definition.plan) || (source.connectorRevision ?? null) !== (definition.connectorRevision ?? null))) {
         throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunConfigChanged })
       }
-      if (rerun && data.occurrences.some(run => run.manualRetry?.sourceRunId === runId && !terminalScheduledRuns.has(run.status))) {
+      if (data.occurrences.some(run => run.manualRetry?.sourceRunId === runId && !terminalScheduledRuns.has(run.status))) {
         throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.rerunAlreadyActive })
       }
       if (this.timer.state !== 'running') throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.schedulerStopped })
       const now = this.now()
+      const referenceAt = rerun ? now : source.manualRetry?.referenceAt
       data.occurrences.push({ id, taskId: randomUUID(), definitionId: source.definitionId, revision: source.revision,
         scheduledAt: source.scheduledAt, input: structuredClone(source.input), plan: structuredClone(source.plan),
         connectorRevision: source.connectorRevision ?? null,
         ...(source.wechatIntent ? { wechatIntent: structuredClone(source.wechatIntent) } : {}),
-        manualRetry: { sourceRunId: source.id, definitionRevision: definition.revision, ...(rerun ? { kind: 'rerun' as const } : {}) },
+        manualRetry: { sourceRunId: source.id, definitionRevision: definition.revision,
+          ...(rerun ? { kind: 'rerun' as const } : {}), ...(referenceAt !== undefined ? { referenceAt } : {}) },
+        ...(!rerun && source.resolvedDataRange ? { resolvedDataRange: structuredClone(source.resolvedDataRange) } : {}),
         status: 'pending', firstEligibleAt: now, startDeadline: now + 3600000, startedAt: null,
         finishedAt: null, nextRetryAt: null, error: null, attempts: [], stopReason: null })
       return id

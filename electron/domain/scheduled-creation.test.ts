@@ -22,6 +22,41 @@ test('candidate uses interpreted employee, exact model and settings, explicit zo
   assert.deepEqual(ready.task.deliverables, ['report.md', 'sales.csv'])
 })
 
+test('changing only the trigger preserves both the data rule and original relative wording', () => {
+  const candidates = [
+    { goal: '调研前一天的双色球开奖情况', dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } },
+    { goal: '调研 2026-10-20 的双色球开奖情况', dataRange: { kind: 'fixed', from: '2026-10-20', through: '2026-10-20' } },
+    { goal: '调研最近一期双色球开奖情况' },
+  ] as const
+  for (const candidate of candidates) {
+    const interpreted = parseScheduleInterpretation(JSON.stringify({ ...ready, task: { ...ready.task, ...candidate } }))
+    const revised = reviseConversationScheduleClock(interpreted, { hour: 15, minute: 30 })
+    assert.ok(revised)
+    const input = scheduleCandidateInput(revised, settings, now)
+    assert.equal(input.scheduledAt, Date.parse('2026-10-22T07:30:00Z'))
+    assert.equal(input.goal.split('\n')[0], candidate.goal)
+    assert.deepEqual(input.dataRange, 'dataRange' in candidate ? candidate.dataRange : undefined)
+  }
+})
+
+test('parsed candidates distinguish trigger dates from data dates', () => {
+  const triggerAndData = parseScheduleInterpretation(JSON.stringify({ ...ready, task: { ...ready.task,
+    goal: '调研前一天的双色球开奖情况',
+    dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' },
+    schedule: { ...ready.task.schedule, localDateTime: '2026-10-22T09:00' },
+  } }))
+  const input = scheduleCandidateInput(triggerAndData, settings, now)
+  assert.equal(input.scheduledAt, Date.parse('2026-10-22T01:00:00Z'))
+  assert.deepEqual(input.dataRange, { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' })
+  assert.match(input.goal, /前一天的双色球开奖情况/)
+
+  const explicitEvent = parseScheduleInterpretation(JSON.stringify({ ...ready, task: { ...ready.task,
+    goal: '调研最近一期双色球开奖情况',
+    dataRange: undefined,
+  } }))
+  assert.equal(scheduleCandidateInput(explicitEvent, settings, now).dataRange, undefined)
+})
+
 test('automatic candidate retains planning subscription and uses strictly future cron preview', () => {
   const input = scheduleCandidateInput({ ...ready, task: { ...ready.task, execution: { mode: 'auto', subscriptionId: null },
     schedule: { kind: 'cron', timezone: 'Asia/Shanghai', expression: '0 8 * * *', localDateTime: null, description: 'Daily at 8' } } }, settings, now)
