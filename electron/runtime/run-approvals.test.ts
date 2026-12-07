@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict'
 import { ToolApprovals } from './run-approvals'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
+import type { ToolAuthorizationRequest } from '../../src/shared/types'
 
 const handoff = { taskId: 'task', runId: 'run', subscriptionId: 'sub', toolName: 'mcp__playwright__browser_set_mode',
   input: { operation: 'manual-handoff', autoDetect: true } }
@@ -22,15 +23,16 @@ test('interactive execution bypasses generic tool approval without creating pend
 test('existing consent and unattended execution do not inherit the interactive task default', async () => {
   let requestId = ''
   const approvals = new ToolApprovals({ onRequest: request => { requestId = request.requestId } })
-  const reserved = [
+  const reserved: Pick<ToolAuthorizationRequest, 'toolName' | 'input' | 'registeredTool' | 'summary'>[] = [
     { toolName: 'file_select_original', input: { path: '/external/file.txt' } },
     { toolName: 'file_edit_once', input: {} },
     { toolName: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: {}, registeredTool: true },
     { toolName: 'bash', input: {} },
     { toolName: 'media_generate_image', input: {} },
     { toolName: 'dingtalk_execute', input: { args: ['--format=json', 'pat', 'grant'] }, registeredTool: true },
+    { toolName: 'mail_assistant_execute', input: {}, registeredTool: true, summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: 'Hello' } },
     { toolName: 'mcp__playwright__browser_snapshot', input: {}, registeredTool: true, summary: { kind: 'browser-snapshot', savesFile: true } },
-  ] as const
+  ]
   for (const request of reserved) {
     const result = approvals.requestTaskTool({ ...handoff, ...request })
     assert.equal(approvals.getPending(requestId)?.toolName, request.toolName)

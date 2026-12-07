@@ -7,6 +7,7 @@ export const composerConnectorNames: Record<ConnectorId, string> = {
   douyin: '抖音',
   tmeet: '腾讯会议',
   qqmail: 'QQ 邮箱',
+  'mail-assistant': '邮件助手',
   kdocs: '金山文档',
   github: 'GitHub',
 }

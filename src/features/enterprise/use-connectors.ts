@@ -43,6 +43,7 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
       const result = await (action === 'disconnect' ? window.electronAPI.disconnectConnector(id)
         : id === 'github' && credentials && 'token' in credentials ? window.electronAPI.connectGitHub(credentials)
         : id === 'qqmail' && credentials && 'email' in credentials ? window.electronAPI.connectQQMail(credentials)
+        : id === 'mail-assistant' && credentials && 'email' in credentials ? window.electronAPI.connectMailAssistant(credentials)
         : window.electronAPI.connectConnector(id));
       if (!result.success) throw new Error(result.error?.message || '操作失败，请重试');
       await refresh();

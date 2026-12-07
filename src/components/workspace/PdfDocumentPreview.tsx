@@ -14,7 +14,7 @@ async function assetBytes(assets: Record<string, string>, name: string): Promise
   if (!response.ok) throw new Error('PDF resource is unavailable')
   return new Uint8Array(await response.arrayBuffer())
 }
-class CMapReader { async fetch({ name }: { name: string }) { return { cMapData: await assetBytes(cmaps, `${name}.bcmap`), compressionType: 1 } } }
+class CMapReader { async fetch({ name }: { name: string }) { return { cMapData: await assetBytes(cmaps, `${name}.bcmap`), isCompressed: true } } }
 class FontReader { fetch({ filename }: { filename: string }) { return assetBytes(fonts, filename) } }
 
 export default function PdfDocumentPreview({ bytes }: { bytes: Uint8Array }) {

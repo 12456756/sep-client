@@ -212,11 +212,12 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       settle(false)
     }, remaining)
     const sendDingTalk = request.toolName === 'dingtalk_execute' && request.summary?.kind === 'dingtalk-message' && summaryMessage !== undefined
+    const sendMail = request.summary?.kind === 'mail-send' && summaryMessage !== undefined
     void feedback.ask({
       key: `approval:${request.requestId ?? request.timestamp ?? deadline}`,
       message: scheduleTitle ?? message,
       ...(review ? { title: '创建并启用定时任务？', review } : {}),
-      actionLabel: sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.label ?? (browserHandoff ? '已完成，继续' : '允许'),
+      actionLabel: sendMail ? '发送邮件' : sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.label ?? (browserHandoff ? '已完成，继续' : '允许'),
       ...mediaPrompt,
       ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
         reviseScheduleTime = true

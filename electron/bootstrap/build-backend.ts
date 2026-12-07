@@ -106,6 +106,7 @@ import { AttachmentStore } from '../data/attachment-store'
 import { AttachmentService } from '../service/attachment-service'
 import type { AttachmentExtractionRuntime } from '../runtime/attachment-extraction-runtime'
 import type { XlsxAnalysisRuntime } from '../runtime/xlsx-analysis-runtime'
+import type { PdfPageRuntime } from '../runtime/pdf-page-runtime'
 import { randomUUID } from 'node:crypto'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { ScheduledTaskService } from '../service/scheduled-task-service'
@@ -162,6 +163,7 @@ class BackendRuntime {
   private readonly attachmentStore: AttachmentStore
   private readonly attachmentExtractionRuntime: LazyAsync<AttachmentExtractionRuntime>
   private readonly xlsxAnalysisRuntime: LazyAsync<XlsxAnalysisRuntime>
+  private readonly pdfPageRuntime: LazyAsync<PdfPageRuntime>
   readonly documentPreviews: DocumentPreviewService
   readonly resultFiles: ResultFileService
   readonly resultArchive: ResultArchiveService
@@ -246,6 +248,7 @@ class BackendRuntime {
     this.documentPreviewRuntime = loadOnce(async () => (await import('./create-document-preview-runtime')).createDocumentPreviewRuntime())
     this.attachmentExtractionRuntime = loadOnce(async () => (await import('./create-document-preview-runtime')).createAttachmentExtractionRuntime())
     this.xlsxAnalysisRuntime = loadOnce(async () => (await import('./create-document-preview-runtime')).createXlsxAnalysisRuntime())
+    this.pdfPageRuntime = loadOnce(async () => (await import('./create-document-preview-runtime')).createPdfPageRuntime())
     this.speechRuntime = loadOnce(async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     this.speech = new SpeechService({
       scope: this, settings: new SpeechSettingsStore(userDataDir),
@@ -289,6 +292,10 @@ class BackendRuntime {
       const runtime = await this.xlsxAnalysisRuntime.get()
       validate()
       return runtime.run(bytes, query, signal)
+    }, async (bytes, page, signal, validate) => {
+      const runtime = await this.pdfPageRuntime.get()
+      validate()
+      return runtime.run(bytes, page, signal)
     })
     this.taskRunStore = new TaskRunStore(userDataDir)
     this.clientMonitor = new ClientMonitorService({
@@ -811,6 +818,7 @@ class BackendRuntime {
     await Promise.all([this.wechat.stop(), this.clientMonitor.stop()])
     this.attachmentExtractionRuntime.peek()?.stop()
     this.xlsxAnalysisRuntime.peek()?.stop()
+    this.pdfPageRuntime.peek()?.stop()
     await this.attachments.stop()
     this.knowledge.clear()
     this.documentPreviews.clear()
@@ -1027,6 +1035,7 @@ class BackendRuntime {
       scheduledCreationManagement: this.scheduledCreations,
       selectScheduledOutputDirectory: this.selectScheduledOutputDirectory,
       attachmentInputs: this.attachments,
+      workspaceXlsx: async (bytes, query, signal) => (await this.xlsxAnalysisRuntime.get()).run(bytes, query, signal),
     })
     log.info('task runtime loaded')
     return runtime

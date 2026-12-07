@@ -127,6 +127,7 @@ export interface TaskRuntimeOptions {
   selectScheduledOutputDirectory?: ConversationExecutorOptions['selectScheduledOutputDirectory']
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
+  workspaceXlsx?: import('../domain/xlsx-analysis').RunXlsxQuery
   findEmployeeReplacement?: (input: ArrangementReplacementSearchInput) => Promise<ArrangementReplacementSearchResult>
 }
 
@@ -156,6 +157,7 @@ export class TaskRuntime {
   private readonly arrangementDiagnostics: TaskRuntimeOptions['arrangementDiagnostics']
   private readonly knowledgeSearch: KnowledgeSearchPort | undefined
   private readonly attachmentInputs: AttachmentInputPort | undefined
+  private readonly workspaceXlsx: TaskRuntimeOptions['workspaceXlsx']
   private readonly findEmployeeReplacement: TaskRuntimeOptions['findEmployeeReplacement']
   private readonly arrangementPreparations = new Map<string, AbortController>()
   private readonly arrangementPlanWrites = new WriteChain()
@@ -226,6 +228,7 @@ export class TaskRuntime {
     this.arrangementDiagnostics = options.arrangementDiagnostics
     this.knowledgeSearch = options.knowledgeSearch
     this.attachmentInputs = options.attachmentInputs
+    this.workspaceXlsx = options.workspaceXlsx
     this.findEmployeeReplacement = options.findEmployeeReplacement
     this.locks = new WorkspaceLockManager(this.getTaskWorkspaceRoot())
     this.events = new EventPipeline({ handle: event => this.handleWorkerEvent(event) })
@@ -1125,6 +1128,7 @@ export class TaskRuntime {
         arrangementDiagnostics: this.arrangementDiagnostics,
         knowledgeSearch: this.knowledgeSearch,
         attachmentInputs: this.attachmentInputs,
+        workspaceXlsx: origin ? this.workspaceXlsx : undefined,
         findReplacement: plan.scheduledOrigin?.execution ? undefined : this.findEmployeeReplacement,
         replacePlanEmployee: (taskId, nodeId, subscriptionId) => this.arrangementPlanWrites.run(taskId, async () => {
           const owner = scope

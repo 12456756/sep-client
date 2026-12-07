@@ -66,6 +66,7 @@ export interface PiAgentSessionConfig {
   mediaTools?: import('../../domain/media-tools').MediaHostTools
   videoTools?: import('../../domain/video-tools').VideoHostTools
   conversationAttachments?: import('../../domain/attachment-input').ConversationAttachmentReader
+  workspaceXlsx?: import('../../domain/xlsx-analysis').RunXlsxQuery
   sendWechatFile?: import('../../runtime/conversation-wechat-files').SendWechatFile
   sendWechat?: import('../../runtime/wechat-outbound').SendWechat
   conversationSchedule?: import('./pi-conversation-schedule').ConversationScheduleTool

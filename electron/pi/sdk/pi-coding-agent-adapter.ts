@@ -87,10 +87,12 @@ import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
-import { managedFileTools, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
+import { managedFileTools, PDF_EXPORT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
+import { workspaceXlsxEnabled, workspaceXlsxTool, XLSX_FILE_TOOL } from './pi-xlsx-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
+import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
 import { pythonTool, pythonToolAllowed, pythonToolSummary } from './pi-python-tool'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
@@ -503,13 +505,14 @@ export function sessionToolOptions(
   wechatSendEnabled = false,
   wechatOutboundEnabled = false,
   scheduledTextDelivery = false,
+  workspaceXlsx = false,
 ): { tools?: string[]; noTools?: 'all' } {
   if (disableTools) return { noTools: 'all' }
   const allowedTools = toolPolicy && isUnrestrictedToolPolicy(toolPolicy)
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== PDF_EXPORT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -517,6 +520,8 @@ export function sessionToolOptions(
     ...registeredMediaNames,
     ...registeredVideoNames,
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
+    ...(workspaceXlsx ? [XLSX_FILE_TOOL] : []),
+    ...(pdfExportEnabled(toolPolicy) ? [PDF_EXPORT_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
@@ -823,6 +828,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     }
     if (selected.includes(CURRENT_TIME_TOOL_NAME)) pi.registerTool(currentTimeToolDefinition())
     if (conversationAttachmentsEnabled(config) && config.conversationAttachments) pi.registerTool(conversationAttachmentTool(config.conversationAttachments))
+    if (workspaceXlsxEnabled(config)) pi.registerTool(workspaceXlsxTool(config))
     if (!config.disableTools && config.localMedia) pi.registerTool(localMediaTool(config.localMedia))
     if (!config.disableTools && config.sendWechatFile) pi.registerTool(wechatSendFileTool(config.sendWechatFile))
     if (!config.disableTools && config.sendWechat) pi.registerTool(wechatSendTool(config.sendWechat))
@@ -906,6 +912,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return scheduledTextDeliveryEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Scheduled text delivery is not enabled for this node.' }
       }
+      if (toolName === PDF_EXPORT_TOOL) {
+        return !config.disableTools && pdfExportEnabled(config.toolPolicy) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'PDF export is unavailable under this file policy.' }
+      }
       if (toolName === WECHAT_SEND_TOOL) {
         return !config.disableTools && config.sendWechat && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: '本轮没有微信发送授权。' }
@@ -936,6 +946,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return conversationAttachmentsEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Conversation attachments are not enabled for this run.' }
       }
+      if (toolName === XLSX_FILE_TOOL) {
+        return workspaceXlsxEnabled(config) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'Workspace XLSX analysis is unavailable.' }
+      }
       if (toolName === CURRENT_TIME_TOOL_NAME) {
         const enabled = sessionToolOptions(config.toolPolicy, config.disableTools).tools?.includes(toolName) === true
           && pi.getActiveTools().includes(toolName)
@@ -957,6 +971,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
       }
       const registeredMcp = mcp.permissions.has(toolName)
+      const mailAssistant = registeredMcp && toolName === MAIL_ASSISTANT_TOOL
       if ((registeredMcp || toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) && !pi.getActiveTools().includes(toolName)) {
         await config.reportPolicyEvent?.('unknown_tool_blocked', { toolName, reason: 'Tool is not active for this run.' })
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
@@ -995,7 +1010,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         const approved = await config.authorizeTool({ toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } })
         return approved ? { block: false } : { block: true, reason: 'Browser asset saving was not approved.' }
       }
-      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy)) {
+      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy) && !mailAssistant) {
         // In the explicit highest-permission mode, the policy is no longer a
         // path/command/approval gate. Pi still remains the source of truth for
         // what can execute: an unknown provider name is not an executor.
@@ -1023,7 +1038,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           })
           return { block: true, reason: `Tool denied by task policy: ${toolName} (${decision.reason ?? 'policy-denied'})` }
         }
-        if (!decision.requiresApproval) return { block: false }
+        if (!decision.requiresApproval && !mailAssistant) return { block: false }
       }
       if (READ_ONLY_TOOLS.has(toolName)) return { block: false }
       if (mcp.permissions.get(toolName) === 'auto-approve') return { block: false }
@@ -1042,6 +1057,9 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         if (toolName === 'mcp__playwright__browser_click' && await mcp.browserRoutineAccess?.claimLink(event.toolCallId, event.input)) return { block: false }
       }
       const connectorDecision = mcp.evaluateConnectorCommand?.(toolName, event.input)
+      if (mailAssistant && !connectorDecision) {
+        return { block: true, reason: '邮件助手参数无效。请先用 mail_assistant_schema 查看方法参数，再传入 ["服务", "方法", "--json", "JSON对象字符串"]。' }
+      }
       if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
@@ -1630,7 +1648,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         resourceLoader,
         sessionManager,
         // Advertise only the task policy's tools so the model cannot select denied tools.
-        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config)),
+        ...sessionToolOptions(config.toolPolicy, config.disableTools, [...mcp.permissions.keys()], registeredMediaNames(config), registeredVideoNames(config), conversationAttachmentsEnabled(config), !!config.localMedia, !!config.conversationSchedule, !!pythonExecutable, !!config.conversationScheduleManagement, !!config.sendWechatFile, !!config.sendWechat, scheduledTextDeliveryEnabled(config), workspaceXlsxEnabled(config)),
         // Apply retries at the session layer only; never inherit workstation CLI retry overrides.
         settingsManager,
       })

@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { link, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
+import { basename, dirname, extname, join } from 'node:path'
 import { createEditToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { z } from 'zod'
@@ -14,6 +14,12 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 const committing = new Set<string>()
 const scheduledTextInput = z.object({ deliverableId: z.string().min(1).max(128), content: z.string().max(maxBytes) }).strict()
+export const PDF_EXPORT_TOOL = 'pdf_export'
+const pdfExportInput = z.object({ path: z.string().trim().min(1).max(1024), markdown: z.string().min(1).max(maxBytes) }).strict()
+
+export function pdfExportEnabled(policy: PiAgentSessionConfig['toolPolicy']): boolean {
+  return !!policy?.fileAccess && policy.preset !== 'read-only' && policy.allowedTools.includes('write')
+}
 
 export function scheduledTextDeliveryEnabled(config: PiAgentSessionConfig): boolean {
   const policy = config.toolPolicy
@@ -22,7 +28,9 @@ export function scheduledTextDeliveryEnabled(config: PiAgentSessionConfig): bool
     policy.preset !== 'read-only' && !!config.scheduledTextDeliverables?.length
 }
 
-export function managedFileTools(config: PiAgentSessionConfig) {
+export function managedFileTools(config: PiAgentSessionConfig,
+  renderPdf: typeof import('../../runtime/pdf-export').renderMarkdownPdf = async (...args) =>
+    (await import('../../runtime/pdf-export')).renderMarkdownPdf(...args)) {
   const policy = config.toolPolicy!
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const created = new Map<string, { dev: bigint; ino: bigint }>()
@@ -220,6 +228,53 @@ export function managedFileTools(config: PiAgentSessionConfig) {
   }
   const baseWrite = createWriteToolDefinition(config.workspaceDir)
   const baseEdit = { ...createEditToolDefinition(config.workspaceDir), renderCall: undefined, renderResult: undefined }
+  const pdfExportTool = !config.disableTools && pdfExportEnabled(policy) && defineTool({
+    name: PDF_EXPORT_TOOL,
+    label: '导出 PDF 文档',
+    description: 'Create a new local PDF from Markdown, including Chinese text, headings, lists, and tables. Use a new .pdf path, or a filename for the default conversation output folder. The tool returns the saved path and page count. Existing documents are preserved. Images use their alternative text. Use this tool for new PDF reports and deliverables.',
+    parameters: Type.Object({ path: Type.String({ minLength: 1, maxLength: 1024 }), markdown: Type.String({ minLength: 1, maxLength: maxBytes }) }, { additionalProperties: false }),
+    async execute(_id, raw, signal) {
+      const parsed = pdfExportInput.safeParse(raw)
+      if (!parsed.success || !parsed.data.markdown.trim() || parsed.data.markdown.includes('\0')) throw new Error('Provide a .pdf path and non-empty Markdown.')
+      const { path: input, markdown } = parsed.data
+      textBytes(markdown)
+      if (extname(input).toLowerCase() !== '.pdf' || input.startsWith('@original/')) throw new Error('Provide a new .pdf path.')
+      const requested = managedWriteTarget(input, policy)
+      if (!requested) throw new Error('The default conversation output folder is unavailable.')
+      const external = !!policy.allowExternalSaveAs && !!externalEditCandidate(requested, policy)
+      const { path, requiresApproval } = access(requested, external)
+      const check = () => {
+        signal?.throwIfAborted()
+        workspace?.assertCurrent()
+        config.assertToolCurrent?.()
+        if (safe(requested, external) !== path) throw new Error('Output path changed.')
+      }
+      check()
+      try { await lstat(path); throw new Error('A file already exists at the PDF destination. Choose a new filename.') }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
+      if (requiresApproval && !await config.authorizeTool({ toolName: 'file_save_as', input: { path } })) throw new Error('PDF export was not approved.')
+      check()
+      const { bytes, pages } = await renderPdf(markdown, basename(path, extname(path)), signal)
+      check()
+      if (!external) await mkdir(dirname(path), { recursive: true })
+      if (await realpath(dirname(path)) !== dirname(path)) throw new Error('Output folder changed.')
+      const temporary = join(dirname(path), `.csep-pdf-${randomUUID()}.tmp`)
+      const handle = await open(temporary, 'wx', 0o600)
+      let info
+      try {
+        try { await handle.writeFile(bytes); await handle.sync(); info = await handle.stat({ bigint: true }) }
+        finally { await handle.close() }
+        check()
+        try { await link(temporary, path) }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('A file already exists at the PDF destination. Choose a new filename.')
+          throw error
+        }
+      } finally { await unlink(temporary).catch(() => undefined) }
+      await register(path, bytes, info)
+      return { content: [{ type: 'text' as const, text: JSON.stringify({ path, pages }) }], details: undefined }
+    },
+  })
   const deliveryFiles = scheduledTextDeliveryEnabled(config) ? new Map(config.scheduledTextDeliverables!.map(file => [file.id, file])) : null
   const scheduledDeliveryTool = deliveryFiles && defineTool({
     name: SCHEDULED_TEXT_DELIVERY_TOOL,
@@ -274,5 +329,5 @@ export function managedFileTools(config: PiAgentSessionConfig) {
       const result = await edit.execute(id, input, signal, onUpdate, ctx)
       return file.external ? { ...result, details: undefined } : result
     },
-  }), ...(scheduledDeliveryTool ? [scheduledDeliveryTool] : [])] as const
+  }), ...(scheduledDeliveryTool ? [scheduledDeliveryTool] : []), ...(pdfExportTool ? [pdfExportTool] : [])] as const
 }
