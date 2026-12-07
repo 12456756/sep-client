@@ -87,7 +87,7 @@ import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
-import { managedFileTools, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
+import { managedFileTools, PDF_EXPORT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
 import { workspaceXlsxEnabled, workspaceXlsxTool, XLSX_FILE_TOOL } from './pi-xlsx-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
@@ -512,7 +512,7 @@ export function sessionToolOptions(
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => name !== RUN_PYTHON_TOOL && name !== PDF_EXPORT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -521,6 +521,7 @@ export function sessionToolOptions(
     ...registeredVideoNames,
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
     ...(workspaceXlsx ? [XLSX_FILE_TOOL] : []),
+    ...(pdfExportEnabled(toolPolicy) ? [PDF_EXPORT_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
@@ -910,6 +911,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       if (toolName === SCHEDULED_TEXT_DELIVERY_TOOL) {
         return scheduledTextDeliveryEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Scheduled text delivery is not enabled for this node.' }
+      }
+      if (toolName === PDF_EXPORT_TOOL) {
+        return !config.disableTools && pdfExportEnabled(config.toolPolicy) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'PDF export is unavailable under this file policy.' }
       }
       if (toolName === WECHAT_SEND_TOOL) {
         return !config.disableTools && config.sendWechat && pi.getActiveTools().includes(toolName)

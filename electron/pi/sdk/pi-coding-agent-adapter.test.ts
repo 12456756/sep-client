@@ -24,6 +24,7 @@ import { MailAssistantWorkspaceRuntime } from '../../runtime/mail-assistant-work
 import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
+import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -46,6 +47,14 @@ describe('thinking event projection', () => {
 })
 
 describe('task tool policy session options', () => {
+  it('advertises PDF export only with a managed write grant', () => {
+    const policy = { ...readOnlyPolicy, fileAccess: 'workspace' as const, allowedTools: ['write'] }
+    assert.ok(sessionToolOptions(policy).tools?.includes(PDF_EXPORT_TOOL))
+    assert.equal(sessionToolOptions({ ...policy, preset: 'read-only' }).tools?.includes(PDF_EXPORT_TOOL), false)
+    assert.equal(sessionToolOptions({ ...policy, allowedTools: ['read', PDF_EXPORT_TOOL] }).tools?.includes(PDF_EXPORT_TOOL), false)
+    assert.equal(sessionToolOptions(policy, true).noTools, 'all')
+  })
+
   it('advertises staged Python independently of file access', () => {
     const local = { ...readOnlyPolicy, fileAccess: 'local' as const, allowedTools: ['read', 'write', RUN_PYTHON_TOOL] }
     const tools = (policy: PiAgentSessionConfig['toolPolicy'], available = true, disabled = false) =>
@@ -573,7 +582,7 @@ describe('isolated text sessions through the real Pi SDK', () => {
       await assert.rejects(readFile(join(root, 'declined.txt')), { code: 'ENOENT' })
     })
     assert.deepEqual(result.bodies[0].tools?.map(tool => tool.function.name).sort(),
-      ['create_scheduled_task', 'edit', 'find', 'grep', 'ls', 'read', 'write'])
+      ['create_scheduled_task', 'edit', 'find', 'grep', 'ls', PDF_EXPORT_TOOL, 'read', 'write'])
     assert.deepEqual(approvals, [
       { path: join(root, 'declined.txt'), before: null, after: 'no' },
       { path: join(root, 'allowed.txt'), before: null, after: 'approved' },
