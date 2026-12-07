@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ConnectorState } from '../../src/shared/connectors'
 import type { ConnectorStore } from '../data/connector-store'
+import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
 import { logger } from '../common/logger'
@@ -60,7 +61,7 @@ export class KdocsWorkspaceRuntime implements ConnectorRuntimePort {
       if (!record || !this.current(scope) || epoch !== this.epoch) return { id: 'kdocs', status: 'disconnected' }
       if (this.versions.has(key(scope)) && this.versions.get(key(scope)) !== record.revision) return { id: 'kdocs', status: 'error', error: '金山文档授权已失效，请重新连接。' }
       return { id: 'kdocs', status: 'connected', coverage: 'documents', connectedAt: record.connectedAt }
-    } catch { return { id: 'kdocs', status: 'error', error: '无法读取金山文档授权，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'kdocs', status: 'error', error: connectorStorageMessage(error, '本地金山文档授权数据格式异常，请重新连接。') } }
   }
   private invalidate(scope: TaskOwnerScope): void {
     this.leases.get(key(scope))?.abort(); this.leases.delete(key(scope))

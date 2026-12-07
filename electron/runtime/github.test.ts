@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { gitHubCredentialsSchema } from '../../src/shared/connectors'
 import { ConnectorStore } from '../data/connector-store'
 import { ScopePath, type TaskOwnerScope } from '../data/scope-path'
+import { ConnectorStorageError } from '../errors/connector-storage-error'
 import { GITHUB_ENDPOINT, gitHubTools } from './github-api'
 import { GitHubWorkspaceRuntime } from './github-workspace'
 import { createMcpRuntime } from '../pi/sdk/pi-mcp-client'
@@ -138,6 +139,36 @@ test('GitHub disconnect during verification prevents delayed credential persiste
   const disconnect = f.runtime.disconnect(owner)
   release(); await pending; await disconnect
   assert.equal(f.stored, null)
+})
+
+test('GitHub replaces an undecryptable record only after explicit verification, but blocks on storage I/O errors', async t => {
+  const f = fixture()
+  let failure: 'decrypt' | 'read' | undefined = 'decrypt'
+  const runtime = new GitHubWorkspaceRuntime({
+    store: {
+      read: async () => { if (failure) throw new ConnectorStorageError(failure); return f.store.read() },
+      write: async (scope, value) => { await f.store.write(scope, value); failure = undefined },
+    },
+    currentScope: () => owner,
+    request: f.request,
+  })
+  t.after(() => runtime.cancel())
+  assert.match((await runtime.state(owner)).error ?? '', /无法解密/)
+  f.identityDenied = 401
+  await assert.rejects(runtime.connect(owner, credentials))
+  assert.equal(f.stored, undefined)
+  assert.match((await runtime.state(owner)).error ?? '', /无法解密/)
+
+  f.identityDenied = 0
+  failure = 'read'
+  const calls = f.calls.length
+  await assert.rejects(runtime.connect(owner, credentials), /无法读取本地连接凭据文件/)
+  assert.equal(f.calls.length, calls)
+  assert.equal(f.stored, undefined)
+
+  failure = 'decrypt'
+  await runtime.connect(owner, credentials)
+  assert.equal((await runtime.state(owner)).status, 'connected')
 })
 
 test('GitHub cancellation during saving rolls back and invalidates bindings across same-user login', async t => {

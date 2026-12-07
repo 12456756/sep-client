@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ConnectorState } from '../../src/shared/connectors'
 import type { ConnectorStore } from '../data/connector-store'
+import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { ConnectorProcessDirectories } from '../data/connector-process-directories'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
@@ -41,7 +42,7 @@ export class FeishuWorkspaceRuntime implements ConnectorRuntimePort {
       return { id: 'feishu', status: 'connected', coverage: 'workspace', connectedAt: record.connectedAt,
         ...(!record.token.refreshToken ? { notice: `当前授权无法自动续期，将于 ${new Date(record.token.expiresAt).toLocaleString('zh-CN')} 到期。应用管理员需启用“刷新 user_access_token”并发布后重新授权。` } : {}),
       }
-    } catch { return { id: 'feishu', status: 'error', error: '无法读取飞书授权，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'feishu', status: 'error', error: connectorStorageMessage(error, '本地飞书授权数据格式异常，请重新连接。') } }
   }
   private invalidate(scope: TaskOwnerScope): void {
     this.leases.get(key(scope))?.abort(); this.leases.delete(key(scope)); this.versions.set(key(scope), randomUUID())

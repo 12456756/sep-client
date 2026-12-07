@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, writeFile, readdir } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import type { ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
@@ -10,9 +10,11 @@ import { ConnectorStore } from '../data/connector-store'
 import { DingTalkWorkspaceStore } from '../data/dingtalk-workspace-store'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
-import type { ConnectorRuntimePort } from '../domain/connectors'
+import type { ConnectorCommandResult, ConnectorRuntimePort } from '../domain/connectors'
+import { addLogSink, type LogRecord } from '../common/logger'
 import { ScheduledOperations } from '../service/scheduled-operations'
 import { DingTalkWorkspaceRuntime } from './dingtalk-workspace'
+import { ManagedConnector } from './managed-connector'
 import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, validateDingTalkArgs, runDingTalk, type DingTalkRunner } from './dingtalk-command'
 import { prepareDingTalkBinary } from './dingtalk-assets'
 
@@ -53,15 +55,17 @@ test('scheduled AI table reads require a known command and exact flags without c
   ]) assert.equal(isScheduledDingTalkReadOnly(['aitable', ...args]), false, args.join(' '))
 })
 
-async function fixture() {
+async function fixture(removeDirectory?: ConstructorParameters<typeof DingTalkWorkspaceStore>[2]) {
   const base = process.env.CSEP_TEST_TEMP ?? tmpdir()
   await mkdir(base, { recursive: true })
   const root = await mkdtemp(join(base, 'dingtalk-'))
   const encrypted = new ConnectorStore(root, { available: () => true, encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString() }, 'dingtalk-workspace')
-  const store = new DingTalkWorkspaceStore(root, encrypted)
+  const store = new DingTalkWorkspaceStore(root, encrypted, removeDirectory)
   let scope: TaskOwnerScope | null = owner
   let release!: () => void
   let loginCount = 0
+  let readonlyStatus: ConnectorCommandResult = { text: '{"authenticated":false}', isError: false }
+  let loginFailure: ConnectorCommandResult | undefined
   let authenticationFailed = false
   let submissionUncertain = false
   const calls: Parameters<DingTalkRunner>[0][] = []
@@ -75,8 +79,9 @@ async function fixture() {
         release = resolve
         options.signal.addEventListener('abort', () => resolve(), { once: true })
       })
-      return { text: '{}', isError: options.signal.aborted }
+      return loginFailure ?? { text: '{}', isError: options.signal.aborted }
     }
+    if (options.args.includes('--readonly')) return readonlyStatus
     if (options.args[0] === 'auth') return { text: '{"authenticated":true}', isError: false }
     if (authenticationFailed) return { text: '{"error":{"category":"authentication"}}', isError: true }
     assert.equal(await readFile(join(options.directory, 'account.json'), 'utf8'), 'private-account-fixture')
@@ -90,16 +95,82 @@ async function fixture() {
   }
   const legacy: ConnectorRuntimePort = { state: async () => ({ id: 'dingtalk', status: 'connected' }), connect: async () => {}, disconnect: async () => {}, binding: async () => undefined, cancel: () => {} }
   const require = createRequire(import.meta.url)
-  const runtime = new DingTalkWorkspaceRuntime({ store, legacy, binary: 'fixture',
+  const createRuntime = (workspaceStore = store) => new DingTalkWorkspaceRuntime({ store: workspaceStore, legacy, binary: 'fixture',
     skillsArchive: require.resolve('dingtalk-workspace-cli/assets/dws-skills.zip'),
     currentScope: () => scope, open: async url => { assert.equal(new URL(url).hostname, 'login.dingtalk.com') }, runner })
+  const runtime = createRuntime()
   const finish = async (): Promise<void> => {
     release()
     for (let i = 0; i < 100 && (await runtime.state(owner)).status === 'authorizing'; i++) await new Promise(resolve => setTimeout(resolve, 5))
   }
-  return { root, store, encrypted, runtime, calls, finish, get loginCount() { return loginCount }, set scope(value: TaskOwnerScope | null) { scope = value },
+  return { root, store, encrypted, runtime, calls, finish, createRuntime, get loginCount() { return loginCount }, set scope(value: TaskOwnerScope | null) { scope = value },
+    set readonlyStatus(value: ConnectorCommandResult) { readonlyStatus = value }, set loginFailure(value: ConnectorCommandResult | undefined) { loginFailure = value },
     set authenticationFailed(value: boolean) { authenticationFailed = value }, set submissionUncertain(value: boolean) { submissionUncertain = value } }
 }
+
+test('DWS authorization failures retain the failing step through the managed connector without leaking diagnostics', async t => {
+  const hidden = 'private-diagnostic-fixture'
+  const loginError = (message: string): ConnectorCommandResult => ({
+    isError: true, text: `浏览器登录提示 ${hidden}\n${JSON.stringify({ error: { category: 'auth', message } }, null, 2)}\n`,
+  })
+  const cases: { reason: string; notice: RegExp; login?: ConnectorCommandResult; status?: ConnectorCommandResult; saveFails?: boolean; browserFails?: boolean; noUrl?: boolean }[] = [
+    { reason: 'browser', notice: /无法打开钉钉授权页/, browserFails: true },
+    { reason: 'missing-url', notice: /未生成授权地址/, noUrl: true },
+    { reason: 'invalid-url', notice: /无效的授权地址/ },
+    { reason: 'login-exit', notice: /登录组件返回失败/, login: loginError(hidden) },
+    { reason: 'login-timeout', notice: /浏览器授权已超时/, login: loginError('dingtalk login failed: 授权超时（5分钟），请重试') },
+    { reason: 'cli-save', notice: /登录组件未能保存登录凭据/, login: loginError(`dingtalk login failed: 保存 token 失败: ${hidden}`) },
+    { reason: 'token-exchange', notice: /未能用授权码换取登录凭据/, login: loginError(`dingtalk login failed: 换取 token 失败: ${hidden}`) },
+    { reason: 'status-command', notice: /未能完成状态查询/, status: { isError: true, text: hidden } },
+    { reason: 'status-interrupted', notice: /登录状态查询已中止/, status: { isError: true, text: hidden, executionUncertain: true } },
+    { reason: 'status-invalid', notice: /登录状态格式无效/, status: { isError: false, text: hidden } },
+    { reason: 'status-logged-out', notice: /返回「未登录」/, status: { isError: false, text: '{"authenticated":false}' } },
+    { reason: 'status-key-mismatch', notice: /与本机密钥不匹配/, status: { isError: false, text: '{"authenticated":false,"reason":"ciphertext_key_mismatch"}' } },
+    { reason: 'save', notice: /元机 AI 无法保存连接记录/, saveFails: true },
+  ]
+  for (const scenario of cases) await t.test(scenario.reason, async t => {
+    const { root } = await fixture()
+    const storage = new ConnectorStore(root, { available: () => true, encrypt: value => {
+      if (scenario.saveFails && value !== 'null') throw new Error(hidden)
+      return Buffer.from(value).toString('base64')
+    }, decrypt: value => Buffer.from(value, 'base64').toString() }, 'dingtalk-workspace')
+    const store = new DingTalkWorkspaceStore(root, storage)
+    const legacy: ConnectorRuntimePort = { state: async () => ({ id: 'dingtalk', status: 'disconnected' }),
+      connect: async () => {}, disconnect: async () => {}, binding: async () => undefined, cancel: () => {} }
+    const runtime = new DingTalkWorkspaceRuntime({ store, legacy, binary: 'fixture', skillsArchive: '', currentScope: () => owner,
+      open: async () => { assert.notEqual(scenario.reason, 'invalid-url'); if (scenario.browserFails) throw new Error(hidden) },
+      runner: async options => {
+        if (options.args.includes('--readonly')) return { text: '{"authenticated":false}', isError: false }
+        if (options.args[1] === 'login') {
+          if (!scenario.noUrl) {
+            const uri = new URL('/oauth2/auth', 'https://login.dingtalk.com')
+            uri.searchParams.set('redirect_uri', 'http://127.0.0.1:1234/callback')
+            if (scenario.reason === 'invalid-url') uri.searchParams.set('redirect_uri', 'invalid-callback')
+            options.onOutput?.(`${uri.href}\n`)
+          }
+          return scenario.login ?? { text: '{}', isError: false }
+        }
+        return scenario.status ?? { text: '{"authenticated":true}', isError: false }
+      },
+    })
+    const managed = new ManagedConnector(runtime, { ensure: async () => {} }, () => owner)
+    const logs: LogRecord[] = []
+    t.after(addLogSink(record => { if (record.scope === 'dingtalk-workspace') logs.push(record) }))
+    t.after(() => managed.cancel())
+    await managed.connect(owner)
+    let state = await managed.state(owner)
+    for (let i = 0; i < 100 && state.status !== 'error'; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      state = await managed.state(owner)
+    }
+    assert.equal(state.status, 'error')
+    assert.match(state.error ?? '', scenario.notice)
+    assert.doesNotMatch(JSON.stringify({ state, logs }), /private-diagnostic-fixture/)
+    assert.deepEqual(logs.map(record => record.fields), [{ failure: scenario.reason }])
+    assert.equal(await store.read(owner), undefined)
+    assert.equal(await managed.binding(owner), undefined)
+  })
+})
 
 test('DWS login is private, complete tools survive transient directories, and disconnect invalidates bindings', async () => {
   const f = await fixture()
@@ -135,6 +206,113 @@ test('DWS login is private, complete tools survive transient directories, and di
   await assert.rejects(binding.commands[0].reference('SKILL.md'))
   assert.deepEqual(f.calls.at(-1)?.args, ['auth', 'reset', '--yes', '--format', 'json'])
   f.runtime.cancel()
+})
+
+test('DWS keeps a committed login and command result when post-run cleanup fails, but blocks new calls while residue is locked', async t => {
+  const blocked = Object.assign(new Error('private-cleanup-path'), { code: 'EBUSY' })
+  let failAfterRun = true
+  let failBeforeRun = false
+  const f = await fixture(async (path, options) => {
+    assert.equal(options.maxRetries, 3)
+    assert.equal(options.retryDelay, 100)
+    if (basename(path).startsWith('run-') ? failAfterRun : failBeforeRun) throw blocked
+    await rm(path, options)
+  })
+  t.after(() => f.runtime.cancel())
+  const logs: LogRecord[] = []
+  t.after(addLogSink(record => { if (record.scope === 'dingtalk-scratch') logs.push(record) }))
+
+  await f.runtime.connect(owner)
+  await f.finish()
+  assert.equal((await f.runtime.state(owner)).status, 'connected')
+  assert.ok(await f.store.read(owner))
+  const commands = (await f.runtime.binding(owner))?.commands?.[0]
+  assert.ok(commands)
+
+  failBeforeRun = true
+  const before = f.calls.length
+  const skipped = await commands.execute(['chat', '+dm', '--to', 'Example', '--content', 'test'], f.root)
+  assert.equal(skipped.notExecuted, true)
+  assert.equal(skipped.executionUncertain, undefined)
+  assert.match(skipped.text, /临时目录/)
+  assert.equal(f.calls.length, before)
+  assert.equal((await f.runtime.state(owner)).status, 'connected')
+
+  failBeforeRun = false
+  const sent = await commands.execute(['chat', '+dm', '--to', 'Example', '--content', 'test'], f.root)
+  assert.deepEqual(sent, { text: '{"data":{"openTaskId":"outgoing"}}', isError: false })
+  assert.equal(f.calls.length, before + 1)
+  failAfterRun = false
+  assert.equal((await commands.execute(['calendar', 'list'], f.root)).isError, false)
+  assert.deepEqual(await readdir(join(f.root, 'task-data', 'v3', 'ZQ', 'YQ', 'connectors', 'dws-runtime')), [])
+  assert.deepEqual(logs.map(record => record.fields), [
+    { phase: 'after-run', code: 'EBUSY' }, { phase: 'before-run', code: 'EBUSY' }, { phase: 'after-run', code: 'EBUSY' },
+  ])
+  assert.doesNotMatch(JSON.stringify(logs), /private-cleanup-path/)
+
+  const saved = await f.store.read(owner)
+  const loginCount = f.loginCount
+  failBeforeRun = true
+  await assert.rejects(f.runtime.connect(owner), /临时目录.*授权未启动/)
+  assert.equal(f.loginCount, loginCount)
+  assert.deepEqual(await f.store.read(owner), saved)
+  assert.equal((await f.runtime.state(owner)).status, 'connected')
+  const recovered = (await f.runtime.binding(owner))?.commands?.[0]
+  assert.ok(recovered)
+  failBeforeRun = false
+  assert.equal((await recovered.execute(['calendar', 'list'], f.root)).isError, false)
+})
+
+test('DWS cleanup failure does not replace the original failure or create a saved connection', async () => {
+  const failure = new Error('fixture operation failed')
+  const f = await fixture(async (path, options) => {
+    if (basename(path).startsWith('run-')) throw Object.assign(new Error('cleanup blocked'), { code: 'EPERM' })
+    await rm(path, options)
+  })
+  await assert.rejects(f.store.run(owner, () => true, async () => { throw failure }), error => error === failure)
+  assert.equal(await f.store.read(owner), undefined)
+})
+
+test('DWS replaces only an unreadable Windows keychain after confirmed login and reuses it after restart', { skip: process.platform !== 'win32' }, async t => {
+  const f = await fixture()
+  t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner)
+  await f.finish()
+  const previous = await f.store.read(owner)
+  assert.ok(previous)
+  assert.equal(previous.keychainGeneration, undefined)
+  const legacyPath = f.calls.at(-1)?.keychainDirectory
+  assert.equal(legacyPath, f.calls[0].keychainDirectory)
+  assert.equal(basename(legacyPath!), 'dws-keychain')
+
+  f.readonlyStatus = { text: '{"authenticated":false,"reason":"local_state_unreadable"}', isError: false }
+  f.loginFailure = { text: '{"error":{"message":"dingtalk login failed: 保存 token 失败"}}', isError: true }
+  await f.runtime.connect(owner)
+  await f.finish()
+  assert.equal((await f.runtime.state(owner)).status, 'error')
+  assert.deepEqual(await f.store.read(owner), previous)
+  assert.notEqual(f.calls.at(-1)?.keychainDirectory, legacyPath)
+
+  f.loginFailure = undefined
+  await f.runtime.connect(owner)
+  await f.finish()
+  assert.equal((await f.runtime.state(owner)).status, 'connected')
+  const record = await f.store.read(owner)
+  assert.ok(record?.keychainGeneration)
+  const freshPath = f.calls.at(-1)!.keychainDirectory
+  assert.equal(basename(freshPath), `dws-keychain-${record.keychainGeneration}`)
+  assert.equal(f.calls.at(-2)?.keychainDirectory, freshPath)
+  assert.equal(f.calls.at(-3)?.keychainDirectory, legacyPath)
+
+  f.runtime.cancel()
+  const restarted = f.createRuntime(new DingTalkWorkspaceStore(f.root, f.encrypted))
+  t.after(() => restarted.cancel())
+  const binding = (await restarted.binding(owner))?.commands?.[0]
+  assert.ok(binding)
+  assert.equal((await binding.execute(['calendar', 'list'], f.root)).isError, false)
+  assert.equal(f.calls.at(-1)?.keychainDirectory, freshPath)
+  await restarted.disconnect(owner)
+  assert.equal(f.calls.at(-1)?.keychainDirectory, freshPath)
 })
 
 test('signout and cancelled OAuth cannot save old credentials after the same member returns', async () => {
