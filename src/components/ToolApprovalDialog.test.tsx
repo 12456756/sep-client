@@ -259,6 +259,18 @@ test('schedule confirmation displays the WeChat delivery on the existing review'
   } finally { ui.cleanup() }
 })
 
+test('schedule confirmation shows data dates separately from the trigger', () => {
+  const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '开奖报告', goal: '调研前一天的开奖', timezone: 'Asia/Shanghai',
+    firstRunAt: Date.parse('2026-12-06T01:00:00Z'), recurrence: null,
+    dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } })
+  try {
+    const facts = ui.feedback.getSnapshot()?.review?.facts
+    assert.deepEqual(facts?.find(fact => fact.label === '计划执行时间'), { label: '计划执行时间', value: '2026年12月6日 09:00' })
+    assert.deepEqual(facts?.find(fact => fact.label === '数据范围'), { label: '数据范围', value: '本轮日期基准的上一自然日' })
+    assert.deepEqual(ui.decisions, [])
+  } finally { ui.cleanup() }
+})
+
 test('scheduled tasks require explicit confirmation showing the task and first execution time', async () => {
   const goal = '汇总昨天的销售数据\n\n发送统计文档给指定收件人。'
   const deliverables = '- 销售统计文档\n- 钉钉发送结果'

@@ -30,6 +30,7 @@ import { bindConversationWechatFiles, bindScheduledWechatResults, requestsWechat
 import { bindWechatSend, type WechatOutboundPort } from './wechat-outbound'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
+import { describeScheduledDataRange } from '../../src/shared/scheduled-data-range'
 import { runtimeAttachmentReadScope, runtimeFileToolPolicy, runtimeOriginalFiles } from './file-tool-policy'
 import { prepareConversationAttachments } from './conversation-attachments'
 import { bindConversationMediaPath } from './conversation-media-path'
@@ -530,10 +531,12 @@ export class ConversationExecutor {
                   input.outputDirectory || input.actions || input.permissions.preset !== 'workspace-edit' || input.permissions.approvalMode !== 'confirm-each') return false
               const execution = input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : '指定员工'
               const tools = input.localWorkspaceIdentity ? '仅在本地工作；任务目标明确要求时可投递到绑定微信，且不使用其他外部工具。' : '到期按任务内容自动执行，可使用 CSEP 已授权的浏览器和连接器；执行记录保存在 CSEP。'
-              return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n执行方式：${execution}\n工作区：${wechatApprovalText(input.workDir)}\n${tools}\n${delivery ? `${wechatApprovalText(delivery)}\n` : ''}任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'
+              const dataRange = input.dataRange ? `数据范围：${describeScheduledDataRange(input.dataRange)}\n` : ''
+              return await approveWechat(`创建并启用定时任务「${wechatApprovalText(input.name)}」\n首次执行：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}\n${dataRange}执行方式：${execution}\n工作区：${wechatApprovalText(input.workDir)}\n${tools}\n${delivery ? `${wechatApprovalText(delivery)}\n` : ''}任务内容：\n${wechatApprovalText(input.goal)}`) || 'dismissed'
             }
             const decision = await this.options.approvals.requestDecision({ taskId, runId, subscriptionId: queued.subscriptionId, toolName: CREATE_SCHEDULED_TASK_TOOL,
               input: redactValue({ title: input.name, goal: input.goal, timezone: input.timezone, firstRunAt: input.scheduledAt,
+                ...(input.dataRange ? { dataRange: input.dataRange } : {}),
                 ...(delivery ? { delivery } : {}),
                 executor: input.mode === 'general' ? '通用助手' : input.mode === 'auto' ? '多员工编排' : `指定员工：${input.subscriptionId}`,
                 ...(input.clientImages ? { clientImages: input.clientImages } : {}),

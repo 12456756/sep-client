@@ -166,6 +166,7 @@ function requestsWindowsSchedulePathAccess(text: string): boolean {
 }
 
 export const scheduledDeliveryPlanningRules = [
+  '把工作内容里的相对数据日期与调度时间分开。相对数据日期原样保留，不得用创建日、首次执行日或规划时钟换算成具体日期。客户端提供本轮已计算的数据范围时，工作指令和验收要求必须使用该范围；固定日期照原样保留。',
   '创建时只规划用户要求的工作，不判断未来的外部连接、账号授权、工具可用性或业务对象能否唯一匹配。把这些检查安排在实际执行时；届时条件不满足就报告未执行及原因，不猜选对象，不扩大权限，不把未执行当作完成。保留用户要求的读表、发送、更新等实际操作，不因尚未核验而省略或改成拟稿。',
   scheduledCreateOnlyRule,
   'deliverables 只列用户实际要求产出的文件。向微信或其他渠道发送文件是执行动作；报告发送状态或核对回执写在 instruction 和验收要求中。除非用户明确要求另存为文件，否则不要新增发送结果、操作日志或回执文件。需要发送一份文件时，按用户指定的文件或格式规划，不让额外交付物造成匹配歧义。',
@@ -287,6 +288,7 @@ export function planInputKey(input: ScheduleInput): string {
   if (input.localWorkspaceIdentity) values.push('localWorkspaceIdentity', input.workDir, input.localWorkspaceIdentity)
   if (input.workspaceIdentity) values.push('workspaceIdentity', input.workDir, input.workspaceIdentity)
   if (input.clientImages) values.push('clientImages', String(input.clientImages.generate), String(input.clientImages.edit))
+  if (input.dataRange) values.push('dataRange', JSON.stringify(input.dataRange))
   return createHash('sha256').update(JSON.stringify(input.mode === 'empty-text' ? [...values, input.emptyText] : values)).digest('hex')
 }
 type ZonedParts = { year: number; month: number; day: number; hour: number; minute: number; second: number }
@@ -465,7 +467,7 @@ ${scheduledAssessmentPlanningRule}
 ${scheduledDeliveryPlanningRules}
 ${input.clientImages ? scheduledClientImagePlanningRule(input.clientImages) : ''}
 用户明确要求发送消息时，必须把在工作节点内实际调用已连接业务工具发送纳入 instruction；保留原收件人、渠道和正文，不要把发送改写为拟稿、文件交付或任务完成后的独立操作。
-优先使用用户要求的格式，未指定时根据目标选择适用格式。不得要求每次执行重新规划。运行时将提供原计划执行时间、时区、实际启动时间；除用户明确要求按实际启动时间确定的事项外，当日、上周等相对时间以原计划执行时间和时区为准，在 instruction 中明确时间计算规则。
+优先使用用户要求的格式，未指定时根据目标选择适用格式。不得要求每次执行重新规划。在 instruction 中引用客户端提供的本轮数据范围或日期基准和任务时区，不要将数据日期绑定到原计划时间；用户明确要求按实际启动时间确定的事项除外。
 ${general ? '不得依赖员工技能、扩大权限或绕过审批。' : 'instruction 必须要求读取员工当前装配的相关 SKILL.md 并按其执行；不得绑定技能版本、扩大职责或绕过审批。'}不明确的非必要信息可以说明合理假设；运行时缺少必要输入则如实记录，不继续依赖该输入的操作。
 ${general ? '' : `员工资料：${JSON.stringify(employee)}`}
 任务需求：${JSON.stringify({ goal: input.goal, timezone: input.timezone })}`

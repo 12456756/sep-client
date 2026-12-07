@@ -79,6 +79,14 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     assert.match(existing, /空白文本本地动作已停用/)
     const generalInput = { mode: 'general', name: 'Report', goal: 'Create a report', workDir: 'C:/work', scheduledAt, timezone: 'Asia/Shanghai', modelId: 'model-a', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } } as const
     const generalDefinition = { id: 'general', revision: 1, enabled: false, deleted: false, plan: null, planInputKey: null, nextRunAt: null, createdAt: 1, updatedAt: 1 }
+    assert.match(fresh, /<option value="" selected="">不单独设置<\/option>/)
+    const withRange = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
+      ...generalDefinition, input: { ...generalInput, dataRange: { kind: 'calendar', unit: 'week', offset: -2, basis: 'started' } },
+    } }))
+    assert.match(withRange, /<option value="calendar" selected="">相对自然周期<\/option>/)
+    assert.match(withRange, /<option value="week" selected="">周（周一开始）<\/option>/)
+    assert.match(withRange, /<option value="started" selected="">本轮开始准备<\/option>/)
+    assert.match(withRange, /id="scheduled-range-periods"[^>]*value="2"/)
     const renderSchedule = (expression: string) => renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression, description: expression } },
     } }))
