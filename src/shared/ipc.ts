@@ -341,6 +341,7 @@ export interface ElectronAPI {
   connectMailAssistant(credentials: import('./mail-assistant').MailAssistantCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectGitHub(credentials: import('./connectors').GitHubCredentials): Promise<{ success: boolean; error?: IpcError }>
   disconnectConnector(id: import('./connectors').ConnectorId): Promise<{ success: boolean; error?: IpcError }>
+  resolveDouyinShare(url: string): Promise<IpcCommandResult & { data?: { id: string } }>
   getSkillImportState: () => Promise<IpcCommandResult & { data?: import('./skill-import-contracts').SkillImportStateView }>
   confirmSkillImportConsent: (input: { pairingId: string; rememberDevice: boolean; scope: 'user' | 'project' | 'all'; rootIds: string[] }) => Promise<IpcCommandResult>
   selectSkillImportRoot: () => Promise<IpcCommandResult>

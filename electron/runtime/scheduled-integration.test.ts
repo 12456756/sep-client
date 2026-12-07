@@ -508,7 +508,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       assert.deepEqual((await storage.read(scope)).occurrences[0], occurrence)
       await service.resume()
       const retryId = await service.retryFailedRun(occurrence.id)
-      assert.equal(await service.rerunScheduledRun(occurrence.id, 'uncertain-send'), retryId)
+      assert.equal(await service.retryFailedRun(occurrence.id), retryId)
       await service.scan()
       let retry = (await service.list()).occurrences.find(run => run.id === retryId)!
       const retryLimit = Date.now() + 5000
@@ -572,7 +572,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const dateDirectory = mode === 'date-directory'
     const dateManifest = [{ id: 'article', path: '成果/2026-11-30/实际标题.md' }, { id: 'social', path: '成果/2026-11-30/朋友圈文案.md' }]
     const reportPath = dailyReport ? '销售1每日统计-20-12-00.md' : missingWorkspaceRead ? '钉钉发送结果.md' : liveSkill ? 'deliverables/金价日报.md' : 'report.txt'
-    const scheduledAt = dateDirectory ? Date.parse('2026-11-30T06:00:00Z') : mode === 'empty-file' || dailyReport ? Date.parse('2026-11-20T04:00:00Z') : 2000
+    const scheduledAt = textDelivery ? Date.parse('2026-12-06T01:00:00Z') : dateDirectory ? Date.parse('2026-11-30T06:00:00Z') : mode === 'empty-file' || dailyReport ? Date.parse('2026-11-20T04:00:00Z') : 2000
     const workPlan = dateDirectory ? { ...plan, instruction: '保存两份 Markdown，目录按执行当天确定。', deliverables: dateManifest.map(({ id, path }) => ({
       ...plan.deliverables[0]!, id, format: 'md', path: path.replace('2026-11-30', 'YYYY-MM-DD').replace('实际标题', '今日公众号文章'), scheduledFilenameTime: 'started' as const,
     })) } : mode === 'empty-file' ? { ...plan, instruction: '按本次运行开始时间生成空白文本文件，文件名使用 yyyyMMdd-HHmm.txt。',
@@ -787,6 +787,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : fullLocal ? `读取 "${outsideDirectory}" 中的文档，按优先级评估。` : 'Produce a report',
       ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
       scheduledAt, timezone: 'Asia/Shanghai', permissions: fullLocal ? defaultScheduledPermissions : { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
+      ...(textDelivery ? { dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } as const } : {}),
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input, undefined, async path => path)
@@ -815,14 +816,30 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
         throw new Error(`Timed out waiting for ${expected}`)
       }
       const first = await finish(occurrence.id, 'completed')
+      const assertRange = async (run: ScheduledOccurrence, from: string, until: string) => {
+        assert.deepEqual(run.resolvedDataRange, { from: Date.parse(from), until: Date.parse(until) })
+        const savedPlan = await workPlans.get(scope, run.taskId)
+        const instruction = savedPlan?.nodes[0]?.instruction
+        assert.ok(instruction)
+        assert.ok(instruction.includes('【客户端已确定的数据范围】'))
+        assert.ok(instruction.includes(`UTC：${from} 至 ${until}`))
+      }
+      await assertRange(first, '2026-12-04T16:00:00.000Z', '2026-12-05T16:00:00.000Z')
       requests = 0
+      now += 86400000
       const rerun = await finish(await service.rerunScheduledRun(first.id, 'rerun-bound-text'), 'completed')
+      assert.equal(rerun.manualRetry?.referenceAt, now)
+      await assertRange(rerun, '2026-12-05T16:00:00.000Z', '2026-12-06T16:00:00.000Z')
       requests = 0
       const denied = await finish(await service.rerunScheduledRun(first.id, 'rerun-legacy-path'), 'failed')
       assert.equal(denied.error?.code, 'SCHEDULED_PATH_NOT_ALLOWED')
       await assert.rejects(readFile(join(workspaceRoot, `scheduled-${denied.id}`, reportPath)), { code: 'ENOENT' })
       requests = 0
+      now += 86400000
       const retry = await finish(await service.retryFailedRun(denied.id), 'completed')
+      assert.equal(retry.manualRetry?.referenceAt, denied.manualRetry?.referenceAt)
+      assert.deepEqual(retry.resolvedDataRange, denied.resolvedDataRange)
+      await assertRange(retry, '2026-12-05T16:00:00.000Z', '2026-12-06T16:00:00.000Z')
       assert.equal(new Set([first.id, rerun.id, denied.id, retry.id]).size, 4)
       for (const run of [first, rerun, retry]) {
         assert.equal(await readFile(join(workspaceRoot, `scheduled-${run.id}`, reportPath), 'utf8'), reportContent)

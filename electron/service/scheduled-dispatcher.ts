@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { ScheduledIssue, ScheduledOccurrence, ScheduledRunStatus, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage, scheduledContentEvidenceSchema, scheduledManualRetryQueuedCode } from '../../src/shared/scheduled-tasks'
 import { scheduledRunOutcomeUncertain, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { resolveScheduledDataRange } from '../../src/shared/scheduled-data-range'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { classifyScheduledError } from '../domain/scheduled-task'
@@ -150,9 +151,22 @@ export class ScheduledDispatcher {
       })
       let failureStage: 'preflight' | 'runtime-admission' = 'preflight'
       try {
+        let preparation = claimed
+        if (claimed.input.dataRange && !claimed.resolvedDataRange) {
+          preparation = await this.change(scope, run.id, item => {
+            guard()
+            if (item.status !== 'preparing' || !item.input.dataRange) throw new AppError('INVALID_STATE')
+            try {
+              item.resolvedDataRange = resolveScheduledDataRange(item.input.dataRange, item.input.timezone,
+                item.manualRetry?.referenceAt ?? item.scheduledAt, item.attempts.at(-1)!.startedAt)
+            } catch (cause) {
+              throw new AppError('INVALID_ARGUMENT', { message: '无法在任务时区内确定有效的数据范围。', cause })
+            }
+          })
+        }
         let setupExpired = false
         const setupGuard = () => { guard(); if (setupExpired) throw new AppError('INVALID_STATE') }
-        try { await withTimeout(this.runner.prepare(claimed, setupGuard), 60000, 'scheduled-prepare') }
+        try { await withTimeout(this.runner.prepare(preparation, setupGuard), 60000, 'scheduled-prepare') }
         catch (error) {
           setupExpired = true
           if (error instanceof Error && error.name === 'TimeoutError') throw { code: 'SERVICE_UNAVAILABLE' }
@@ -164,6 +178,7 @@ export class ScheduledDispatcher {
           attemptId: claimed.attempts.at(-1)?.id,
         })
         const launch = await this.change(scope, run.id, item => {
+          guard()
           if (item.status !== 'preparing') throw new AppError('INVALID_STATE')
           item.status = 'launching'
         })

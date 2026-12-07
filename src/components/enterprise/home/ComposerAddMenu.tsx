@@ -60,7 +60,11 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
       </> : <>
         <button type="button" role="menuitem" onClick={() => setView('main')}><ArrowLeft size={16} aria-hidden /><span>连接器</span></button>
         <div role="separator" />
-        <ConnectorChoices demo={demo} selected={selected} onSelect={connectorId => { close(); onSelect(connectorId) }} onGitHubConnect={() => { close(); setGithubOpen(true) }} onMailAssistantConnect={() => { close(); setMailAssistantOpen(true) }} />
+        <ConnectorChoices demo={demo} selected={selected}
+          onSelect={connectorId => { close(); onSelect(connectorId) }}
+          onGitHubConnect={() => { close(); setGithubOpen(true) }}
+          onMailAssistantConnect={() => { close(); setMailAssistantOpen(true) }}
+          onDouyinConnect={() => { close(); if (onManage) onManage(); else setManaging(true) }} />
         <div role="separator" />
         <button type="button" role="menuitem" onClick={() => { close(); if (onManage) onManage(); else setManaging(true) }}><Settings size={16} aria-hidden /><span>管理连接器</span><ChevronRight size={15} aria-hidden /></button>
       </>}
@@ -88,21 +92,32 @@ function MailAssistantComposerConnect({ onClose, restoreFocus, onConnected }: { 
   }} />
 }
 
-type ConnectorChoicesProps = Pick<Props, 'demo' | 'selected' | 'onSelect'> & { onGitHubConnect(): void; onMailAssistantConnect(): void }
+type ConnectorChoicesProps = Pick<Props, 'demo' | 'selected' | 'onSelect'> & {
+  onGitHubConnect(): void
+  onMailAssistantConnect(): void
+  onDouyinConnect(): void
+}
 
 function ConnectorChoices(props: ConnectorChoicesProps): React.JSX.Element {
   return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} {...props} />)}</>
 }
 
-function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onMailAssistantConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
+function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onMailAssistantConnect, onDouyinConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
   const connection = useConnectors(connector.id)
   const connected = !demo && connection.state.status === 'connected'
   const authorizing = !demo && connection.state.status === 'authorizing'
   const preparing = !demo && connection.state.status === 'preparing'
   const status = demo || !connection.available ? '仅限桌面客户端' : connection.loading ? '加载中' : connection.error ? '状态不可用' : connected ? '已连接' : preparing ? connectorPreparationText(connection.state) : authorizing ? '等待授权' : connection.state.status === 'error' ? '点击重试' : '点击连接'
   return <>
-    <button type="button" role="menuitem" aria-label={`${connector.name}，${status}`} disabled={demo || !connection.available || connection.loading || connection.busy || preparing || authorizing || Boolean(connection.error)}
-      onClick={() => { if (connected) onSelect(connector.id); else if (connector.id === 'github') onGitHubConnect(); else if (connector.id === 'mail-assistant') onMailAssistantConnect(); else void connection.connect() }}>
+    <button type="button" role="menuitem" aria-label={`${connector.name}，${status}`}
+      disabled={demo || !connection.available || connection.loading || connection.busy || connection.state.unavailable || (connector.id !== 'douyin' && (preparing || authorizing)) || Boolean(connection.error)}
+      onClick={() => {
+        if (connected) onSelect(connector.id)
+        else if (connector.id === 'github') onGitHubConnect()
+        else if (connector.id === 'mail-assistant') onMailAssistantConnect()
+        else if (connector.id === 'douyin') onDouyinConnect()
+        else void connection.connect()
+      }}>
       {connector.id === 'mail-assistant' ? <Mail size={18} aria-hidden /> : <img src={connector.logoUrl} alt="" />}<span>{connector.name}<small>{status}</small></span>
       {connection.loading || connection.busy || preparing || authorizing ? <LoaderCircle size={15} className="spin" aria-hidden /> : connected && selected === connector.id ? <Check size={15} aria-hidden /> : null}
     </button>

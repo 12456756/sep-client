@@ -13,6 +13,7 @@ import { resolveTaskModel } from '../../../shared/model-preferences'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
 import { ScheduledTimeSettings } from './ScheduledTimeSettings'
 import { ComposerResizeHandle } from '../ComposerResizeHandle'
+import { scheduledDataBasisSchema, scheduledDataRangeSchema, scheduledDataUnitSchema, type ScheduledDataRange } from '../../../shared/scheduled-data-range'
 
 interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; defaultDirectory?: string }
 
@@ -51,6 +52,14 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
   const [employeeId, setEmployeeId] = useState(original?.input.subscriptionId ?? prefill?.subscriptionId ?? '')
   const [timing, setTiming] = useState(() => initialTiming(original?.input))
   const workspaceOnly = !!(original?.input.workspaceIdentity || original?.input.localWorkspaceIdentity)
+  const initialRange = original?.input.dataRange
+  const [rangeKind, setRangeKind] = useState<ScheduledDataRange['kind'] | ''>(initialRange?.kind ?? '')
+  const [rangeFrom, setRangeFrom] = useState(initialRange?.kind === 'fixed' ? initialRange.from : '')
+  const [rangeThrough, setRangeThrough] = useState(initialRange?.kind === 'fixed' ? initialRange.through : '')
+  const [rangeBasis, setRangeBasis] = useState(initialRange && initialRange.kind !== 'fixed' ? initialRange.basis : 'reference')
+  const [rangeUnit, setRangeUnit] = useState(initialRange?.kind === 'calendar' ? initialRange.unit : 'day')
+  const [rangePeriods, setRangePeriods] = useState(initialRange?.kind === 'calendar' ? String(-initialRange.offset) : '1')
+  const [rangeHours, setRangeHours] = useState(initialRange?.kind === 'rolling' ? String(initialRange.hours) : '24')
   const [draftSettings, setSettings] = useState<RunSettings>(() => ({ ...defaultRunSettings(), workDir: original?.input.workDir ?? prefill?.settings.workDir ?? '', modelId: original?.input.modelId ?? prefill?.settings.modelId ?? '', permissions: scheduledPermissionsForPreset(original ? (hasScheduledFullFileAccess(original.input.permissions) ? 'full-local' : 'workspace-edit') : prefill?.settings.permissions.preset ?? 'full-local') }))
   const [error, setError] = useState<string | null>(null)
   const [outputDirectory, setOutputDirectory] = useState(original?.input.outputDirectory?.path ?? '')
@@ -81,7 +90,11 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     if (requiresImageCounts && !clientImages) { setError(scheduledClientImagesMissing); return }
     if (clientImages && !scheduledClientImagesSchema.safeParse(clientImages).success) { setError('客户端图片交付总数不得超过 32 张。'); return }
     if (!clientImages && original?.input.clientImages && goal.trim() === original.input.goal) { setError('取消客户端图片交付时，请同时修改工作目标。'); return }
-    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), permissions: scheduledPermissionsForPreset(workspaceOnly ? 'workspace-edit' : settings.permissions.preset), modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
+    const range = scheduledDataRangeSchema.optional().safeParse(rangeKind === 'fixed' ? { kind: rangeKind, from: rangeFrom, through: rangeThrough }
+      : rangeKind === 'calendar' ? { kind: rangeKind, basis: rangeBasis, unit: rangeUnit, offset: rangePeriods === '' ? NaN : -Number(rangePeriods) }
+      : rangeKind === 'rolling' ? { kind: rangeKind, basis: rangeBasis, hours: Number(rangeHours) } : undefined)
+    if (!range.success) { setError('请检查数据日期范围：结束日期不得早于开始日期，周期与小时须填写有效整数。'); return }
+    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), ...(range.data ? { dataRange: range.data } : {}), permissions: scheduledPermissionsForPreset(workspaceOnly ? 'workspace-edit' : settings.permissions.preset), modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
     if (!input.success) { setError('请检查标题、工作目录、执行设置和时间。'); return }
     submitting.current = true
     try {
@@ -111,6 +124,25 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       <div className="ent-sch-time-row"><span>产出目录</span><button type="button" className="ent-btn" onClick={() => void workspace.chooseFolder(outputDirectory || settings.workDir).then(path => { if (path) setOutputDirectory(path) }, () => setError('无法选择产出目录。'))}>{outputDirectory || '选择产出目录'}</button>
         {outputDirectory && <button type="button" className="ent-btn" onClick={() => setOutputDirectory('')}>清除</button>}</div>
       <ScheduledTimeSettings value={timing} onChange={setTiming} employeeId={employeeId} modelId={settings.modelId} model={model} allowTimeInterpretation={!general} onParsingChange={onParsingChange} />
+      <div className="ent-sch-repeat ent-sch-data-range" role="group" aria-label="数据日期设置">
+        <div className="ent-sch-time-row"><label htmlFor="scheduled-range-kind">数据日期</label><select id="scheduled-range-kind" className="feedback-field" value={rangeKind} onChange={event => { const value = event.target.value; if (value === '' || value === 'fixed' || value === 'calendar' || value === 'rolling') setRangeKind(value) }}>
+          <option value="">不单独设置</option><option value="fixed">固定日期</option><option value="calendar">相对自然周期</option><option value="rolling">过去若干小时</option>
+        </select></div>
+        {rangeKind === 'fixed' && <>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-from">开始日期</label><input id="scheduled-range-from" className="feedback-field" type="date" required value={rangeFrom} onChange={event => setRangeFrom(event.target.value)} /></div>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-through">结束日期（含）</label><input id="scheduled-range-through" className="feedback-field" type="date" required min={rangeFrom || undefined} value={rangeThrough} onChange={event => setRangeThrough(event.target.value)} /></div>
+        </>}
+        {rangeKind === 'calendar' && <>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-unit">自然周期</label><select id="scheduled-range-unit" className="feedback-field" value={rangeUnit} onChange={event => setRangeUnit(scheduledDataUnitSchema.parse(event.target.value))}>
+            <option value="day">日</option><option value="week">周（周一开始）</option><option value="month">月</option>
+          </select></div>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-periods">向前推几个周期（0 为本期）</label><input id="scheduled-range-periods" className="feedback-field" type="number" required min={0} max={366} value={rangePeriods} onChange={event => setRangePeriods(event.target.value)} /></div>
+        </>}
+        {rangeKind === 'rolling' && <div className="ent-sch-time-row"><label htmlFor="scheduled-range-hours">过去小时数</label><input id="scheduled-range-hours" className="feedback-field" type="number" required min={1} max={8760} value={rangeHours} onChange={event => setRangeHours(event.target.value)} /></div>}
+        {(rangeKind === 'calendar' || rangeKind === 'rolling') && <div className="ent-sch-time-row"><label htmlFor="scheduled-range-basis">计算基准</label><select id="scheduled-range-basis" className="feedback-field" value={rangeBasis} onChange={event => setRangeBasis(scheduledDataBasisSchema.parse(event.target.value))}>
+          <option value="reference">计划时间 / 重跑提交时间</option><option value="started">本轮开始准备</option>
+        </select></div>}
+      </div>
     </fieldset>
     {original && <p className="ent-sch-help">保存后任务不会自动调度，请在任务配置中确认计划并启用。</p>}
     {error || saveError ? <p className="ent-sch-modal-error" role="alert">{error || saveError}</p> : null}</div>

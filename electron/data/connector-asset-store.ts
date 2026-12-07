@@ -11,7 +11,8 @@ const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).d
 
 export class ConnectorAssetStore {
   readonly directory: string
-  constructor(userDataDir: string, readonly component: ConnectorDependency) {
+  constructor(userDataDir: string, readonly component: Omit<ConnectorDependency, 'id'> & { id: ConnectorDependency['id'] | 'douyin' },
+    private readonly selectOnly = false) {
     this.directory = join(userDataDir, 'connector-runtime', component.id, component.sha256)
   }
   path(name: string): string {
@@ -42,6 +43,7 @@ export class ConnectorAssetStore {
     const seen = new Set<string>()
     const contents = unzipSync(archive, { filter: entry => {
       const file = expected.get(entry.name)
+      if (!file && this.selectOnly) return false
       if (!file || seen.has(entry.name) || entry.originalSize !== file.bytes) throw new Error('Unexpected connector archive entry')
       seen.add(entry.name)
       return true

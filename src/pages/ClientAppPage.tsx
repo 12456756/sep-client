@@ -42,6 +42,8 @@ import { HomePageRedesign as HomePage } from './enterprise/HomePageRedesign';
 import { SkillsPage } from './enterprise/SkillsPage';
 import { ComputeCenterPage } from './enterprise/ComputeCenterPage';
 import { ConnectorsPage } from './enterprise/ConnectorsPage';
+import { GENERAL_ASSISTANT_ID } from '../features/enterprise/general-assistant';
+import { withComposerConnector } from '../features/enterprise/composer-connectors';
 import { OrganizationPage } from './enterprise/OrganizationPage';
 import { KnowledgePage } from './enterprise/knowledge/KnowledgePage';
 import { ScheduledTasksPage } from './enterprise/ScheduledTasksPage';
@@ -301,7 +303,7 @@ function PageBody({ workspace, userName, employeeLoad, employeeStatusLoad, unsub
     case 'compute-center':
       return <ComputeCenterPage />;
     case 'connectors':
-      return <ConnectorsPage onOpenConversation={workId => workspace.navigate({ name: 'work', workId })} />;
+      return <ConnectorsPage key={workspace.attachmentScopeKey} onOpenConversation={workId => workspace.navigate({ name: 'work', workId })} onDouyinStart={prompt => workspace.startConversation(GENERAL_ASSISTANT_ID, withComposerConnector(prompt, 'douyin'))} />;
     case 'knowledge':
       return <KnowledgePage kbId={route.kbId} navigate={workspace.navigate} />;
     default:

@@ -187,6 +187,7 @@ const electronAPI = {
   connectMailAssistant: (credentials: import('../src/shared/mail-assistant').MailAssistantCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_MAIL_ASSISTANT_CONNECT, credentials),
   connectGitHub: (credentials: import('../src/shared/connectors').GitHubCredentials) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_GITHUB_CONNECT, credentials),
   disconnectConnector: (id: import('../src/shared/connectors').ConnectorId) => ipcRenderer.invoke(INVOKE_CHANNELS.CONNECTOR_DISCONNECT, id),
+  resolveDouyinShare: url => ipcRenderer.invoke(INVOKE_CHANNELS.DOUYIN_RESOLVE_SHARE, url),
   getWechatState: () => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_STATE),
   configureWechatWorkspace: (taskId: string, enable: boolean) => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_WORKSPACE, { taskId, enable }),
   listWechatMedia: (taskId: string) => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_MEDIA_LIST, { taskId }),

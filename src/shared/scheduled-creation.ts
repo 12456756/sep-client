@@ -3,6 +3,7 @@ import { isValidCron } from './cron-schedule'
 import { employeeScheduleInputSchema, emptyTextActionSchema, scheduledClientImagesSchema, scheduleInputSchema } from './scheduled-tasks'
 import { scheduledInstant } from './zoned-time'
 import { referenceAttachmentSelectionSchema, referenceMaterialsSchema, type ReferenceMaterials } from './attachment-contracts'
+import { scheduledDataRangeSchema } from './scheduled-data-range'
 
 const timezoneSchema = employeeScheduleInputSchema.shape.timezone.refine(value => !/^[+-]/.test(value), 'Use an IANA timezone, not a numeric offset.')
 const subscriptionIdSchema = employeeScheduleInputSchema.shape.subscriptionId
@@ -11,12 +12,14 @@ const timestampSchema = z.number().int().nonnegative().max(8640000000000000)
 const messageSchema = z.object({ role: z.literal('user'), content: textSchema, receivedAt: timestampSchema.optional(), referenceMaterials: referenceMaterialsSchema.optional() }).strict()
 const submissionKeySchema = z.string().trim().min(1).max(256)
 export const scheduleCreationDeliverableRule = 'List the requested work products. Keep external actions and outcome or receipt reporting in the goal, not as extra deliverables unless the user explicitly asks to save a separate file.'
+export const scheduleCreationDataRangeRule = 'Separate the trigger (schedule) from the data to read (task.dataRange). For “今天上午九点调研前一天的开奖”, resolve 今天上午九点 from the user turn only for the trigger. Keep 前一天 in the goal and set dataRange to {"kind":"calendar","unit":"day","offset":-1,"basis":"reference"}; do not turn it into a fixed date. The same applies to yesterday, last week, and this month (units day/week/month, Monday-based weeks, offsets -1 for previous or 0 for current). Use {"kind":"rolling","hours":24,"basis":"reference"} for the last 24 hours; use basis="started" only for an explicit actual-start reference. Use {"kind":"fixed","from":"YYYY-MM-DD","through":"YYYY-MM-DD"} (inclusive dates) for an explicit fixed data period. Preserve relative data wording in goals and deliverables, including during time-only corrections. Do not turn relative references to known past events or particular files into a moving data range. “Latest draw” is an event lookup, not a calendar period. Omit dataRange when there is no single supported data period; ask if the data reference is ambiguous. Do not infer unsupported holiday/business-day calendars.'
 
 const scheduleInterpretationFields = z.object({
   status: z.enum(['ready', 'needs_input', 'blocked']),
   task: z.object({
     title: z.string().trim().min(1).max(160).nullable(),
     goal: textSchema.nullable(),
+    dataRange: scheduledDataRangeSchema.optional().describe(scheduleCreationDataRangeRule),
     deliverables: z.array(z.string().trim().min(1).max(2000)).max(32).describe(scheduleCreationDeliverableRule),
     clientImages: scheduledClientImagesSchema.optional().describe('Required when the user explicitly asks for client-generated or client-edited images with a known count (including images the client generates/edits and saves for delivery). Use {generate:3,edit:1} for three new images and one reference-based cover. Preserve on time-only changes. Omit for ordinary PNG exports, existing images, or no such request. If the required count or operation is ambiguous, ask a deliverables question instead of guessing.'),
     execution: z.union([
@@ -116,6 +119,7 @@ export const conversationScheduleToolInput = z.object({
 export type ConversationScheduleToolInput = z.infer<typeof conversationScheduleToolInput>
 export const conversationScheduleApprovalSchema = z.object({
   title: z.string().min(1).max(160), goal: textSchema, timezone: timezoneSchema,
+  dataRange: scheduledDataRangeSchema.optional(),
   firstRunAt: timestampSchema, recurrence: z.string().max(200).nullable(), executor: z.string().trim().min(1).max(300).optional(),
   clientImages: scheduledClientImagesSchema.optional(),
   fullFileAccess: z.literal(true).optional(),

@@ -99,5 +99,16 @@ export function createConnectorRegistry(options: {
         currentScope, open,
       }), asset.dependency)
     },
+    douyin: async () => {
+      const { DouyinWorkspaceRuntime } = await import('../runtime/douyin-workspace')
+      const { createDouyinAssets } = await import('../runtime/douyin-assets')
+      const { DouyinCredentials } = await import('../data/douyin-credentials')
+      const asset = createDouyinAssets(userDataDir, options.request)
+      const runtime = new DouyinWorkspaceRuntime({
+        credentials: new DouyinCredentials(userDataDir, new ConnectorStore(userDataDir, encryption, 'douyin')),
+        binary: asset?.binary, currentScope,
+      })
+      return asset ? managed(runtime, asset.dependency) : runtime
+    },
   })
 }

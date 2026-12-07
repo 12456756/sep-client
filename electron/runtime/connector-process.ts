@@ -13,10 +13,11 @@ export interface ConnectorProcessOptions {
   timeoutMs?: number
   onOutput?(text: string): void
   preferStdout?: boolean
+  preserveLongIntegers?: boolean
 }
 export type ConnectorProcessRunner = (options: ConnectorProcessOptions) => Promise<ConnectorCommandResult>
 
-function safeOutput(output: string, secrets: string[]): string {
+function safeOutput(output: string, secrets: string[], preserveLongIntegers = false): string {
   const redact = (text: string): string => secrets.reduce((value, secret) => value.split(secret).join('[redacted]'), redactModelTraceText(text))
   const scrub = (value: unknown): unknown => {
     if (typeof value === 'string') return redact(value)
@@ -25,7 +26,10 @@ function safeOutput(output: string, secrets: string[]): string {
       isSensitiveModelTraceKey(key) || /^(?:appsecret|webhooktoken)$/i.test(key.replace(/[-_]/g, '')) ? '[redacted]' : scrub(item)]))
     return value
   }
-  try { return JSON.stringify(scrub(JSON.parse(output))) }
+  // Keep large numeric identifiers/cursors exact without touching quoted JSON text.
+  const json = preserveLongIntegers ? output.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+    token => /^-?\d{16,}$/.test(token) && !Number.isSafeInteger(Number(token)) ? JSON.stringify(token) : token) : output
+  try { return JSON.stringify(scrub(JSON.parse(json))) }
   catch { return redact(output) }
 }
 
@@ -68,7 +72,7 @@ export const runConnectorProcess: ConnectorProcessRunner = async options => {
       if (stopped || failure) {
         resolve({ text: '连接器调用已中止或超时；执行结果尚未确认，请先查询状态，勿自动重试。', isError: true, executionUncertain: true })
       } else {
-        const text = safeOutput(code === 0 || options.preferStdout ? out || err : err || out, secrets)
+        const text = safeOutput(code === 0 || options.preferStdout ? out || err : err || out, secrets, options.preserveLongIntegers)
         resolve({ text: text.length > 128000 ? `${text.slice(0, 128000)}\n[truncated; narrow the query or page size]` : text, isError: code !== 0 })
       }
     })

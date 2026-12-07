@@ -36,8 +36,9 @@ export class ManagedConnector implements ConnectorRuntimePort {
       attempt.progress = undefined
       await this.runtime.connect(scope, credentials)
       if (valid()) this.attempts.delete(owner)
-    })().catch(() => {
-      if (valid()) attempt.error = attempt.preparing ? '连接器组件下载或校验失败，请检查网络和磁盘空间后重试。' : '无法启动连接器，请检查网络和系统安全存储后重试。'
+    })().catch(error => {
+      if (valid()) attempt.error = attempt.preparing ? '连接器组件下载或校验失败，请检查网络和磁盘空间后重试。'
+        : error instanceof ConnectorInputError ? error.message : '无法启动连接器，请检查网络和系统安全存储后重试。'
     })
   }
   async disconnect(scope: TaskOwnerScope): Promise<void> {
