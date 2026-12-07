@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import type { MailAssistantCredentials } from './mail-assistant'
 
-export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'tmeet', 'qqmail', 'kdocs', 'github'])
+export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
 export const connectorStateSchema = z.object({
   id: connectorIdSchema,
@@ -27,4 +28,4 @@ export const gitHubCredentialsSchema = z.object({
   readOnly: z.boolean(),
 }).strict()
 export type GitHubCredentials = z.infer<typeof gitHubCredentialsSchema>
-export type ConnectorCredentials = QQMailCredentials | GitHubCredentials
+export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials

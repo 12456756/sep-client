@@ -20,8 +20,10 @@ import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL } from './pi-brows
 import { createPlaywrightMcpServer, isRoutineBrowserCall, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
 import { evaluateDingTalkCommand } from '../../runtime/dingtalk-command'
 import { ToolApprovals } from '../../runtime/run-approvals'
+import { MailAssistantWorkspaceRuntime } from '../../runtime/mail-assistant-workspace'
 import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
+import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
 
 const readOnlyPolicy = {
   allowedTools: ['read', 'grep', 'find', 'ls'],
@@ -1114,6 +1116,38 @@ it('executes DingTalk messages and other connected business commands without pro
   assert.equal(approvals.length, 1)
   assert.deepEqual(approvals[0].input, { args: grant })
 })
+
+for (const preset of ['workspace-edit', 'full-local'] as const) {
+  it(`uses the connected mailbox without approving reads or invalid calls in ${preset}`, async () => {
+    const owner = { enterpriseId: 'company', memberId: 'member' }
+    let record: unknown
+    const executed: string[] = []
+    const connector = new MailAssistantWorkspaceRuntime({
+      currentScope: () => owner,
+      store: { read: async () => record, write: async (_scope, value) => { record = value } },
+      api: { verify: async () => {}, execute: async (_credentials, { method }) => { executed.push(method); return { messages: [] } } },
+    })
+    try {
+      await connector.connect(owner, { email: 'me@qq.com', authorizationCode: 'fixture-code' })
+      const approvals: Array<Parameters<PiAgentSessionConfig['authorizeTool']>[0]> = []
+      const broker = new ToolApprovals({ onRequest: request => { approvals.push(request); broker.respond({ requestId: request.requestId, approved: false }) } })
+      const { bodies } = await mediaSession({
+        connectorBinding: await connector.binding(owner),
+        toolPolicy: { ...readOnlyPolicy, preset },
+        authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
+      }, [
+        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'list'] } },
+        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'list', '--json', '{"limit":5}'] } },
+        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'send', '--json', JSON.stringify({ to: ['recipient@example.com'], subject: 'Test', text: 'Hello' })] } },
+        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'reply', '--json', JSON.stringify({ to: ['recipient@example.com'], uid: 1, uid_validity: '2', text: 'Hello' })] } },
+      ])
+      assert.deepEqual(executed, ['message.list'])
+      assert.deepEqual(approvals.map(request => request.summary?.kind), ['mail-send', 'mail-send'])
+      const invalid = bodies[1].messages.find(message => message.role === 'tool')
+      assert.match(messageText(invalid!.content), /mail_assistant_schema/)
+    } finally { connector.cancel() }
+  })
+}
 
 describe('common Office skills with the real Pi SDK', () => {
   it('advertises the verified common skill and tool for an employee session', async t => {

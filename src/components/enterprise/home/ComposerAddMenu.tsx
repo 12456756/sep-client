@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, Check, ChevronRight, Link, LoaderCircle, Paperclip, Plus, RefreshCw, Settings, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, Link, LoaderCircle, Mail, Paperclip, Plus, RefreshCw, Settings, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CONNECTOR_CATALOG } from '../../../features/enterprise/connector-catalog'
@@ -9,6 +9,7 @@ import { connectorPreparationText } from '../../../features/enterprise/connector
 import type { ConnectorId } from '../../../shared/connectors'
 import { useAnchoredPopover } from '../use-anchored-popover'
 import { GitHubConnectDialog } from '../GitHubConnectDialog'
+import { MailAssistantConnectDialog } from '../MailAssistantConnectDialog'
 import './composer-add-menu.css'
 
 const ConnectorsPage = lazy(() => import('../../../pages/enterprise/ConnectorsPage').then(module => ({ default: module.ConnectorsPage })))
@@ -28,6 +29,7 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
   const [view, setView] = useState<'main' | 'connectors'>('main')
   const [managing, setManaging] = useState(false)
   const [githubOpen, setGithubOpen] = useState(false)
+  const [mailAssistantOpen, setMailAssistantOpen] = useState(false)
   const { root, popover, position } = useAnchoredPopover(open, setOpen, true)
   const id = useId()
   const close = () => { setOpen(false); root.current?.querySelector('button')?.focus() }
@@ -58,12 +60,13 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
       </> : <>
         <button type="button" role="menuitem" onClick={() => setView('main')}><ArrowLeft size={16} aria-hidden /><span>连接器</span></button>
         <div role="separator" />
-        <ConnectorChoices demo={demo} selected={selected} onSelect={connectorId => { close(); onSelect(connectorId) }} onGitHubConnect={() => { close(); setGithubOpen(true) }} />
+        <ConnectorChoices demo={demo} selected={selected} onSelect={connectorId => { close(); onSelect(connectorId) }} onGitHubConnect={() => { close(); setGithubOpen(true) }} onMailAssistantConnect={() => { close(); setMailAssistantOpen(true) }} />
         <div role="separator" />
         <button type="button" role="menuitem" onClick={() => { close(); if (onManage) onManage(); else setManaging(true) }}><Settings size={16} aria-hidden /><span>管理连接器</span><ChevronRight size={15} aria-hidden /></button>
       </>}
     </div>, document.body) : null}
     {githubOpen ? <GitHubComposerConnect onClose={() => setGithubOpen(false)} restoreFocus={() => root.current?.querySelector('button')?.focus()} /> : null}
+    {mailAssistantOpen ? <MailAssistantComposerConnect onClose={() => setMailAssistantOpen(false)} restoreFocus={() => root.current?.querySelector('button')?.focus()} onConnected={() => onSelect('mail-assistant')} /> : null}
     <Dialog.Root open={managing} onOpenChange={setManaging}><Dialog.Portal><Dialog.Overlay className="sep-composer-connectors-overlay" /><Dialog.Content className="sep-composer-connectors-dialog" aria-describedby={undefined} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setManaging(false) } else if (event.key === 'Tab') event.stopPropagation() }} onCloseAutoFocus={event => { event.preventDefault(); root.current?.querySelector('button')?.focus() }}>
       <div className="sep-composer-connectors-heading"><Dialog.Title>管理连接器</Dialog.Title><Dialog.Close asChild><button type="button" aria-label="关闭连接器管理" title="关闭"><X size={18} aria-hidden /></button></Dialog.Close></div>
       {managing ? <Suspense fallback={<p role="status">加载中…</p>}><ConnectorsPage /></Suspense> : null}
@@ -76,11 +79,22 @@ function GitHubComposerConnect({ onClose, restoreFocus }: { onClose(): void; res
   return <GitHubConnectDialog busy={connection.busy} error={connection.error} onConnect={connection.connect} onClose={onClose} restoreFocus={restoreFocus} />
 }
 
-function ConnectorChoices({ demo, selected, onSelect, onGitHubConnect }: Pick<Props, 'demo' | 'selected' | 'onSelect'> & { onGitHubConnect(): void }): React.JSX.Element {
-  return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} demo={demo} selected={selected} onSelect={onSelect} onGitHubConnect={onGitHubConnect} />)}</>
+function MailAssistantComposerConnect({ onClose, restoreFocus, onConnected }: { onClose(): void; restoreFocus(): void; onConnected(): void }): React.JSX.Element {
+  const connection = useConnectors('mail-assistant')
+  return <MailAssistantConnectDialog busy={connection.busy} error={connection.error} onClose={onClose} restoreFocus={restoreFocus} onConnect={async credentials => {
+    const connected = await connection.connect(credentials)
+    if (connected) onConnected()
+    return connected
+  }} />
 }
 
-function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect }: Pick<Props, 'demo' | 'selected' | 'onSelect'> & { connector: ConnectorDefinition; onGitHubConnect(): void }): React.JSX.Element {
+type ConnectorChoicesProps = Pick<Props, 'demo' | 'selected' | 'onSelect'> & { onGitHubConnect(): void; onMailAssistantConnect(): void }
+
+function ConnectorChoices(props: ConnectorChoicesProps): React.JSX.Element {
+  return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} {...props} />)}</>
+}
+
+function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onMailAssistantConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
   const connection = useConnectors(connector.id)
   const connected = !demo && connection.state.status === 'connected'
   const authorizing = !demo && connection.state.status === 'authorizing'
@@ -88,8 +102,8 @@ function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect 
   const status = demo || !connection.available ? '仅限桌面客户端' : connection.loading ? '加载中' : connection.error ? '状态不可用' : connected ? '已连接' : preparing ? connectorPreparationText(connection.state) : authorizing ? '等待授权' : connection.state.status === 'error' ? '点击重试' : '点击连接'
   return <>
     <button type="button" role="menuitem" aria-label={`${connector.name}，${status}`} disabled={demo || !connection.available || connection.loading || connection.busy || preparing || authorizing || Boolean(connection.error)}
-      onClick={() => { if (connected) onSelect(connector.id); else if (connector.id === 'github') onGitHubConnect(); else void connection.connect() }}>
-      <img src={connector.logoUrl} alt="" /><span>{connector.name}<small>{status}</small></span>
+      onClick={() => { if (connected) onSelect(connector.id); else if (connector.id === 'github') onGitHubConnect(); else if (connector.id === 'mail-assistant') onMailAssistantConnect(); else void connection.connect() }}>
+      {connector.id === 'mail-assistant' ? <Mail size={18} aria-hidden /> : <img src={connector.logoUrl} alt="" />}<span>{connector.name}<small>{status}</small></span>
       {connection.loading || connection.busy || preparing || authorizing ? <LoaderCircle size={15} className="spin" aria-hidden /> : connected && selected === connector.id ? <Check size={15} aria-hidden /> : null}
     </button>
     {connection.state.error ? <p role="alert">{connection.state.error}</p> : null}

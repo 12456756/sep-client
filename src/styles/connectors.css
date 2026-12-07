@@ -4,6 +4,14 @@
 .github-write-option input { flex: 0 0 auto; margin: 4px 0 0; accent-color: #b53636; }
 .github-verifying { display: flex; align-items: center; gap: 8px; margin: 16px 0 0; font-size: 13px; }
 .qqmail-dialog-icon { color: var(--ent-ink-2); }
+.mail-assistant-dialog .feedback-description { font-size: 14px; }
+.mail-assistant-server { min-width: 0; padding: 8px 0 0; margin: 20px 0 0; border: 0; border-top: 1px solid color-mix(in srgb, currentColor 24%, transparent); }
+.mail-assistant-server legend { padding-inline-end: 8px; font-weight: 600; }
+.mail-assistant-server .feedback-field { margin-top: 8px; }
+.mail-assistant-server-options { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.mail-assistant-dialog select { color-scheme: light; }
+:root[data-theme='dark'] .mail-assistant-dialog select, .dark .mail-assistant-dialog select, :root:has(.ent-shell.dark) .mail-assistant-dialog select { color-scheme: dark; }
+.mail-assistant-verifying { display: flex; align-items: center; gap: 8px; margin: 16px 0 0; }
 .wechat-logo { color: var(--ent-ready); }
 .wechat-scan-status { margin: 12px 0 6px; }
 .wechat-qr { display: block; width: min(100%, 224px); height: auto; aspect-ratio: 1; margin-block: 8px; image-rendering: pixelated; }

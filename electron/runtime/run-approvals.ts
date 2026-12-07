@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
 import type { ToolApprovalResponse } from '../../src/shared/ipc'
 import { isDetectedBrowserHandoff, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
+import { MAIL_ASSISTANT_TOOL } from '../../src/shared/mail-assistant'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 import { MEDIA_QUOTE_CONFIRMATION } from '../../src/shared/media-quote-confirmation'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
@@ -31,6 +32,7 @@ function canExecuteDirectly(input: ApprovalInput): boolean {
   // Registered tools are already enabled for the run. Keep consent for actions
   // that can extend the browser or account grants rather than use them.
   if (input.toolName === 'mcp__playwright__browser_set_mode') return false
+  if (input.toolName === MAIL_ASSISTANT_TOOL) return false
   if (input.summary?.kind === 'browser-snapshot' && input.summary.savesFile) return false
   if (input.summary?.kind === 'browser-navigate' && !input.summary.origin) return false
   if (input.toolName === 'dingtalk_execute' && input.summary?.kind !== 'dingtalk-message') {

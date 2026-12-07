@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MAIL_ASSISTANT_TOOL, mailAddressSchema } from './mail-assistant'
 import type { TaskExecutionEvent, ToolAuthorizationRequest } from './types'
 
 export const OFFICE_TOOL_NAME = 'mcp__officecli__officecli'
@@ -31,6 +32,9 @@ export const toolApprovalSummarySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('browser-save-assets') }).strict(),
   z.object({ kind: z.literal('dingtalk-message'), targetType: z.enum(['person', 'group']),
     target: z.string().min(1).max(240).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u),
+    body: z.string().min(1).max(64000) }).strict(),
+  z.object({ kind: z.literal('mail-send'), from: mailAddressSchema, to: z.array(mailAddressSchema).min(1).max(20),
+    cc: z.array(mailAddressSchema).max(20).optional(), subject: z.string().max(300).optional(),
     body: z.string().min(1).max(64000) }).strict(),
 ])
 export type ToolApprovalSummary = z.infer<typeof toolApprovalSummarySchema>
@@ -66,6 +70,13 @@ export function toolApprovalSummaryMessage(request: Pick<ToolAuthorizationReques
       break
     case 'dingtalk-message':
       if (toolName === 'dingtalk_execute') return `发送钉钉消息？\n${summary.targetType === 'person' ? '收件人' : '目标群'}：${summary.target}\n\n正文：\n${summary.body}`
+      break
+    case 'mail-send':
+      if (toolName === MAIL_ASSISTANT_TOOL) {
+        const cc = summary.cc?.length ? `\n抄送：${summary.cc.join('、')}` : ''
+        const subject = summary.subject === undefined ? '' : `\n主题：${summary.subject}`
+        return `${summary.subject === undefined ? '回复邮件？' : '发送邮件？'}\n发件人：${summary.from}\n收件人：${summary.to.join('、')}${cc}${subject}\n\n正文：\n${summary.body}`
+      }
       break
   }
 }

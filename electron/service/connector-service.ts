@@ -1,4 +1,5 @@
 import { gitHubCredentialsSchema, qqMailCredentialsSchema, type ConnectorId, type ConnectorState, type GitHubCredentials, type QQMailCredentials } from '../../src/shared/connectors'
+import { MAIL_ASSISTANT_INVALID, mailAssistantCredentialsSchema, type MailAssistantCredentials } from '../../src/shared/mail-assistant'
 import { ConnectorInputError } from '../domain/connectors'
 import type { ConnectorBinding, ConnectorRegistryPort } from '../domain/connectors'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -11,6 +12,7 @@ export class ConnectorService {
   async connect(id: ConnectorId): Promise<void> {
     const owner = requireScope(this.scope)
     if (id === 'github') throw appError('INVALID_ARGUMENT', { message: '请填写 GitHub 个人访问令牌后连接。' })
+    if (id === 'mail-assistant') throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
     try { await (await (await this.runtime()).provider(id)).connect(owner) }
     catch { throw appError('INVALID_ARGUMENT', { message: '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
   }
@@ -23,6 +25,13 @@ export class ConnectorService {
     catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '无法保存邮箱连接，请检查系统安全存储后重试。' }) }
   }
   async binding(owner: TaskOwnerScope): Promise<ConnectorBinding | undefined> { return (await this.runtime()).binding(owner) }
+  async connectMailAssistant(credentials: MailAssistantCredentials): Promise<void> {
+    const owner = requireScope(this.scope)
+    const parsed = mailAssistantCredentialsSchema.safeParse(credentials)
+    if (!parsed.success) throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
+    try { await (await (await this.runtime()).provider('mail-assistant')).connect(owner, parsed.data) }
+    catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '邮件助手连接失败，请联系平台管理员。' }) }
+  }
   async connectGitHub(credentials: GitHubCredentials): Promise<void> {
     const owner = requireScope(this.scope)
     const parsed = gitHubCredentialsSchema.safeParse(credentials)

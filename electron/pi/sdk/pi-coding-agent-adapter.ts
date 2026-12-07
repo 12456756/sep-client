@@ -92,6 +92,7 @@ import { managedReadTools } from './pi-managed-read-tools'
 import { workspaceXlsxEnabled, workspaceXlsxTool, XLSX_FILE_TOOL } from './pi-xlsx-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
+import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
 import { pythonTool, pythonToolAllowed, pythonToolSummary } from './pi-python-tool'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
@@ -965,6 +966,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
       }
       const registeredMcp = mcp.permissions.has(toolName)
+      const mailAssistant = registeredMcp && toolName === MAIL_ASSISTANT_TOOL
       if ((registeredMcp || toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) && !pi.getActiveTools().includes(toolName)) {
         await config.reportPolicyEvent?.('unknown_tool_blocked', { toolName, reason: 'Tool is not active for this run.' })
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
@@ -1003,7 +1005,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         const approved = await config.authorizeTool({ toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } })
         return approved ? { block: false } : { block: true, reason: 'Browser asset saving was not approved.' }
       }
-      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy)) {
+      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy) && !mailAssistant) {
         // In the explicit highest-permission mode, the policy is no longer a
         // path/command/approval gate. Pi still remains the source of truth for
         // what can execute: an unknown provider name is not an executor.
@@ -1031,7 +1033,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           })
           return { block: true, reason: `Tool denied by task policy: ${toolName} (${decision.reason ?? 'policy-denied'})` }
         }
-        if (!decision.requiresApproval) return { block: false }
+        if (!decision.requiresApproval && !mailAssistant) return { block: false }
       }
       if (READ_ONLY_TOOLS.has(toolName)) return { block: false }
       if (mcp.permissions.get(toolName) === 'auto-approve') return { block: false }
@@ -1050,6 +1052,9 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         if (toolName === 'mcp__playwright__browser_click' && await mcp.browserRoutineAccess?.claimLink(event.toolCallId, event.input)) return { block: false }
       }
       const connectorDecision = mcp.evaluateConnectorCommand?.(toolName, event.input)
+      if (mailAssistant && !connectorDecision) {
+        return { block: true, reason: '邮件助手参数无效。请先用 mail_assistant_schema 查看方法参数，再传入 ["服务", "方法", "--json", "JSON对象字符串"]。' }
+      }
       if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
