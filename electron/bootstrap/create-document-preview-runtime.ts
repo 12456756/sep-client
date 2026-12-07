@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { DocumentPreviewRuntime, type DocumentPreviewWorker } from '../runtime/document-preview-runtime'
 import { AttachmentExtractionRuntime } from '../runtime/attachment-extraction-runtime'
 import { XlsxAnalysisRuntime } from '../runtime/xlsx-analysis-runtime'
+import { PdfPageRuntime } from '../runtime/pdf-page-runtime'
 
 export function createDocumentPreviewRuntime(): DocumentPreviewRuntime {
   return new DocumentPreviewRuntime(createWorker)
@@ -14,6 +15,10 @@ export function createAttachmentExtractionRuntime(): AttachmentExtractionRuntime
 
 export function createXlsxAnalysisRuntime(): XlsxAnalysisRuntime {
   return new XlsxAnalysisRuntime(createWorker)
+}
+
+export function createPdfPageRuntime(): PdfPageRuntime {
+  return new PdfPageRuntime(createWorker)
 }
 
 function createWorker(): DocumentPreviewWorker {

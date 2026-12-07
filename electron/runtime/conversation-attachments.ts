@@ -1,7 +1,9 @@
 import { attachmentRefSchema, XLSX_MEDIA_TYPE, type AttachmentRef } from '../../src/shared/attachment-contracts'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
 import type { AttachmentInputPort, ConversationAttachmentReader, ResolvedAttachmentInput } from '../domain/attachment-input'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import type { ConversationMessage } from '../domain/conversation-context'
+import { PDF_MEDIA_TYPE } from '../domain/pdf-page'
 import type { TaskOwnerScope } from '../data/scope-path'
 
 export async function prepareConversationAttachments(input: {
@@ -35,6 +37,10 @@ export async function prepareConversationAttachments(input: {
   assertActive()
   const byId = new Map([...history, ...current].map(item => [item.attachmentId, item]))
   if (!byId.size) return { history }
+  const pdfVisual = (item: ResolvedAttachmentInput) => input.allowsImages && !!store.renderTaskPdfPage &&
+    item.mediaType === PDF_MEDIA_TYPE && item.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES
+  const combineSignal = (signal?: AbortSignal) => signal && input.lifecycleSignal
+    ? AbortSignal.any([signal, input.lifecycleSignal]) : signal ?? input.lifecycleSignal
   let imageNumber = 0
   const files = [...entries.values()].flatMap(({ ref, messageNumber }) => {
     const item = byId.get(ref.attachmentId)
@@ -42,6 +48,7 @@ export async function prepareConversationAttachments(input: {
     const number = item.mediaType.startsWith('image/') ? ++imageNumber : undefined
     if (!input.canRead(item)) return []
     return [{ attachmentId: item.attachmentId, name: item.displayName, mediaType: item.mediaType, messageNumber, imageNumber: number,
+      ...(pdfVisual(item) ? { pdfVisual: true as const } : {}),
       ...(store.queryTaskXlsx && item.mediaType === XLSX_MEDIA_TYPE ? { xlsxAnalysis: true as const } : {}) }]
   })
   const visible = new Set(files.map(file => file.attachmentId))
@@ -70,6 +77,7 @@ export async function prepareConversationAttachments(input: {
       return {
         text: JSON.stringify({ attachmentId: id, name: attachment.displayName, mediaType: attachment.mediaType,
           extractionStatus: attachment.extractionStatus, offset, text: chunk,
+          ...(attachment.mediaType === PDF_MEDIA_TYPE ? { warnings: attachment.extractionWarnings ?? [], ...(pdfVisual(attachment) ? { pdfVisual: true } : {}) } : {}),
           nextOffset: offset + chunk.length < text.length ? offset + chunk.length : null,
           ...(!offset && !item.mediaType.startsWith('image/') && attachment.readPath ? { readOnlyPath: attachment.readPath } : {}),
           ...(attachment.mediaType === LEGACY_WORD_MIME ? { editVia: 'Office import-doc into a new workspace copy' } : {}),
@@ -80,13 +88,23 @@ export async function prepareConversationAttachments(input: {
     },
   } : undefined
   if (reader && files.some(file => file.xlsxAnalysis)) reader.xlsx = async (id, query, signal) => {
-    const combinedSignal = signal && input.lifecycleSignal ? AbortSignal.any([signal, input.lifecycleSignal]) : signal ?? input.lifecycleSignal
+    const combinedSignal = combineSignal(signal)
     assertActive(combinedSignal)
     const item = visible.has(id) ? byId.get(id) : undefined
     if (!item || item.mediaType !== XLSX_MEDIA_TYPE || !input.canRead(item)) throw new Error('Attachment is not available for XLSX analysis in this conversation.')
     const result = await store.queryTaskXlsx!(scope, taskId, { attachmentId: id, sha256: item.sha256 }, query, combinedSignal)
     assertActive(combinedSignal)
     if (!input.canRead(item)) throw new Error('Attachment is not available for XLSX analysis in this conversation.')
+    return result
+  }
+  if (reader && files.some(file => file.pdfVisual)) reader.pdfPage = async (id, page, signal) => {
+    const combinedSignal = combineSignal(signal)
+    assertActive(combinedSignal)
+    const item = visible.has(id) ? byId.get(id) : undefined
+    if (!item || !pdfVisual(item) || !input.canRead(item)) throw new Error('Attachment is not available for PDF page viewing in this conversation.')
+    const result = await store.renderTaskPdfPage!(scope, taskId, { attachmentId: id, sha256: item.sha256 }, page, combinedSignal)
+    assertActive(combinedSignal)
+    if (!input.canRead(item)) throw new Error('Attachment is not available for PDF page viewing in this conversation.')
     return result
   }
   return { history, reader }

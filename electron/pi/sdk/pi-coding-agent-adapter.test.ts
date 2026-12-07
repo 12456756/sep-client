@@ -764,6 +764,24 @@ describe('conversation attachments through the real Pi SDK', () => {
     assert.match(JSON.stringify(bodies[1].messages), /data:image\/png;base64,aW1hZ2UtZGF0YQ==/)
   })
 
+  it('sends a selected PDF page to the vision model with the page number and text', async () => {
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
+    const { bodies } = await mediaSession({ vision: true, mediaTools: undefined, conversationAttachments: {
+      list: () => ({ files: [], nextOffset: null }),
+      read: async () => ({ text: '' }),
+      pdfPage: async (id, page) => {
+        assert.equal(id, 'report')
+        assert.equal(page, 6)
+        return { page, pageCount: 8, width: 800, height: 1000, text: 'Caption', textTruncated: false, bytes }
+      },
+    } }, { name: 'conversation_attachment', input: { operation: 'pdf_view_page', attachmentId: 'report', page: 6 } })
+    assert.doesNotMatch(JSON.stringify(bodies[0].messages), /data:image\/jpeg/)
+    assert.match(JSON.stringify(bodies[1].messages), /data:image\/jpeg;base64,\/9j\/2Q==/)
+    const result = bodies[1].messages.find(message => message.role === 'tool')!
+    assert.deepEqual(JSON.parse(messageText(result.content)), { attachmentId: 'report', page: 6, pageCount: 8,
+      width: 800, height: 1000, text: 'Caption', textTruncated: false })
+  })
+
   for (const sameImage of [true, false]) {
     it(`keeps the attachment tool result while ${sameImage ? 'omitting the duplicate user image' : 'sending a distinct image'}`, async () => {
       const original = 'aW1hZ2UtZGF0YQ=='
