@@ -1,8 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, Camera, CircleUserRound, Clapperboard, ImagePlus, Mic, PanelLeft, RefreshCw, Search, Settings, X } from 'lucide-react'
+import { ArrowLeft, Camera, CircleUserRound, Clapperboard, ImagePlus, KeyRound, LogOut, Mic, PanelLeft, RefreshCw, Search, Settings, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_SIZE_MESSAGE, type ClientProfile } from '../../shared/profile-wallet-contracts'
 import type { UploadInput } from '../../shared/ipc'
+import type { AccountProfile } from '../../shared/account-settings-contracts'
+import { AccountIdentitySettings, AccountPasswordSettings } from './AccountSettingsPanels'
 import { EmployeeFace } from './EmployeeFace'
 import { SpeechSettings } from '../speech/SpeechSettings'
 import { DefaultModelSettings } from './DefaultModelSettings'
@@ -26,6 +28,8 @@ interface Props {
   onUploadAvatar: (input: UploadInput) => Promise<unknown>
   onUploadLogo: (input: UploadInput) => Promise<unknown>
   onRefresh: () => Promise<unknown>
+  onProfile?: (profile: AccountProfile) => void
+  onLogout?: () => void | Promise<void>
   onClose: () => void
   models: readonly string[]
 }
@@ -39,7 +43,7 @@ async function readImage(file: File): Promise<UploadInput> {
 }
 
 export function ProfileSettingsDialog({
-  profile, userName, canManage, uploading, error, sidebarCollapsed, onToggleSidebar, onUploadAvatar, onUploadLogo, onRefresh, onClose, models,
+  profile, userName, canManage, uploading, error, sidebarCollapsed, onToggleSidebar, onUploadAvatar, onUploadLogo, onRefresh, onProfile, onLogout, onClose, models,
 }: Props) {
   const avatarInput = useRef<HTMLInputElement>(null)
   const logoInput = useRef<HTMLInputElement>(null)
@@ -47,7 +51,7 @@ export function ProfileSettingsDialog({
   const [logoFailed, setLogoFailed] = useState(false)
   const [activePage, setActivePage] = useState<SettingsPageId>('general')
   const [query, setQuery] = useState('')
-  const [refreshing, setRefreshing] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
   const searchInput = useRef<HTMLInputElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const returnFocus = useRef(typeof document === 'undefined' ? null : document.activeElement)
@@ -58,7 +62,7 @@ export function ProfileSettingsDialog({
   const matches = getSettingsPages(canManage, speechSupported, query)
   const currentPage = pages.find(page => page.id === activePage) ?? pages[0]
   const visiblePages = searching ? matches : currentPage ? [currentPage] : []
-  const pageIcons = { general: Settings, account: CircleUserRound, voice: Mic, multimedia: Clapperboard }
+  const pageIcons = { general: Settings, account: CircleUserRound, 'account-password': KeyRound, voice: Mic, multimedia: Clapperboard }
 
   useEffect(() => setLogoFailed(false), [profile?.enterprise?.logo])
   useEffect(() => { content.current?.scrollTo(0, 0) }, [activePage, query])
@@ -74,22 +78,13 @@ export function ProfileSettingsDialog({
     }
   }
 
-  const refreshProfile = async () => {
-    setRefreshing(true)
-    try {
-      setLocalError(null)
-      await onRefresh()
-    } catch (cause) {
-      setLocalError(cause instanceof Error ? cause.message : '资料刷新失败，请重试')
-    } finally { setRefreshing(false) }
-  }
-
   const sections: Record<SettingsSectionId, ReactNode> = {
     permissions: <DefaultConversationPermissionSettings />,
     models: <DefaultModelSettings models={models} />,
     window: <WindowCloseSettings />,
     workspace: <><DefaultWorkspaceSettings /><ResultArchiveSettings /><LocalMediaTempSettings /></>,
     multimedia: <MultimediaSettings />,
+    password: <AccountPasswordSettings />,
     profile: <>
       <div className="ent-settings-profile-row">
         <div className="ent-profile-preview">
@@ -104,12 +99,15 @@ export function ProfileSettingsDialog({
           <input ref={avatarInput} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void choose('avatar', event.target.files?.[0]); event.target.value = '' }} />
         </div>
       </div>
-      <div className="ent-settings-row">
-        <div className="ent-settings-label"><strong>账号资料</strong><span>同步当前账号的最新资料</span></div>
-        <button type="button" className="ent-btn" disabled={uploading !== null || refreshing} onClick={() => { void refreshProfile() }}>
-          <RefreshCw size={15} className={refreshing ? 'ent-spin' : undefined} aria-hidden />{refreshing ? '正在刷新' : '刷新资料'}
-        </button>
-      </div>
+      <AccountIdentitySettings onProfile={onProfile} onRefresh={onRefresh} />
+      {onLogout && <div className="ent-account-logout ent-settings-row">
+        <div className="ent-settings-label"><strong>账号操作</strong></div>
+        <button type="button" className="ent-btn danger" disabled={loggingOut} onClick={() => {
+          setLoggingOut(true)
+          setLocalError(null)
+          void Promise.resolve().then(onLogout).catch(() => setLocalError('退出登录失败，请重试。')).finally(() => setLoggingOut(false))
+        }}><LogOut size={15} aria-hidden />{loggingOut ? '正在退出…' : '退出登录'}</button>
+      </div>}
     </>,
     enterprise: <div className="ent-profile-logo-row">
       <div className="ent-profile-logo-preview">

@@ -23,6 +23,9 @@ import * as fileMenuActions from '../../components/workspace/file-menu-actions'
 import * as scheduledCreation from '../../shared/scheduled-creation'
 import * as runtimeFeedback from '../../shared/runtime-feedback'
 import * as wechatConnector from '../../shared/wechat-connector'
+import * as attachmentPreview from '../../components/enterprise/attachments/AttachmentMediaPreview'
+import * as attachmentMediaFormats from '../../shared/attachment-media-formats'
+import * as documentPreview from '../../shared/document-preview'
 import { selectTranscriptEvent } from './arrangement-transcript'
 
 const filename = fileURLToPath(new URL('../../components/enterprise/ConversationMessages.tsx', import.meta.url))
@@ -34,6 +37,9 @@ const dependencies: Record<string, unknown> = {
   './DiagnosticExport': { DiagnosticExport },
   './EmployeeFace': { EmployeeFace: () => null },
   './MessageContent': { MessageContent: ({ content }: { content: string }) => React.createElement('div', null, content) },
+  './attachments/AttachmentMediaPreview': attachmentPreview,
+  '../../shared/attachment-media-formats': attachmentMediaFormats,
+  '../../shared/document-preview': documentPreview,
   '../ContentCopyMenu': { useContentCopy: () => ({ showMenu() {}, menu: null }), imageCopyHandlers: () => ({}) },
   '../../features/enterprise/conversation-media': {},
   '../../features/enterprise/conversation-results': conversationResults,
@@ -263,13 +269,15 @@ test('shows the latest oversized request failure before its timeline has been re
   assert.ok(html.slice(latest).includes(message))
 })
 
-test('keeps image preview and lists PDF and Excel attachments without document preview actions', () => {
+test('keeps image preview and offers read-only previews for supported non-Word attachments', () => {
   const base = { byteLength: 2048, sha256: 'a'.repeat(64), importSource: 'picker' as const, extractionStatus: 'not-required' as const, warnings: [] }
   const html = renderMessages([{ id: 'user-images', role: 'user', content: '看一下图片', createdAt: 1, attachments: [
     { ...base, attachmentId: 'image', displayName: 'reference.png', mediaType: 'image/png', width: 1600, height: 900 },
     { ...base, attachmentId: 'document', displayName: 'brief.pdf', mediaType: 'application/pdf' },
     { ...base, attachmentId: 'sheet', displayName: 'sales.XLSX', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
     { ...base, attachmentId: 'text', displayName: 'notes.txt', mediaType: 'text/plain' },
+    { ...base, attachmentId: 'audio', displayName: 'interview.wav', mediaType: 'audio/wav' },
+    { ...base, attachmentId: 'archive', displayName: 'bundle.zip', mediaType: 'application/zip' },
   ] }], false)
   assert.match(html, /ent-message-attachment-preview/)
   assert.match(html, /1600 × 900/)
@@ -277,7 +285,10 @@ test('keeps image preview and lists PDF and Excel attachments without document p
   assert.match(html, /brief\.pdf/)
   assert.match(html, /sales\.XLSX/)
   assert.match(html, /notes\.txt/)
-  assert.doesNotMatch(html, /预览文档：|另存为：/)
+  for (const name of ['brief.pdf', 'sales.XLSX', 'notes.txt']) assert.ok(html.includes(`aria-label="预览文档：${name}"`))
+  assert.match(html, /试听音频：interview\.wav/)
+  assert.match(html, /bundle\.zip/)
+  assert.doesNotMatch(html, /预览文档：bundle\.zip|另存为：/)
   assert.match(html, /2 KB/)
 })
 

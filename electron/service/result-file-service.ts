@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { dirname, extname, join } from 'node:path'
-import { canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
+import { canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type ResultMediaPreviewRequest, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
 import { createResultOpenCopy, saveResultCopy, type CommittedResultSave, type OpenResultFile, type ResultActionFile, type ResultFileStorePort } from '../data/result-file-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { requireScope, type ScopeSource } from './scope-guard'
@@ -10,7 +10,7 @@ import type { ResultArchiveService } from './result-archive-service'
 import { logger } from '../common/logger'
 
 interface Options { scope: ScopeSource; store: ResultFileStorePort; reveal(path: string): void | Promise<void>; archive?: ResultArchiveService }
-interface Lease { scope: TaskOwnerScope; input: ResultFileRequest; file: OpenResultFile; abort: AbortController }
+interface Lease { scope: TaskOwnerScope; file: OpenResultFile; abort: AbortController }
 const archiveFailure = '原文件已生成，副本未保存。请重试。'
 const archiveFailureDetails: Record<ResultArchiveFailureReason, string> = {
   space: '保存位置空间不足，请释放空间或换个文件夹后重试。',
@@ -62,14 +62,14 @@ export class ResultFileService {
     if (epoch !== this.epoch || current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
   }
 
-  async preview(raw: ResultFileRequest): Promise<ResultFilePreview> {
-    const input = resultFileRequestSchema.parse(raw), scope = requireScope(this.options.scope), epoch = this.epoch
+  async preview(raw: ResultMediaPreviewRequest): Promise<ResultFilePreview> {
+    const input = resultMediaPreviewRequestSchema.parse(raw), scope = requireScope(this.options.scope), epoch = this.epoch
     const file = await this.options.store.open(scope, input)
     try {
       this.assert(scope, epoch)
       if (this.leases.size >= 64) this.dispose(this.leases.keys().next().value!)
       const url = `sep-result://preview/${randomBytes(32).toString('hex')}`
-      this.leases.set(url, { scope, input, file, abort: new AbortController() })
+      this.leases.set(url, { scope, file, abort: new AbortController() })
       return { url, mime: file.mime, kind: file.kind }
     } catch (error) { await file.close(); throw error }
   }

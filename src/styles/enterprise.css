@@ -10,6 +10,7 @@
 
 @import '../components/workspace/media-artifacts.css';
 @import './list-pagination.css';
+@import './icon-hint.css';
 
 :root {
   /*
@@ -153,7 +154,7 @@
 
 /* 深色主题只覆盖语义令牌，页面组件不需要分别维护两套颜色。 */
 .ent-shell.dark,
-:root:has(.ent-shell.dark) :is(.kb-overlay, .kb-dialog, .kb-document-drawer, .skill-dialog-overlay, .skill-save-dialog, .ent-knowledge-popover, .ent-model-popover, .ent-chat-pop, .sep-composer-add-menu, .sep-composer-connectors-overlay, .sep-composer-connectors-dialog, .compute-drawer-backdrop, .context-usage-card, .ent-file-mention-popup, .ent-file-mention-image-preview) {
+:root:has(.ent-shell.dark) :is(.kb-overlay, .kb-dialog, .kb-document-drawer, .skill-dialog-overlay, .skill-save-dialog, .ent-knowledge-popover, .ent-model-popover, .ent-chat-pop, .sep-composer-add-menu, .sep-composer-connectors-overlay, .sep-composer-connectors-dialog, .compute-drawer-backdrop, .context-usage-card, .ent-file-mention-popup, .ent-file-mention-image-preview, .home-subscription-dialog, .ent-catalog-employee-drawer) {
   --work-canvas: #1a1d26;
   --work-rail: #261f27;
   --work-list: #201f27;
@@ -1303,10 +1304,14 @@
 .ent-toolbar { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 /* 页内搜索。顶栏的全局搜索已经撤掉，搜索框下沉到真正需要它的页面。 */
 .ent-find { display: inline-flex; align-items: center; gap: 7px; min-width: 176px; padding: 0 10px; border: 1px solid var(--ent-line-strong); border-radius: 999px; background: var(--ent-panel); color: var(--ent-ink-3); transition: border-color var(--ent-ease), box-shadow var(--ent-ease); }
-.ent-find:focus-within { border-color: var(--ent-line-strong); box-shadow: none; }
+.ent-find:focus-within { border-color: var(--ent-brand-ink); }
 .ent-find svg { flex: 0 0 auto; }
 .ent-find input { width: 100%; min-height: 30px; border: 0; background: none; color: var(--ent-ink); font-size: var(--ent-fs-ui); outline: none; }
+.ent-find input:focus-visible { outline: none !important; box-shadow: none !important; }
 .ent-find input::placeholder { color: var(--ent-ink-3); }
+@media (forced-colors: active) {
+  .ent-find:focus-within { outline: 1px solid Highlight; outline-offset: -1px; }
+}
 .ent-select.auto { width: auto; min-width: 108px; padding: 6px 12px; border-radius: var(--ent-radius-pill); font-size: var(--ent-fs-ui); }
 .ent-segment { display: inline-flex; padding: 2px; border: 1px solid var(--ent-line); border-radius: var(--ent-radius-pill); background: var(--ent-panel-subtle); }
 .ent-segment button { min-height: 26px; padding: 0 12px; border: 0; border-radius: var(--ent-radius-pill); color: var(--ent-ink-2); background: transparent; font-size: var(--ent-fs-ui); cursor: pointer; transition: color var(--ent-ease), background var(--ent-ease); }

@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import type { LocalMediaProgress } from '../../src/shared/local-media-progress'
 import type { ResolvedAttachmentInput } from './attachment-input'
-import { localMotionLayers } from './local-motion-layers'
 
 export { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -22,20 +21,6 @@ export const localMediaSpeed = { min: 0.5, max: 2 }
 export const localMediaFreezeMax = 15
 export const localMediaOverlaySize = { min: 0.1, max: 0.5 }
 export const localMediaAnalysisModes = ['silence', 'scenes', 'both'] as const
-export const brandMotionTemplate = 'brand-title-v1'
-export const brandMotionPlacements = ['intro', 'outro'] as const
-export const brandMotionTitleLimit = 36
-export const brandMotionAccentPattern = '^#[0-9a-fA-F]{6}$'
-export const brandMotionSlots = z.object({
-  template: z.literal(brandMotionTemplate), placement: z.enum(brandMotionPlacements),
-  title: z.string().trim().min(1).max(brandMotionTitleLimit).regex(/[^\s\p{C}]/u).refine(value => !/[\p{C}\p{Zl}\p{Zp}]/u.test(value)),
-  accent: z.string().length(7).regex(new RegExp(brandMotionAccentPattern)),
-  logoAttachmentId: id.optional(), aspect: z.enum(localMediaCanvases).optional(),
-}).strict()
-export type BrandMotionSlots = z.infer<typeof brandMotionSlots>
-export const brandMotionOperation = z.object({ operation: z.literal('brand_motion'), brandMotion: brandMotionSlots,
-  intermediate: z.boolean().optional(),
-}).strict()
 export const localMediaPathLimit = 4096
 export const localMediaImportPathOperation = z.object({ operation: z.literal('import_path'),
   path: z.string().min(1).max(localMediaPathLimit),
@@ -74,7 +59,6 @@ const composeOperation = z.object({ operation: z.literal('compose'), clips: z.ar
   watermark: z.object({ ...overlay, opacity: z.number().min(0.1).max(1).optional() }).strict().optional(),
   pip: z.object({ ...overlay, at: timestamp.optional(), start: timestamp.optional(), end: timestamp.optional() }).strict().optional(),
   audio: z.object({ denoise: z.boolean().optional(), normalize: z.boolean().optional(), duckMusic: z.boolean().optional() }).strict().optional(),
-  motionLayers: localMotionLayers.optional(),
   dryRun: z.boolean().optional(),
   intermediate: z.boolean().optional(),
 }).strict()
@@ -102,9 +86,6 @@ export const localMediaOperation = z.discriminatedUnion('operation', [
 export type LocalMediaOperation = z.infer<typeof localMediaOperation>
 
 export interface LocalMediaTool {
-  readonly brandMotion?: true
-  readonly motionLayers?: true
-  readonly motionWorkflow?: true
   readonly pathImport?: true
   execute(input: unknown, signal?: AbortSignal, onProgress?: (progress: LocalMediaProgress) => void): Promise<unknown>
 }

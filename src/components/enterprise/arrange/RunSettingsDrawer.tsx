@@ -26,20 +26,23 @@ interface DirectoryProps {
   inheritDefaultDirectory?: boolean;
   showConfiguredDefault?: boolean;
   confirmOnStart?: boolean;
+  scheduled?: boolean;
   disabled?: boolean;
 }
 
 type PermissionPreset = RunSettings['permissions']['preset'];
 
-export function RunPermissionSelect({ preset, onChange, allowedPresets, disabled, conversation }: {
+export function RunPermissionSelect({ preset, onChange, allowedPresets, disabled, conversation, scheduled }: {
   preset: PermissionPreset;
   onChange: (preset: PermissionPreset) => void;
   allowedPresets?: PermissionPreset[];
   disabled?: boolean;
   conversation?: boolean;
+  scheduled?: boolean;
 }) {
   const permission = RUN_PERMISSIONS.find(item => item.id === preset);
-  const hint = conversation && preset === 'full-local' ? '授权后，此会话及其续聊可访问工作区外的本机文件。'
+  const hint = scheduled ? (preset === 'full-local' ? '此定时任务每次运行可读写工作区外受支持的本机文件。' : '此定时任务只在本次工作区内新建成果。')
+    : conversation && preset === 'full-local' ? '授权后，此会话及其续聊可访问工作区外的本机文件。'
     : permission?.hint ?? '访问权限';
   return <label className="ent-rs-compact ent-rs-permission" title={hint}>
     <ShieldCheck size={14} aria-hidden />
@@ -70,13 +73,13 @@ function directoryLabel(workDir: string): string {
  * 既占位又读不懂。这里把两者移到目录行——语义上它们和「选哪个目录」同属
  * 「这次工作在什么环境下跑」，放在一起才讲得通。
  */
-export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allowedPresets, inheritDefaultDirectory = false, showConfiguredDefault = true, confirmOnStart, disabled }: DirectoryProps) {
+export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allowedPresets, inheritDefaultDirectory = false, showConfiguredDefault = true, confirmOnStart, scheduled, disabled }: DirectoryProps) {
   const [defaultWorkspacePath, setDefaultWorkspacePath] = useState('');
   const currentDirectory = useRef({ workDir: settings.workDir, onChange, inheritDefaultDirectory });
   currentDirectory.current = { workDir: settings.workDir, onChange, inheritDefaultDirectory };
   const feedback = useOptionalFeedback();
   const choosePermission = async (preset: PermissionPreset) => {
-    if (!confirmOnStart && preset === 'full-local' && !await feedback?.confirm(FULL_FILE_ACCESS_CONFIRMATION)) return;
+    if (!scheduled && !confirmOnStart && preset === 'full-local' && !await feedback?.confirm(FULL_FILE_ACCESS_CONFIRMATION)) return;
     onChange({ permissions: { ...settings.permissions, preset, approvalMode: 'confirm-each' } });
   };
 
@@ -120,7 +123,7 @@ export function RunSettingsDirectory({ settings, onChange, onChooseFolder, allow
         <span>{directoryLabel(displayPath)}</span>
       </button>
 
-      <RunPermissionSelect preset={settings.permissions.preset} onChange={preset => void choosePermission(preset)} allowedPresets={allowedPresets} disabled={disabled} conversation={confirmOnStart} />
+      <RunPermissionSelect preset={settings.permissions.preset} onChange={preset => void choosePermission(preset)} allowedPresets={allowedPresets} disabled={disabled} conversation={confirmOnStart} scheduled={scheduled} />
 
     </div>
   );

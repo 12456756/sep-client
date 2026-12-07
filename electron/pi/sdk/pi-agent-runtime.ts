@@ -93,6 +93,7 @@ export interface PiAgentSessionConfig {
   /** Host-owned, resolved delivery paths for this scheduled node only. */
   scheduledTextDeliverables?: readonly import('../../domain/arrangement-delivery').ScheduledTextDeliverable[]
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
+  registerCloudDocument?: (document: import('../../../src/shared/cloud-document-result').CloudDocumentResult, signal?: AbortSignal) => Promise<void>
   /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
   isolatedTextOnly?: boolean
   isolatedImageInput?: boolean

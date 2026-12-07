@@ -3,9 +3,10 @@ import { loadXlsxWorkbook } from './xlsx-workbook'
 import { unzipSync } from 'fflate'
 import { XMLParser } from 'fast-xml-parser'
 import { posix } from 'node:path'
-import type { DocumentPreviewContent } from '../../src/shared/document-preview'
+import { DOCUMENT_PREVIEW_FULL_FILE_BYTES, type DocumentPreviewContent } from '../../src/shared/document-preview'
 import { DocumentPreviewError } from '../errors/document-preview-error'
 import { readLegacyWordText } from './legacy-word-text'
+import { sampleXlsxPreview } from './xlsx-preview-sample'
 
 const escape = (text: string) => text.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!)
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp'])
@@ -33,7 +34,7 @@ async function word(bytes: Uint8Array): Promise<DocumentPreviewContent> {
     notices: [officeNotice, ...(result.messages.length ? ['部分内容未能完整呈现，请以原件为准。'] : [])] }
 }
 
-async function spreadsheet(bytes: Uint8Array): Promise<DocumentPreviewContent> {
+async function fullSpreadsheet(bytes: Uint8Array): Promise<DocumentPreviewContent> {
   officeEntries(bytes, false)
   const { workbook, formulaType } = await loadXlsxWorkbook(bytes).catch(cause => {
     throw new DocumentPreviewError('SPREADSHEET_PARSE_FAILED', { cause })
@@ -76,6 +77,20 @@ async function spreadsheet(bytes: Uint8Array): Promise<DocumentPreviewContent> {
   }
   if (missingFormula) notices.push('部分公式没有缓存结果，预览未执行公式重算，也未将其当作零。')
   return { kind: 'html', sections: sections.length ? sections : [{ title: '工作簿', html: '<p>没有可见工作表。</p>' }], notices }
+}
+
+async function spreadsheet(bytes: Uint8Array): Promise<DocumentPreviewContent> {
+  if (bytes.byteLength <= DOCUMENT_PREVIEW_FULL_FILE_BYTES) {
+    try { return await fullSpreadsheet(bytes) }
+    catch (error) {
+      if (!(error instanceof DocumentPreviewError) || error.reason !== 'OFFICE_TOO_LARGE') throw error
+    }
+  }
+  try { return await sampleXlsxPreview(bytes) }
+  catch (error) {
+    if (error instanceof DocumentPreviewError) throw error
+    throw new DocumentPreviewError('SPREADSHEET_PARSE_FAILED', { cause: error })
+  }
 }
 
 type Xml = Record<string, unknown>

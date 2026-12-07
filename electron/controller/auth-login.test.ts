@@ -16,7 +16,8 @@ function setup(options: { saveFails?: boolean; saveFailureReason?: 'accounts_rea
   let finishRecovery!: () => void
   const recovery = new Promise<void>(resolve => { finishRecovery = resolve })
   let rejectRead!: (error: Error) => void
-  const read = new Promise<never>((_resolve, reject) => { rejectRead = reject })
+  let resolveRead!: (value: unknown) => void
+  const read = new Promise<unknown>((resolve, reject) => { resolveRead = resolve; rejectRead = reject })
   let revision = 1
   const calls: string[] = []
   const response = {
@@ -41,6 +42,7 @@ function setup(options: { saveFails?: boolean; saveFailureReason?: 'accounts_rea
     zod: { z },
     '../../common/platform/platform-api': {
       AuthApiError,
+      getAllPlatformEmployees: (token: string) => { assert.equal(token, 'fixture-access'); return read },
       getEmployeeStatus: () => read, getEnabledModels: () => read, getEnterpriseOrganization: () => read, getEmployeeSkills: () => read, previewSkill: () => read,
       login: async () => {
       if (options.loginFails) throw new Error('login rejected')
@@ -75,7 +77,7 @@ function setup(options: { saveFails?: boolean; saveFailureReason?: 'accounts_rea
   const { authRoutes } = module.exports as { authRoutes: Array<{ channel: string; handle: (ctx: unknown, input: unknown) => Promise<LoginResult> }> }
   const route = authRoutes.find(entry => entry.channel === INVOKE_CHANNELS.AUTH_LOGIN)!
   return {
-    calls, finishRecovery, rejectRead, changeSession: () => { revision++ },
+    calls, finishRecovery, resolveRead, rejectRead, changeSession: () => { revision++ },
     read: (channel: string, input?: unknown) => authRoutes.find(entry => entry.channel === channel)!.handle(ctx, input),
     login: (saved = false, rememberPassword = false) => route.handle(ctx, { email: 'test@example.test', password: saved ? undefined : 'fixture-password', rememberPassword, useSavedPassword: saved }),
   }
@@ -159,6 +161,7 @@ describe('login background recovery', () => {
 
   for (const channel of [
     INVOKE_CHANNELS.AUTH_GET_INSTANCES, INVOKE_CHANNELS.AUTH_GET_EMPLOYEE_STATUS,
+    INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG,
     INVOKE_CHANNELS.AUTH_GET_ORGANIZATION, INVOKE_CHANNELS.AUTH_GET_ENABLED_MODELS,
     INVOKE_CHANNELS.SUBSCRIPTION_GET_SKILLS, INVOKE_CHANNELS.SUBSCRIPTION_PREVIEW_SKILL,
   ]) {
@@ -174,4 +177,30 @@ describe('login background recovery', () => {
       }
     })
   }
+
+  it('returns only public catalog profile fields and rejects a response from a previous session', async () => {
+    const employees = [
+      { employeeId: 'listed', name: 'Listed', position: 'Consultant', employeeStatus: 'APPROVED', canApply: false, description: 'Provides advice',
+        capabilities: [{ id: 'review', name: 'Review', description: 'Reviews proposals', type: 'SKILL', instructions: 'not shared' }],
+        avatar: 'https://example.test/portrait.png', avatarAsset: { id: 'img', version: null, faceUrl: 'https://example.test/face.png', portraitUrl: 'https://example.test/portrait.png', extra: 'not shared' } },
+      { employeeId: 'no-avatar', name: 'Without face', position: 'Specialist', employeeStatus: 'APPROVED', description: '', capabilities: [] },
+      { employeeId: 'draft', name: 'Draft', position: 'Researcher', employeeStatus: 'DRAFT', canApply: false },
+    ]
+    const current = setup()
+    const result = current.read(INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG)
+    current.resolveRead(employees)
+    assert.deepEqual(await result, { success: true, data: [
+      { employeeId: 'listed', name: 'Listed', position: 'Consultant', description: 'Provides advice', avatar: 'https://example.test/portrait.png',
+        capabilities: [{ id: 'review', name: 'Review', description: 'Reviews proposals' }],
+        avatarAsset: { id: 'img', version: null, faceUrl: 'https://example.test/face.png', portraitUrl: 'https://example.test/portrait.png' } },
+      { employeeId: 'no-avatar', name: 'Without face', position: 'Specialist', description: '', capabilities: [], avatar: null, avatarAsset: null },
+    ] })
+
+    const old = setup()
+    const rejected = assert.rejects(old.read(INVOKE_CHANNELS.AUTH_GET_PLATFORM_EMPLOYEE_CATALOG), AuthenticationRequiredError)
+    old.changeSession()
+    old.resolveRead(employees)
+    await rejected
+    assert.ok(!old.calls.includes('invalidate'))
+  })
 })

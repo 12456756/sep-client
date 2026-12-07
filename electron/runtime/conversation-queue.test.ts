@@ -23,6 +23,7 @@ import { createWechatChannel } from '../bootstrap/create-wechat-channel'
 import { WechatMediaStore } from '../data/wechat-media-store'
 import type { WechatJournal } from '../domain/wechat-inbox'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import { evaluateToolCall, managedFilePath } from '../../pi-extension/guard'
 
 async function waitFor(predicate: () => boolean | Promise<boolean>) {
@@ -155,6 +156,11 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
   const definition: ScheduledDefinition = { id: randomUUID(), revision: 1, input: { mode: 'general', modelId: 'model', name: '国际金价日报', goal: '整理日报',
     scheduledAt: nextRunAt, timezone: 'Asia/Shanghai', workDir: workspace.path, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } },
     plan: null, planInputKey: null, enabled: true, deleted: false, nextRunAt, createdAt: Date.now(), updatedAt: Date.now() }
+  let disabled: ScheduledDefinition = { ...definition, id: randomUUID(), enabled: false, nextRunAt: null,
+    input: { ...definition.input, name: '生成并发送测试文档' } }
+  const newTime = `${new Date(Date.now() + 32 * 3600_000).toISOString().slice(0, 10)}T10:46`
+  const newInstant = Date.parse(`${newTime}+08:00`)
+  let edits = 0
   const sendPrompt = '把「国际金价日报」定时任务上次成功运行的成果发给我'
   const scheduledWorkspace = join(root, 'scheduled-output')
   const reportPath = join(scheduledWorkspace, 'report.md')
@@ -172,6 +178,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
   const unexpected = async (): Promise<never> => assert.fail('unexpected schedule service call')
   let desktopApprovals = 0
   const desktopToolApprovals: string[] = []
+  const settledRuns = new Set<string>()
   const browserMode = 'mcp__playwright__browser_set_mode'
   const browserSnapshot = 'mcp__playwright__browser_snapshot'
   let media: Parameters<NonNullable<TaskRuntimeOptions['media']>['prepareRun']>[0]
@@ -187,11 +194,23 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     },
     media: { async prepareRun(input) { media = input; return undefined }, async waitForRun() {}, async stopTask() {} },
     video: { async prepareRun(input) { video = input; return undefined }, async waitForRun() {}, async stopTask() {} },
-    onConversationSettled: (taskId, runId, owner) => queue.settled(taskId, runId, owner),
+    onConversationSettled: async (taskId, runId, owner) => {
+      await queue.settled(taskId, runId, owner)
+      settledRuns.add(runId)
+    },
     scheduledTaskManagement: {
-      list: async () => ({ definitions: [definition], occurrences: [successful, failed], schedulerState: 'running' }),
+      list: async () => ({ definitions: [definition, disabled], occurrences: [successful, failed], schedulerState: 'running' }),
       pause: async () => { pauses++; return { ...definition, enabled: false, nextRunAt: null } },
-      updateConversationSchedule: unexpected, plan: unexpected, confirm: unexpected, interpretTime: unexpected, workSource: unexpected,
+      updateConversationSchedule: async (id, revision, changes, guard) => {
+        guard()
+        edits++
+        assert.equal(id, disabled.id)
+        assert.equal(revision, disabled.revision)
+        assert.deepEqual(changes.timing, { scheduledAt: newInstant, recurrence: { frequency: 'once', interval: 1 } })
+        disabled = { ...disabled, revision: revision + 1, input: { ...disabled.input, ...changes.timing } }
+        return disabled
+      },
+      plan: unexpected, confirm: unexpected, interpretTime: unexpected, workSource: unexpected,
       create: unexpected, edit: unexpected, createFromWork: unexpected, editFromWork: unexpected, check: unexpected, cancel: unexpected, resume: unexpected,
     },
     hasConversationScheduleDrafts: async () => true,
@@ -203,7 +222,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
       assert.equal(review.continuation, 'clock')
       const approved = await review.approve({ mode: 'general', modelId: 'model', name: '本地检查', goal: '生成检查清单',
         scheduledAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai', workDir: workspace.path, workspaceIdentity: workspace.identity,
-        permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } })
+        permissions: defaultScheduledPermissions })
       assert.equal(approved, true)
       return { status: 'created', id: 'schedule-id', title: '本地检查', nextRunAt: Date.now() + 3600_000, timezone: 'Asia/Shanghai' }
     },
@@ -270,8 +289,8 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserSnapshot, input: {}, registeredTool: true,
           summary: { kind: 'browser-snapshot', savesFile: true } }), true)
         assert.equal(await options.onApprovalRequest({ ...request, toolName: browserMode, input: { operation: 'manual-handoff' } }), true)
-      } else if (options.context.assertToolCurrent) {
-        options.context.assertToolCurrent()
+      } else if (options.context.runId.startsWith('wechat-')) {
+        options.context.assertToolCurrent!()
         assert.equal(options.sessionAdapter, firstAdapter)
         assert.equal(options.context.resumeSessionFile, sessionFile)
         assert.equal(options.context.mcpServers, undefined)
@@ -281,13 +300,24 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
         const query = await schedule({ tool: 'query_scheduled_tasks', input: { view: 'tasks', search: '国际金价日报' } })
         assert.equal(query.status, 'ok')
         assert.match(JSON.stringify(query), /国际金价日报.*"enabled":true/)
-        if (prompt.includes('暂停国际金价日报')) {
+        const currentRun = options.context.runId
+        if (currentRun === key('2').runId || currentRun === key('3').runId) {
+          const result = await schedule({ tool: 'update_scheduled_task', input: { target: { id: disabled.id }, time: { kind: 'once', localDateTime: newTime } } })
+          assert.equal(result.status, currentRun === key('2').runId ? 'cancelled' : 'updated')
+        } else if (currentRun === key('4').runId) {
+          assert.equal((await schedule({ tool: 'delete_scheduled_task', input: { target: { id: disabled.id } } })).status, 'cancelled')
+        } else if (currentRun === key('5').runId) {
+          const request = { taskId: task.id, runId: options.context.runId, subscriptionId: 'employee' }
+          assert.equal(await options.onApprovalRequest({ ...request, toolName: 'file_edit_once', input: { path: 'notes.md', before: 'local-only', after: '第一行\r\n第二行' } }), true)
+          assert.equal(await options.onApprovalRequest({ ...request, toolName: 'opaque_operation', input: { id: 'internal-id', token: 'must-not-send' } }), false)
+        } else if (prompt.includes('暂停国际金价日报')) {
           assert.equal((await schedule({ tool: 'pause_scheduled_task', input: { target: { title: '国际金价日报' } } })).status,
             prompt.startsWith('请') ? 'applied' : 'cancelled')
         } else {
           await options.context.conversationSchedule?.()
         }
       } else {
+        options.context.assertToolCurrent!()
         await options.onEvent({ taskId: task.id, runId: options.context.runId, subscriptionId: 'employee', type: 'text_delta', sequence: 1, occurredAt: 1, data: { text: `desktop reply: ${prompt}` } })
       }
     }, async abort() {}, async dispose() {} }),
@@ -295,7 +325,10 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
   const queue: ConversationQueueService = new ConversationQueueService({ scope, store: queueStore, getTask: id => manager.getTask(id), isBusy: id => runtime.hasConversationRun(id),
     start: (id, entry, signal) => runtime.continueConversation(id, entry.prompt, { runId: entry.runId, messageId: entry.id, signal,
       wechatTurn: entry.wechat ? { workspace, assertCurrent: () => controller.signal.throwIfAborted(), async approve(summary) {
-        approvals.push(summary); return entry.prompt.startsWith('请') || !summary.includes('暂停定时任务')
+        approvals.push(summary)
+        if (entry.prompt.includes('改期测试文档')) assert.equal(edits, 0, 'a change must not be applied before confirmation')
+        if (entry.prompt === '不确认改期测试文档' || entry.prompt === '删除测试文档') return false
+        return entry.prompt.startsWith('请') || !summary.includes('暂停定时任务')
       } } : undefined }),
     retry: (id, signal) => runtime.retryTask(id, { conversation: true, signal }) })
   const key = (letter: string) => ({ owner, bindingId: 'binding-a', taskId: 'private-transport-journal', runId: `wechat-${letter.repeat(64)}` })
@@ -315,6 +348,7 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     await conversation.enqueueTextOnly(key('b'), '北京时间九点', controller.signal, undefined, workspace.revision)
     await waitFor(async () => (await read(key('b'))).state === 'completed' && !runtime.hasConversationRun(task.id))
     assert.match((await read(key('b')) as { text: string }).text, /已启用定时任务「本地检查」/)
+    assert.match(approvals[0]!, /文件权限：完全访问（每次运行均可读写工作区外受支持的本机文件）/u)
     assert.deepEqual(submitted, [text, '北京时间九点'])
     assert.equal(approvals.length, 1)
     assert.match(approvals[0]!, /生成检查清单/)
@@ -351,6 +385,22 @@ test('shared WeChat turns use the desktop queue, Pi history, and native scheduli
     }
     assert.deepEqual(uploads, [report, report])
     assert.equal(approvals.length, 3, 'fetching and sending registered outputs asks for no extra approval')
+    for (const [letter, prompt, expectedEdits] of [['2', '不确认改期测试文档', 0], ['3', '改期测试文档', 1], ['4', '删除测试文档', 1], ['5', '检查文件和未知确认', 1]] as const) {
+      const run = key(letter)
+      await conversation.enqueueTextOnly(run, prompt, controller.signal, undefined, workspace.revision)
+      await waitFor(() => settledRuns.has(run.runId) && !runtime.hasConversationRun(task.id))
+      assert.equal((await runs.get(owner, task.id, run.runId))?.outcome, 'completed', prompt)
+      assert.equal(edits, expectedEdits)
+    }
+    assert.equal(approvals.length, 7, 'unreviewable operations must not produce a confirmation prompt')
+    assert.equal(approvals[3], approvals[4])
+    assert.match(approvals[4]!, /修改定时任务「生成并发送测试文档」？\n新的计划时间：.*10:46（北京时间）。\n重复规则：仅执行一次。\n此任务当前未启用，修改不会启用它。/u)
+    assert.doesNotMatch(approvals[4]!, /update_scheduled_task|firstRunAt|nextRunAt|enabled/)
+    assert.ok(!approvals[4]!.includes(disabled.id) && !approvals[4]!.includes(String(newInstant)))
+    assert.match(approvals[5]!, /删除定时任务「生成并发送测试文档」.*\n\n删除后不再触发，保留历史执行记录和产出文件。/u)
+    assert.equal(approvals[6], '修改文件：notes.md\n新内容：\n第一行\n第二行')
+    assert.equal(disabled.enabled, false)
+    assert.equal(disabled.nextRunAt, null)
   } finally { controller.abort(); queue.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) }
 })
 

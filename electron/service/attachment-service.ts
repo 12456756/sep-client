@@ -1,4 +1,7 @@
-import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentRef, AttachmentView } from '../../src/shared/attachment-contracts'
+import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentRef, AttachmentView } from '../../src/shared/attachment-contracts'
+import { attachmentPreviewKind } from '../../src/shared/attachment-media-formats'
+import { attachmentDocumentFormat, DOCUMENT_PREVIEW_FULL_FILE_BYTES } from '../../src/shared/document-preview'
+import { DOCUMENT_PREVIEW_FAILURES } from '../errors/document-preview-error'
 import type { InputSnapshotRef as SharedInputSnapshotRef } from '../../src/shared/attachment-contracts'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AttachmentStore } from '../data/attachment-store'
@@ -200,20 +203,40 @@ export class AttachmentService {
 
   async previewDraftAttachment(sessionId: string, attachmentId: string, sha256: string): Promise<AttachmentPreview> {
     const scope = this.currentScope()
-    const findImage = async () => {
-      const session = await this.get(scope, sessionId)
-      const current = this.currentScope()
-      if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
-      if (session?.target.kind !== 'compose' || session.status !== 'open' || session.expiresAt <= Date.now()) throw new AppError('NOT_FOUND')
-      const item = session.attachments.find(candidate => candidate.attachmentId === attachmentId && candidate.sha256 === sha256)
-      if (!item || item.byteLength > attachmentImportLimits.maxFileBytes) throw new AppError('NOT_FOUND')
-      return item
-    }
-    const item = await findImage()
-    if (!/^image\/(?:png|jpeg|webp)$/.test(item.mediaType)) throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
+    const epoch = this.epoch
+    const input = { sessionId, attachmentId, sha256 }
+    const item = await this.findPreviewItem(scope, input)
+    if (attachmentPreviewKind(item.mediaType) !== 'image') throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
     const bytes = await this.store.read(scope, sessionId, attachmentId)
-    await findImage()
+    await this.findPreviewItem(scope, input)
+    if (epoch !== this.epoch) throw new AppError('AUTH_REQUIRED')
     return this.imagePreview(item, bytes)
+  }
+
+  private async findPreviewItem(scope: TaskOwnerScope, input: AttachmentPreviewRequest): Promise<AttachmentView> {
+    const matches = (candidate: AttachmentRef) => candidate.attachmentId === input.attachmentId && candidate.sha256 === input.sha256
+    let item: AttachmentView | undefined
+    if ('sessionId' in input) {
+      const session = await this.get(scope, input.sessionId)
+      if (session?.status === 'open' && session.expiresAt > Date.now()) item = session.attachments.find(matches)
+    } else {
+      const metadata = await this.store.readTaskMetadata(scope, input.taskId)
+      item = metadata.items.find(matches)
+      if (item && !(await this.store.readTaskRefs(scope, input.taskId)).some(matches)) item = undefined
+    }
+    if (!this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    if (!item || item.byteLength <= 0 || item.byteLength > attachmentImportLimits.maxFileBytes) throw new AppError('NOT_FOUND')
+    return item
+  }
+
+  async resolveMediaPreview(scope: TaskOwnerScope, input: AttachmentPreviewRequest) {
+    if (!this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    const item = await this.findPreviewItem(scope, input)
+    if (!attachmentPreviewKind(item.mediaType)) throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
+    const path = 'sessionId' in input ? this.store.sessionReadPath(scope, input.sessionId, input.attachmentId)
+      : this.store.taskReadPath?.(scope, input.taskId, input.attachmentId)
+    if (!path) throw new AppError('NOT_FOUND')
+    return { path, mime: item.mediaType, size: item.byteLength }
   }
 
   private imagePreview(item: AttachmentView, bytes: Buffer): AttachmentPreview {
@@ -228,6 +251,33 @@ export class AttachmentService {
     const format = extname(item.displayName).slice(1).toLowerCase()
     if (format !== 'doc' && format !== 'docx') throw new AppError('INVALID_ARGUMENT')
     return { name: item.displayName, version: item.sha256, format, bytes }
+  }
+
+  async readDocumentPreview(input: AttachmentPreviewRequest) {
+    const scope = this.currentScope(), epoch = this.epoch
+    const find = async () => {
+      try { return await this.findPreviewItem(scope, input) }
+      catch (error) {
+        if (error instanceof AppError && error.code === 'NOT_FOUND') throw new AppError('NOT_FOUND', { message: DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_UNAVAILABLE })
+        throw error
+      }
+    }
+    const item = await find()
+    const format = attachmentDocumentFormat(item.displayName)
+    if (!format || attachmentPreviewKind(item.mediaType)) throw new Error('ATTACHMENT_PREVIEW_UNSUPPORTED')
+    if (format !== 'xlsx' && item.byteLength > DOCUMENT_PREVIEW_FULL_FILE_BYTES) {
+      throw new AppError('INVALID_ARGUMENT', { message: DOCUMENT_PREVIEW_FAILURES.ATTACHMENT_TOO_LARGE })
+    }
+    const validate = async () => {
+      const current = await find()
+      if (epoch !== this.epoch) throw new AppError('AUTH_REQUIRED')
+      if (current.displayName !== item.displayName || current.byteLength !== item.byteLength) throw new AppError('INVALID_STATE')
+    }
+    const bytes = 'sessionId' in input ? await this.store.read(scope, input.sessionId, input.attachmentId)
+      : await this.store.readTask(scope, input.taskId, input.attachmentId)
+    if (bytes.byteLength !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== input.sha256) throw new Error('ATTACHMENT_INTEGRITY_MISMATCH')
+    await validate()
+    return { name: item.displayName, version: item.sha256, format, bytes, validate }
   }
 
   async resolveTaskFile(scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) {

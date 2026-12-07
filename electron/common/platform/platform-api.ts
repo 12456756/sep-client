@@ -12,6 +12,11 @@ import {
 export type { PlatformNotification as Notification, NotificationQuery } from '../../../src/shared/notification-contracts'
 import { config } from '../config'
 import { logger } from '../logger'
+import {
+  accountMessageSchema, accountPasswordResultSchema, accountProfileSchema,
+  type AccountEmailChangeInput, type AccountMessage, type AccountNameInput,
+  type AccountPasswordInput, type AccountPasswordResult, type AccountProfile,
+} from '../../../src/shared/account-settings-contracts'
 
 function platformFetch(input: string, init: RequestInit, secrets: readonly string[] = []): Promise<Response> {
   const authorization = new Headers(init.headers).get('authorization')?.replace(/^Bearer\s+/i, '')
@@ -657,7 +662,12 @@ export async function getPlatformEmployees(
   params: { keyword?: string; capabilityId?: string; functionalCategory?: string; page?: number; pageSize?: number; sort?: 'updatedAt_desc' | 'createdAt_desc' | 'name_asc' } = {},
 ): Promise<PlatformEmployeePage> {
   const query = platformQuery(params)
-  return platformEmployeePageSchema.parse(await getJson('/client/platform-employees' + query, accessToken, 'employee-directory'))
+  const page = platformEmployeePageSchema.parse(await getJson('/client/platform-employees' + query, accessToken, 'employee-directory'))
+  return { ...page, items: page.items.map(employee => ({
+    ...employee,
+    avatar: resolvePlatformAssetUrl(employee.avatar),
+    avatarAsset: normalizeAvatarAsset(employee.avatarAsset),
+  })) }
 }
 
 export async function getAllPlatformEmployees(accessToken: string): Promise<PlatformEmployeePage['items']> {
@@ -692,6 +702,44 @@ export async function getEnterpriseOverview(accessToken: string): Promise<Enterp
 
 export async function getClientProfile(accessToken: string): Promise<ClientProfile> {
   return normalizeClientProfile(clientProfileSchema.parse(await getJson('/client/profile', accessToken, 'profile')))
+}
+
+/** Account writes are not automatically retried, including mail requests and password changes. */
+async function writeAccount(path: string, accessToken: string, method: 'PATCH' | 'POST',
+  body: unknown, secrets: readonly string[] = []): Promise<unknown> {
+  const sanitizedSecrets = [accessToken, ...secrets]
+  const response = await fetch(`${config.SEP_BASE_URL}${path}`, {
+    method, redirect: 'error', signal: AbortSignal.timeout(20_000),
+    headers: { Authorization: `Bearer ${accessToken}`, Origin: config.SEP_WEB_ORIGIN, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(error => {
+    const diagnostic = transportApiDiagnostic(error, 'profile', sanitizedSecrets)
+    throw new AuthApiError({ statusCode: 0, message: '无法确认平台是否已处理，请先刷新状态再试。', diagnostic }, 'profile')
+  })
+  if (!response.ok) throw await parseError(response, 'profile', sanitizedSecrets)
+  return response.json()
+}
+
+export async function getAccountProfile(accessToken: string): Promise<AccountProfile> {
+  return accountProfileSchema.parse(await getJson('/users/me', accessToken, 'profile', AbortSignal.timeout(15_000)))
+}
+
+export async function updateAccountName(input: AccountNameInput, accessToken: string): Promise<AccountProfile> {
+  return accountProfileSchema.parse(await writeAccount('/users/me', accessToken, 'PATCH', { name: input.name }))
+}
+
+export async function requestAccountEmailVerification(accessToken: string): Promise<AccountMessage> {
+  return accountMessageSchema.parse(await writeAccount('/auth/email/verification/request', accessToken, 'POST', {}))
+}
+
+export async function requestAccountEmailChange(input: AccountEmailChangeInput, accessToken: string): Promise<AccountMessage> {
+  return accountMessageSchema.parse(await writeAccount('/auth/email/change/request', accessToken, 'POST', input,
+    input.currentPassword ? [input.currentPassword] : []))
+}
+
+export async function changeAccountPassword(input: AccountPasswordInput, accessToken: string): Promise<AccountPasswordResult> {
+  return accountPasswordResultSchema.parse(await writeAccount('/auth/password/change', accessToken, 'POST', input,
+    [input.currentPassword, input.newPassword]))
 }
 
 export async function uploadUserAvatar(input: UploadInput, accessToken: string): Promise<UserAvatarUploadResponse> {

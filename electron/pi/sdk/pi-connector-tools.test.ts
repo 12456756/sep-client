@@ -5,6 +5,7 @@ import type { McpRuntime } from './pi-mcp-client'
 import type { ConnectorBinding } from '../../domain/connectors'
 import { ConnectorInputError } from '../../domain/connectors'
 import { evaluateToolCall } from '../../../pi-extension/guard'
+import type { CloudDocumentResult } from '../../../src/shared/cloud-document-result'
 
 test('full DingTalk tools use registered approvals and preserve MCP tools and disposal', async () => {
   let disposed = false
@@ -52,4 +53,34 @@ test('full DingTalk tools use registered approvals and preserve MCP tools and di
   assert.doesNotMatch(JSON.stringify(failure), /secret-credential/)
   await runtime.dispose()
   assert.equal(disposed, true)
+})
+
+test('connector tools register only successful cloud results and do not turn a local failure into a failed remote write', async () => {
+  const document = { provider: 'kdocs', fileId: 'pdf-1', name: '测试.pdf', url: 'https://kdocs.cn/l/Pdf1' } as const
+  const base: McpRuntime = { tools: [], permissions: new Map(), dispose: async () => {} }
+  const confirmed = { text: document.url, isError: false, cloudDocument: document }
+  const provider: NonNullable<ConnectorBinding['commands']>[number] = {
+    id: 'kdocs', name: '金山文档', instructions: { reference: '', schema: '', execute: '' },
+    reference: async () => '', schema: async () => confirmed, execute: async () => confirmed,
+  }
+  const binding: ConnectorBinding = { revision: '1', servers: [], fetch, commands: [provider] }
+  const seen: CloudDocumentResult[] = []
+  const [, schema, execute] = attachConnectorTools(base, binding, '.', undefined, async item => { seen.push(item) }).tools
+  const input = { args: ['drive', 'create-file-with-content', '--json', '{}'] }
+  await schema.execute('schema', { path: 'drive' }, undefined)
+  const controller = new AbortController(); controller.abort()
+  await execute.execute('aborted', input, controller.signal)
+  provider.execute = async () => ({ ...confirmed, executionUncertain: true })
+  await execute.execute('uncertain', input, undefined)
+  provider.execute = async () => ({ ...confirmed, isError: true })
+  await execute.execute('failed', input, undefined)
+  assert.deepEqual(seen, [])
+  provider.execute = async () => confirmed
+  assert.equal((await execute.execute('confirmed', input, undefined)).details.isError, false)
+  assert.deepEqual(seen, [document])
+  const failing = attachConnectorTools(base, binding, '.', undefined, async () => { throw new Error('private disk path') }).tools[2]
+  const result = await failing.execute('persistence-error', input, undefined)
+  assert.equal(result.details.isError, false)
+  assert.match(result.content[0].text, /不要重复创建/)
+  assert.doesNotMatch(result.content[0].text, /private disk path/)
 })

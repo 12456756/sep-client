@@ -1,15 +1,13 @@
 import { z } from 'zod'
 import { ConnectorInputError } from '../domain/connectors'
+import { cloudDocumentResultSchema, kdocsDocumentUrl, type CloudDocumentResult } from '../../src/shared/cloud-document-result'
 
 // Bounded contracts verified against the official kdocs-cli 2.9.0 schema output.
 const id = z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/)
 const text = z.string().min(1).max(60000)
 const locator = {
   file_id: id.optional(), link_id: id.optional(),
-  url: z.url().max(2048).refine(value => {
-    const url = new URL(value)
-    return url.protocol === 'https:' && ['kdocs.cn', 'www.kdocs.cn', '365.kdocs.cn'].includes(url.hostname) && !url.username && !url.password && !url.port && /^\/l\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) && !url.search && !url.hash
-  }, 'Use a Kdocs document share URL').optional(),
+  url: kdocsDocumentUrl.optional(),
 }
 const located = (value: { file_id?: string; link_id?: string; url?: string }): boolean => !!(value.file_id || value.link_id || value.url)
 const page = { page_size: z.number().int().min(1).max(100).default(50), page_token: z.string().max(4096).optional() }
@@ -60,4 +58,15 @@ export function kdocsRequest(args: string[]): KdocsRequest {
   const parsed = kdocsCommands[name].safeParse(value)
   if (!parsed.success) throw new ConnectorInputError(`参数不符合 ${name} 契约，请先查看 kdocs_schema。`)
   return { method: name, tool: (args[0] === 'drive' ? args[1] : name).replaceAll('-', '_'), data: parsed.data, mutating: writes.has(name) }
+}
+
+const createdFile = z.object({ file_id: cloudDocumentResultSchema.shape.fileId, link_url: kdocsDocumentUrl })
+
+export function kdocsCreatedDocument(request: KdocsRequest, response: unknown): CloudDocumentResult | undefined {
+  if (request.method !== 'drive.create-file-with-content') return undefined
+  const receipt = createdFile.safeParse(response)
+  if (!receipt.success) return undefined
+  const result = cloudDocumentResultSchema.safeParse({ provider: 'kdocs', fileId: receipt.data.file_id,
+    name: `${request.data.name}.${request.data.file_extension}`, url: receipt.data.link_url })
+  return result.success ? result.data : undefined
 }

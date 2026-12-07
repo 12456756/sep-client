@@ -54,6 +54,7 @@ export interface PiTaskWorkerContext {
   toolPolicy?: PiAgentSessionConfig['toolPolicy']
   scheduledTextDeliverables?: PiAgentSessionConfig['scheduledTextDeliverables']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
+  registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']
   disableTools?: boolean
   disablePython?: boolean
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
@@ -208,6 +209,7 @@ export class PiTaskWorker {
         toolPolicy: this.context.toolPolicy,
         scheduledTextDeliverables: this.context.scheduledTextDeliverables,
         registerWrittenFile: this.context.registerWrittenFile,
+        registerCloudDocument: this.context.registerCloudDocument,
         disableTools: this.context.disableTools,
         isolatedTextOnly: this.context.isolatedTextOnly,
         disablePython: this.context.disablePython,

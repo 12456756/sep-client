@@ -26,6 +26,10 @@ Windows x64、macOS Intel 与 Apple Silicon 安装包内置 FFmpeg 和 FFprobe�
 
 本地打包 macOS 时，先在对应架构的 Mac 上运行 `bash scripts/build-local-media-mac.sh x64` 或 `bash scripts/build-local-media-mac.sh arm64`，再运行打包命令。首次验收请使用 DMG 安装后从客户端运行一次带中文路径的本地剪辑，并检查外接盘作为临时目录时的空间提示和取消清理。
 
+### OpenMotion 已移除
+
+Windows x64、macOS Intel 和 macOS Apple Silicon 安装包不包含 OpenMotion 动效运行资源及其专用浏览器。发布流程无需为它配置仓库变量或下载资源，并在汇总前检查安装包资源目录没有 `openmotion`。客户端不提供 OpenMotion 动效；常规 FFmpeg、本地语音识别和云端生视频流程不变。
+
 ### Windows 随包 Bash
 
 Windows x64 安装包在 `resources/bash-runtime/` 放置精简的 MSYS2 Bash 和常用文本、文件命令（含 `grep`、`sed`、`awk`、`find`，不含 Git、WSL 或包管理器）。客户端工具通过绝对路径优先使用这一份 Bash，仅为其子进程调整 `PATH`，不改系统配置或工具授权；开发环境没有随包目录时查找本机 Bash，但不使用 Windows 自带的 WSL 启动器。macOS/Linux 不打包该目录。

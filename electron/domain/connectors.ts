@@ -50,6 +50,7 @@ export type BindScheduledTools = (scope: TaskOwnerScope, origin: import('../../s
 export type ConnectorCommandDecision = { kind: 'read' } | { kind: 'approval'; summary: ToolApprovalSummary }
 export interface ConnectorCommandResult {
   text: string; isError: boolean; executionUncertain?: true; notExecuted?: true
+  cloudDocument?: import('../../src/shared/cloud-document-result').CloudDocumentResult
   scheduledReason?: import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']
   delivery?: ScheduledDeliveryReceipt
   scheduledAttachmentSha256?: string

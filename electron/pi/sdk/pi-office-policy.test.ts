@@ -41,7 +41,7 @@ describe('Office command policy', () => {
     assert.equal(evaluateOfficeCommand({ command: ['help', 'docx', 'paragraph'] }, f.policy).allowed, true)
     assert.equal(evaluateOfficeCommand({ command: ['set', 'a.docx', '/body', '--prop', 'text=Hello'] }, f.policy).allowed, true)
   })
-  it('requires confirmation for import even in auto-approve and accepts only an authorized extensionless attachment', async t => {
+  it('imports only an authorized extensionless attachment and follows managed file permissions for the new copy', async t => {
     const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))
     const source = join(f.root, 'source')
     await writeFile(source, 'attachment')
@@ -50,6 +50,9 @@ describe('Office command policy', () => {
     const approved = evaluateOfficeCommand(command, { ...f.policy, readableAttachmentPaths: [source] })
     assert.equal(approved.allowed, true)
     assert.equal(approved.requiresApproval, true)
+    const managed = evaluateOfficeCommand(command, { ...f.policy, fileAccess: 'workspace', readableAttachmentPaths: [source] })
+    assert.equal(managed.allowed, true)
+    assert.equal(managed.requiresApproval, false)
     assert.deepEqual(approved.args, ['import-doc', source, join(f.workspace, 'working.docx')])
     assert.equal(evaluateOfficeCommand({ command: ['import-doc', '../source', '../working.docx'] },
       { ...f.policy, readableAttachmentPaths: [source] }).allowed, false)
@@ -61,6 +64,68 @@ describe('Office command policy', () => {
     assert.equal(decision.allowed, false)
     assert.match(decision.reason ?? '', /OfficeCLI cannot use attachment original identifiers/)
     assert.deepEqual(decision.lockPaths, [])
+  })
+  it('honors interactive local grants without a second prompt and retains protected paths', async t => {
+    const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))
+    const source = join(f.workspace, 'article.docx')
+    await writeFile(source, 'docx')
+    const desktop = join(f.root, 'desktop')
+    await mkdir(desktop)
+    const destination = join(desktop, 'article.doc')
+    const command = { command: ['export-doc', source, destination] }
+    const local = { ...f.policy, allowedPaths: [], fileAccess: 'local' as const }
+    const decision = evaluateOfficeCommand(command, local)
+    assert.equal(decision.allowed, true)
+    assert.equal(decision.requiresApproval, false)
+    assert.deepEqual(decision.outputPaths, [destination])
+    for (const policy of [{ ...local, fileAccess: 'workspace' as const }, { ...local, unattended: true },
+      { ...local, preset: 'read-only' as const }, { ...local, deniedPaths: [desktop] }, f.policy]) {
+      assert.equal(evaluateOfficeCommand(command, policy).allowed, false)
+    }
+    const protectedDoc = join(desktop, 'original.docx')
+    await writeFile(protectedDoc, 'keep')
+    const edit = { command: ['set', protectedDoc, '/body', '--prop', 'text=x'] }
+    assert.equal(evaluateOfficeCommand(edit, { ...local, readableAttachmentPaths: [protectedDoc] }).allowed, false)
+    assert.equal(evaluateOfficeCommand(edit, { ...local, originalFiles: new Map([['@original/a', { path: protectedDoc, identity: 'id' }]]) }).allowed, false)
+    await symlink(desktop, join(f.workspace, 'linked'), 'junction')
+    assert.equal(evaluateOfficeCommand({ command: ['create', 'linked/unsafe.docx'] }, local).allowed, false)
+    await writeFile(destination, 'keep')
+    assert.match(evaluateOfficeCommand(command, local).reason ?? '', /already exists/)
+  })
+  it('reads an external Office document with an unattended local grant but does not enable Office mutations', async t => {
+    const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))
+    const source = join(f.root, 'source.docx')
+    await writeFile(source, 'document')
+    const read = { command: ['get', source, '/body', '--json'] }
+    const workspace = { ...f.policy, allowedPaths: [], fileAccess: 'workspace' as const, unattended: true }
+    const local = { ...workspace, fileAccess: 'local' as const }
+    assert.equal(evaluateOfficeCommand(read, workspace).allowed, false)
+    assert.equal(evaluateOfficeCommand(read, local).allowed, true)
+    assert.equal(evaluateOfficeCommand(read, local).requiresApproval, false)
+    assert.equal(evaluateOfficeCommand(read, { ...local, deniedPaths: [source] }).allowed, false)
+    assert.equal(evaluateOfficeCommand({ command: ['set', source, '/body', '--prop', 'text=changed'] }, local).allowed, false)
+  })
+  it('defaults bare Office publication paths to the task output directory without changing existing inputs', async t => {
+    const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))
+    const relativePath = 'results/task'
+    const policy = { ...f.policy, fileAccess: 'workspace' as const, conversationOutput: { status: 'ready' as const, relativePath } }
+    const source = join(f.workspace, 'source.docx')
+    await writeFile(source, 'docx')
+    for (const [command, name] of [
+      [['create', 'report.xlsx'], 'report.xlsx'],
+      [['export-doc', 'source.docx', 'report.doc'], 'report.doc'],
+      [['view', 'source.docx', 'html', '--out', 'report.html'], 'report.html'],
+    ] as const) {
+      const decision = evaluateOfficeCommand({ command: [...command] }, policy)
+      assert.equal(decision.allowed, true, decision.reason)
+      assert.equal(decision.requiresApproval, false)
+      assert.deepEqual(decision.outputPaths, [join(f.workspace, relativePath, name)])
+      if (command[0] !== 'create') assert.equal(decision.args[1], source)
+    }
+    const explicit = evaluateOfficeCommand({ command: ['create', './report.docx'] }, policy)
+    assert.deepEqual(explicit.outputPaths, [join(f.workspace, 'report.docx')])
+    assert.equal(evaluateOfficeCommand({ command: ['create', 'report.docx'] },
+      { ...policy, conversationOutput: { status: 'unsafe', relativePath } }).allowed, false)
   })
   it('blocks writes in read-only runs and respects approval settings', async t => {
     const f = await fixture(); t.after(() => rm(f.root, { recursive: true, force: true }))

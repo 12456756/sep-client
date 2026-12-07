@@ -81,12 +81,12 @@ export type ScheduleActionApproval = z.infer<typeof scheduleActionApprovalSchema
 
 export const scheduleManagementApprovalSchema = z.object({
   title, id: z.string().min(1).max(128), enabled: z.boolean(),
-  nextRunAt: z.number().int().positive().nullable(),
+  nextRunAt: z.number().int().positive().max(8640000000000000).nullable(),
   timezone: z.string().min(1).max(128).refine(value => { try { new Intl.DateTimeFormat('en', { timeZone: value }); return true } catch { return false } }),
   newTitle: title.optional(),
   newGoal: goal.optional(),
   delivery: z.string().max(4500).optional(),
-  newTime: z.object({ firstRunAt: z.number().int().positive(), recurrence: recurrenceSchema }).strict().optional(),
+  newTime: z.object({ firstRunAt: z.number().int().positive().max(8640000000000000), recurrence: recurrenceSchema }).strict().optional(),
 }).strict()
 export type ScheduleManagementApproval = z.infer<typeof scheduleManagementApprovalSchema>
 export type ScheduleManagementRequest = { [K in ScheduleManagementToolName]: { tool: K; input: z.infer<(typeof scheduleManagementSchemas)[K]> } }[ScheduleManagementToolName]

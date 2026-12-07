@@ -185,6 +185,7 @@ export interface WorkTimelineEntry {
 export interface WorkItem {
   hasInitialAttachments?: boolean
   conversationFileDeliveries?: import('../../shared/types').ConversationFileDelivery[];
+  cloudDocuments?: import('../../shared/cloud-document-result').CloudDocumentResult[];
   modelId?: string;
   executionGroup?: { rootTaskId: string; number: number };
   scheduledOrigin?: import('../../shared/scheduled-tasks').ScheduledOrigin;

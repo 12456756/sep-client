@@ -78,9 +78,8 @@ const output = (binaryFile: Buffer, exitCode = 0) => ({ status: 'finished' as co
 const invoke = (tool: ReturnType<typeof pythonTool>, input: Parameters<ReturnType<typeof pythonTool>['execute']>[1], signal?: AbortSignal) =>
   tool.execute('test', input, signal, undefined, {} as never)
 
-test('structured replacement needs its own approval even with full local access, and denial leaves no files', async t => {
+test('workspace-edit needs one-time approval for an external original and denial leaves no files', async t => {
   const { root, original, config } = await fixture(t)
-  config.toolPolicy!.fileAccess = 'local'
   const calls: string[] = []
   config.authorizeTool = async approval => {
     calls.push(approval.toolName)
@@ -95,6 +94,22 @@ test('structured replacement needs its own approval even with full local access,
   assert.deepEqual(calls, [RUN_PYTHON_TOOL, ORIGINAL_DOCUMENT_REPLACE_TOOL])
   assert.deepEqual((await readdir(root)).sort(), ['original.xlsx', 'workspace'])
   assert.deepEqual(await readFile(original), packageFixture('xlsx'))
+})
+
+test('full local replacement skips the file approval but validates and backs up the bound original', async t => {
+  const { original, config } = await fixture(t)
+  config.toolPolicy!.fileAccess = 'local'
+  const edited = packageFixture('xlsx', 'edited')
+  const calls: string[] = []
+  config.authorizeTool = async approval => { calls.push(approval.toolName); return approval.toolName === RUN_PYTHON_TOOL }
+  const tool = pythonTool(config, '', async () => output(edited))
+  assert.equal((await invoke(tool, request())).details.isError, false)
+  assert.deepEqual(calls, [RUN_PYTHON_TOOL])
+  assert.deepEqual(await readFile(original), edited)
+  const folder = join(config.workspaceDir, '原件备份')
+  const [backup] = await readdir(folder)
+  assert.deepEqual(await readFile(join(folder, backup)), packageFixture('xlsx'))
+  await assert.rejects(invoke(tool, request()), /original changed/)
 })
 
 test('rejects arbitrary paths, read-only/scheduled calls, bad formats and failed sandbox results', async t => {

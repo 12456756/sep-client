@@ -199,43 +199,22 @@ test('release workflow builds macOS architectures in parallel without rebuilding
   assert.equal(upload.with.name, 'sep-client-mac-${{ matrix.arch }}')
 })
 
-test('release workflow uses pinned OpenMotion inputs and smoke tests before uploading each package', () => {
-  const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
-  const pin = workflow.jobs.validate.steps.find(step => step.name === 'Require pinned OpenMotion release inputs')
-  assert.match(pin.env.ASSET_RUN_ID, /vars\.SEP_OPENMOTION_ASSET_RUN_ID/)
-  for (const [job, target, digests] of [
-    ['build-mac', 'mac-${{ matrix.arch }}', ['MAC_ARM64', 'MAC_X64']], ['build-win', 'win-x64', ['WIN_X64']],
-  ]) {
-    const steps = workflow.jobs[job].steps
-    const fetch = steps.find(step => step.with?.name === `openmotion-release-${target}`)
-    const pack = steps.find(step => step.run?.startsWith('npm run package:ci:stable:'))
-    const smoke = steps.find(step => step.run?.includes('electron/runtime/local-motion-workflow.test.ts'))
-    const upload = steps.find(step => step.uses === 'actions/upload-artifact@v4')
-    assert.equal(fetch.with['run-id'], pin.env.ASSET_RUN_ID)
-    assert.equal(fetch.with.path, `${pack.env.SEP_OPENMOTION_RELEASE_DIR}/${target}`)
-    for (const digest of digests) assert.equal(pack.env[`SEP_OPENMOTION_${digest}_SHA256`], pin.env[digest])
-    assert.match(smoke.run, /openmotion-renderer\.test\.ts/)
-    assert.ok(steps.indexOf(fetch) < steps.indexOf(pack) && steps.indexOf(pack) < steps.indexOf(smoke) && steps.indexOf(smoke) < steps.indexOf(upload))
+test('client packages exclude OpenMotion and releases do not require its assets', () => {
+  const source = readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8')
+  const workflow = yaml.load(source)
+  const { build } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  assert.doesNotMatch(source, /OPENMOTION_|openmotion-release\.mjs/)
+  assert.doesNotMatch(JSON.stringify(build.extraResources), /openmotion/i)
+  for (const hook of [build.beforePack, build.afterPack, build.afterSign]) {
+    assert.doesNotMatch(readFileSync(resolve(root, hook), 'utf8'), /openmotion/i)
   }
-})
-
-test('only the v0.5.16 release omits OpenMotion and verifies its absence', () => {
-  const workflow = yaml.load(readFileSync(resolve(root, '.github/workflows/client-release.yml'), 'utf8'))
-  assert.equal(workflow.env.SEP_OPENMOTION_RELEASE_DISABLED,
-    "${{ github.ref == 'refs/tags/v0.5.16' && '1' || '0' }}")
-  const enabled = "env.SEP_OPENMOTION_RELEASE_DISABLED != '1'"
-  const disabled = "env.SEP_OPENMOTION_RELEASE_DISABLED == '1'"
-  const pin = workflow.jobs.validate.steps.find(step => step.name === 'Require pinned OpenMotion release inputs')
-  assert.equal(pin.if, enabled)
-  for (const name of ['build-mac', 'build-win']) {
-    const steps = workflow.jobs[name].steps
-    assert.equal(steps.find(step => step.name?.startsWith('Download approved OpenMotion')).if, enabled)
-    assert.equal(steps.find(step => step.name?.startsWith('Exercise OpenMotion')).if, enabled)
-    assert.equal(steps.find(step => step.run?.startsWith('npm run package:ci:stable:')).if, undefined)
-    const absence = steps.find(step => step.name?.startsWith('Verify OpenMotion is omitted'))
-    assert.equal(absence.if, disabled)
-    assert.match(absence.run, /openmotion/)
-    assert.ok(steps.indexOf(absence) < steps.findIndex(step => step.uses === 'actions/upload-artifact@v4'))
+  for (const job of ['build-mac', 'build-win']) {
+    const steps = workflow.jobs[job].steps
+    const pack = steps.findIndex(step => step.run?.startsWith('npm run package:ci:stable:'))
+    const verify = steps.findIndex(step => step.name?.endsWith('package excludes OpenMotion'))
+    const upload = steps.findIndex(step => step.uses === 'actions/upload-artifact@v4')
+    assert.ok(pack >= 0 && pack < verify && verify < upload)
+    assert.match(steps[verify].run, /\/openmotion/)
   }
 })
 

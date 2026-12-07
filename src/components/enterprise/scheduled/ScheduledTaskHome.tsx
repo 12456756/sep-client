@@ -3,11 +3,12 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { ArrowLeft, ArrowUp, CalendarClock, ChevronDown, History, LoaderCircle, MoreHorizontal, Pause, Pencil, Play, Plus, Search, Trash2, X } from 'lucide-react'
 import scheduledClock from '../../../assets/scheduled-clock.png'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
+import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
 import { groupScheduledTasks, indexScheduledRuns, scheduledTaskGroupLabels, scheduledTaskGroups, scheduledTaskState, type ScheduledTaskEntry, type ScheduledTaskGroup } from '../../../shared/scheduled-task-state'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import { definitionLabel, localDateTime, recurrenceLabel, scheduledTaskActions } from '../../../features/enterprise/scheduled-task-model'
-import { authorizedScheduledModels, emptyScheduledTaskDraft, scheduledCreationLabels, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
+import { authorizedScheduledModels, emptyScheduledTaskDraft, scheduledCreationLabels, scheduledPermissionsForPreset, SCHEDULE_EXAMPLES } from '../../../features/enterprise/scheduled-task-home'
 import { isScheduledCreationWorking, ownsScheduledDefinition, scheduledCreationProgressAction, type ScheduledCreation, type ScheduledCreationRequest } from '../../../shared/scheduled-creation'
 import { creationAccepted } from '../../../features/enterprise/scheduled-task-client'
 import { previewScheduledWechatIntent, describeScheduledWechatIntent, scheduledWechatRequestText } from '../../../shared/scheduled-wechat-delivery'
@@ -73,7 +74,8 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     if (!request || !data?.creations?.some(item => creationAccepted(item, request))) return
     setDraft(value => ({ ...value,
       goal: value.goal.trim() === submittedText.current ? '' : value.goal,
-      settings: request.expectedRevision === undefined ? value.settings : { ...value.settings, workDir: '', modelId: '' },
+      settings: { ...(request.expectedRevision === undefined ? value.settings : { ...value.settings, workDir: '', modelId: '' }),
+        permissions: emptyScheduledTaskDraft().settings.permissions },
     }))
     setContinuationId(null)
     submitted.current = null
@@ -110,7 +112,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     const request: ScheduledCreationRequest = {
       requestId: continuation?.id ?? crypto.randomUUID(), ...(continuation ? { expectedRevision: continuation.revision, resumeFromProgress: 'supplement' as const } : {}),
       message: mention.submissionText.trim(), modelId: settings.modelId, workDir: settings.workDir.trim(), timezone: continuation?.request.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
-      permissions: { preset: settings.permissions.preset, approvalMode: settings.permissions.approvalMode ?? 'confirm-each' },
+      permissions: scheduledPermissionsForPreset(settings.permissions.preset),
       ...(files.referenceFiles ? { referenceFiles: files.referenceFiles } : {}),
     }
     submitted.current = request
@@ -121,7 +123,8 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
   const resume = (creation: ScheduledCreation) => {
     if (pending.length || scheduledCreationProgressAction(creation) !== 'supplement') return
     setContinuationId(creation.id)
-    setDraft(value => ({ ...value, goal: '', settings: { ...value.settings, workDir: creation.request.workDir, modelId: '', permissions: { ...creation.request.permissions } } }))
+    setDraft(value => ({ ...value, goal: '', settings: { ...value.settings, workDir: creation.request.workDir, modelId: '',
+      permissions: scheduledPermissionsForPreset(hasScheduledFullFileAccess(creation.request.permissions) ? 'full-local' : 'workspace-edit') } }))
     focusComposer()
   }
   const open = (id: string) => workspace.navigate({ name: 'scheduled', taskId: id, view: 'history' })
@@ -237,7 +240,7 @@ export function ScheduledTaskHome({ workspace, model, selectedDefinition, defaul
     <form className="ent-sch-home-compose" onSubmit={event => { event.preventDefault(); submit() }}>
       <small>默认执行：通用助手</small>
       <div className="ent-sch-home-compose-actions"><button type="button" className="ent-btn ghost sm" title="设置任务时间和产出目录" onClick={onCreate}>手动设置</button>{!models.length && <small role="status">暂无可用于解析描述的模型。</small>}</div>
-      {continuation ? <div className="ent-sch-replying"><span>补充：{continuation.interpretation?.task.title ?? continuation.request.message}</span><button type="button" aria-label="退出补充" title="退出补充" disabled={awaiting} onClick={() => { setContinuationId(null); setDraft(value => ({ ...value, goal: '', settings: { ...value.settings, workDir: '', modelId: '' } })) }}><X size={14} /></button></div> : null}
+      {continuation ? <div className="ent-sch-replying"><span>补充：{continuation.interpretation?.task.title ?? continuation.request.message}</span><button type="button" aria-label="退出补充" title="退出补充" disabled={awaiting} onClick={() => { setContinuationId(null); setDraft(emptyScheduledTaskDraft()) }}><X size={14} /></button></div> : null}
       {canSupplement && !!continuation.interpretation?.questions.length ? <ul className="ent-sch-creation-questions">{continuation.interpretation.questions.map((question, index) => <li key={index}>{question.question}</li>)}</ul> : null}
       {canSupplement ? continuation.interpretation?.reasons.map(reason => <p key={reason.code} className="ent-sch-help">{reason.message}</p>) : null}
       <fieldset ref={composer} disabled={sending} className="ent-sch-composer">

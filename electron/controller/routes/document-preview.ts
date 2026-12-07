@@ -1,14 +1,14 @@
 import { dialog } from 'electron'
-import { documentPreviewRequestSchema, resultDocumentRequestSchema } from '../../../src/shared/document-preview'
+import { documentPreviewRequestSchema, readableDocumentPreviewRequestSchema, resultDocumentRequestSchema } from '../../../src/shared/document-preview'
 import { AppError } from '../../errors/app-error'
 import { INVOKE_CHANNELS } from '../channels'
 import { route } from '../router'
 
 export const documentPreviewRoutes = [
-  route(INVOKE_CHANNELS.ARRANGE_PREVIEW_DOCUMENT, documentPreviewRequestSchema, async (ctx, input) => ({
+  route(INVOKE_CHANNELS.ARRANGE_PREVIEW_DOCUMENT, readableDocumentPreviewRequestSchema, async (ctx, input) => ({
     success: true,
     data: await ctx.documentPreviews.preview(input),
-  })),
+  }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.WORK_OPEN_DELIVERABLE, resultDocumentRequestSchema, async (ctx, input) => {
     await ctx.documentPreviews.openDirectory(input)
     return { success: true }

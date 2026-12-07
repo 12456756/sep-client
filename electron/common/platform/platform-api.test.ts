@@ -213,6 +213,8 @@ describe('SEP 2026-09-16 supplemental API contract', () => {
     const platformPage = {
       items: [{
         employeeId: 'platform-employee-1', name: 'Data Analyst', position: 'Analyst', description: 'Analyzes data',
+        avatar: '/assets/employees/analyst.webp',
+        avatarAsset: { id: 'analyst', version: 'v1', portraitUrl: '/assets/employees/analyst.webp', faceUrl: '/assets/employees/analyst-face.webp' },
         functionalCategory: 'TECH', employeeStatus: 'APPROVED', availability: 'AVAILABLE', canApply: true,
         capabilities: [{ id: 'cap-data', name: 'Data analysis', description: 'Analyzes data', type: 'SKILL' }],
         updatedAt: '2026-09-29T08:00:00.000Z',
@@ -229,6 +231,8 @@ describe('SEP 2026-09-16 supplemental API contract', () => {
     }
     const page = await api.getPlatformEmployees('access', { keyword: 'data analysis', capabilityId: 'cap-data', page: 1, pageSize: 20, sort: 'updatedAt_desc' })
     assert.equal(page.items[0]?.employeeId, 'platform-employee-1')
+    assert.equal(page.items[0]?.avatar, `${config.SEP_ASSET_BASE_URL}/assets/employees/analyst.webp`)
+    assert.equal(page.items[0]?.avatarAsset?.faceUrl, `${config.SEP_ASSET_BASE_URL}/assets/employees/analyst-face.webp`)
     const created = await api.createEmployeeAccessRequest({ targetType: 'PLATFORM_EMPLOYEE', employeeId: 'platform-employee-1', reason: 'Need data analysis', requestedCapabilities: ['cap-data'] }, 'employee-request-key-1234', 'access')
     assert.equal(created.requestId, 'request-1')
     assert.equal((await api.getEmployeeAccessRequest('request-1', 'access')).status, 'PENDING')

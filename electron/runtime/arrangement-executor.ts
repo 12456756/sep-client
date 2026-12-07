@@ -16,7 +16,7 @@ import { recoverArrangementSession } from '../data/arrangement-session-recovery'
 import { resolveDeliveryFiles } from '../data/arrangement-delivery-files'
 import { DeliveryExecutionError, deliveryPlanIssues, matchesDeliveryPath, parseRecordedDeliverySubmission, SCHEDULED_TEXT_DELIVERY_TOOL, type DeliveryIssue, type FinalDeliveryFile, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
 import { isManagedTextPath } from '../common/managed-text-files'
-import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
+import { hasScheduledImageContract, scheduledCreateOnlyRule, scheduledFileConflict, scheduledFullFileAccessRule, scheduledSkillUnavailable, ScheduledPathDeniedError } from '../domain/scheduled-task'
 import { retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { assertScheduledPathAvailable } from '../data/scheduled-output-directory'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure } from './arrangement-delivery-validation'
@@ -553,6 +553,7 @@ export class ArrangementExecutor {
       !!node.deliverables?.some(file => file.artifact?.kind === 'image' || file.artifact?.kind === 'video')
     // File-only scheduled assistants have a model grant but no task-level employee binding.
     const localOnly = plan.scheduledOrigin?.localOnly === true
+    const scheduledFullFileAccess = !localOnly && plan.scheduledOrigin?.fullFileAccess === true && plan.permissions.preset === 'full-local'
     const scheduledImageGeneration = !!plan.scheduledOrigin && !localOnly && hasScheduledImageContract(node)
     const scheduledGeneralImage = scheduledImageGeneration && plan.scheduledOrigin?.execution === 'general'
     const scheduledImageOnly = scheduledGeneralImage && node.deliverables?.every(file => file.artifact?.kind === 'image' && file.artifact.source === 'media-output')
@@ -652,7 +653,7 @@ export class ArrangementExecutor {
         ? '沿用当前节点保存的会话和进度，继续完成未完成的工作，不要重做已完成操作。'
         : '沿用此会话中已保存的任务目标、工具结果和执行进度，从中断处继续完成当前节点。不要重新开始任务，也不要重复已经完成的操作；对结果不确定的操作先核实。'
       if (plan.scheduledOrigin) {
-        prompt += `\n\n【无人值守文件权限】${scheduledCreateOnlyRule}`
+        prompt += `\n\n【无人值守文件权限】${scheduledFullFileAccess ? scheduledFullFileAccessRule : scheduledCreateOnlyRule}`
         if (!recovery) for (const file of node.deliverables ?? []) {
           await assertScheduledPathAvailable(workspaceDir, file.path)
         }
@@ -718,7 +719,8 @@ export class ArrangementExecutor {
         created = true
       }
       const toolPolicy = { ...withApprovedSkillReadPaths(runtimeFileToolPolicy(plan.permissions, workspaceDir, {
-        fullFileAccess: this.options.fullFileAccess, unattended: !!plan.scheduledOrigin, scheduledImageGeneration,
+        fullFileAccess: this.options.fullFileAccess, unattended: !!plan.scheduledOrigin, scheduledFullFileAccess, scheduledImageGeneration,
+        scheduledPublicationDirectory: plan.scheduledOrigin?.publicationDirectory,
         applicationDataRoot: this.options.taskRunStore?.userDataDir,
       }), employee)!,
         readableDeliveryPaths: dependencies.flatMap(dependency => dependency.files.flatMap(file => file.readPath ? [file.readPath] : [])),
@@ -865,6 +867,7 @@ export class ArrangementExecutor {
           ...(recovery ? { resumeSessionFile: recovery.sessionFile } : {}),
           additionalSkillPaths: plan.scheduledOrigin?.localOnly ? undefined : employee.additionalSkillPaths,
           employeeProfile: plan.scheduledOrigin?.localOnly ? undefined : employee.employeeProfile,
+          ...(scheduledFullFileAccess ? { enableCommonTools: true } : {}),
           ...(localOnly ? { mcpServers: [], disableSkills: true, disablePython: true } : {}),
           arrangementNodeId: node.id,
           scheduledTextDeliverables,

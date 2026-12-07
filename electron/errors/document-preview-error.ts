@@ -1,6 +1,9 @@
 import { z } from 'zod'
+import { DOCUMENT_PREVIEW_FULL_FILE_MIB } from '../../src/shared/document-preview'
 
 export const DOCUMENT_PREVIEW_FAILURES = {
+  ATTACHMENT_TOO_LARGE: `该附件超过 ${DOCUMENT_PREVIEW_FULL_FILE_MIB} MiB 的文档预览上限，请使用本地应用查看原文件。`,
+  ATTACHMENT_UNAVAILABLE: '附件已移除、已失效或不属于当前对话，请重新添加附件。',
   OFFICE_TOO_LARGE: '文档内容或内部文件数量超过预览限制，请复制文件路径后打开原文件。',
   SPREADSHEET_TOO_LARGE: 'Excel 内容较多，超过 10 万单元格的预览上限，请复制文件路径后使用本地表格软件打开。',
   SPREADSHEET_PARSE_FAILED: 'Excel 文件无法解析，可能已损坏或格式不兼容，请用 Excel 或其他表格软件打开并重新保存后重试。',

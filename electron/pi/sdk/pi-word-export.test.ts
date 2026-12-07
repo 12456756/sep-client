@@ -1,10 +1,12 @@
 import * as assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { it, type TestContext } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
+import type { ExtensionAPI, ToolCallEvent, ToolCallEventResult } from '@earendil-works/pi-coding-agent'
 import { AttachmentStore } from '../../data/attachment-store'
+import { resolveConversationResult } from '../../data/conversation-result-file'
 import { writeWordCopy } from '../../data/document-preview-store'
 import { extractAttachment } from '../../runtime/attachment-extractor'
 import { convertDocumentPreview } from '../../runtime/document-preview-converter'
@@ -12,6 +14,8 @@ import { AttachmentService } from '../../service/attachment-service'
 import { prepareCommonSkills } from './common-skills'
 import { createMcpRuntime } from './pi-mcp-client'
 import { OFFICE_TOOL_NAME } from './pi-office-policy'
+import type { PiAgentSessionConfig } from './pi-agent-runtime'
+import { buildExtensions } from './pi-coding-agent-adapter'
 import { attachOfficeRuntime } from './pi-office-runtime'
 import { exportLegacyWord, importLegacyWord } from './pi-word-export'
 
@@ -127,19 +131,35 @@ it('round-trips Chinese text through real Word export, attachment extraction, pr
   const preview = await convertDocumentPreview(uploaded.format, uploaded.bytes)
   assert.equal(preview.kind, 'html')
   assert.ok(preview.sections[0].html.includes(expected))
-  const working = join(f.root, 'working.docx')
-  const delivery = join(f.root, 'edited.doc')
+  const root = await realpath(f.root)
+  const workspace = join(root, 'workspace')
+  const desktop = join(root, 'desktop')
+  await mkdir(workspace)
+  await mkdir(desktop)
+  const working = join(workspace, 'working.docx')
+  const delivery = join(desktop, 'edited.doc')
   const common = prepareCommonSkills()
   assert.ok(common.office, 'Run npm run office:prepare before running the real Word round trip.')
-  const base = await createMcpRuntime([], f.root)
-  const attached = await attachOfficeRuntime(base, common, { runId: 'word-test', modelId: 'm', gatewayUrl: '',
-    workspaceDir: f.root, agentDir: f.root, sessionDir: f.root, getAccessToken: async () => '', authorizeTool: async () => true,
-    toolPolicy: { preset: 'workspace-edit', allowedTools: ['read', 'write', 'edit'], allowedPaths: [f.root], deniedPaths: [],
-      workspaceDir: f.root, commandPolicy: 'disabled', approvalMode: 'confirm-each', readableAttachmentPaths: [source.readPath] } })
+  const base = await createMcpRuntime([], workspace)
+  const results: Parameters<NonNullable<PiAgentSessionConfig['registerWrittenFile']>>[] = []
+  const config: PiAgentSessionConfig = { runId: 'word-test', modelId: 'm', gatewayUrl: '',
+    workspaceDir: workspace, agentDir: root, sessionDir: root, getAccessToken: async () => '',
+    authorizeTool: async () => assert.fail('full local Office writes must not require additional approval'),
+    registerWrittenFile: async (...result) => { results.push(result) },
+    toolPolicy: { preset: 'workspace-edit', allowedTools: ['read', 'write', 'edit'], allowedPaths: [], deniedPaths: [],
+      workspaceDir: workspace, fileAccess: 'local', commandPolicy: 'disabled', approvalMode: 'confirm-each', readableAttachmentPaths: [source.readPath] } }
+  const attached = await attachOfficeRuntime(base, common, config)
   const tool = attached.runtime.tools.find(item => item.name === OFFICE_TOOL_NAME)
   try {
     assert.ok(tool)
+    const handlers: Array<(event: ToolCallEvent) => Promise<ToolCallEventResult>> = []
+    const api = { on: (name: string, handler: unknown) => {
+      if (name === 'tool_call') handlers.push(handler as typeof handlers[number])
+    }, registerTool: () => {}, getActiveTools: () => [OFFICE_TOOL_NAME] } as unknown as ExtensionAPI
+    for (const extension of buildExtensions(config, attached.runtime)) await extension(api)
     const call = async (command: string[]) => {
+      const decision = await handlers[0]({ type: 'tool_call', toolCallId: 'word-test', toolName: OFFICE_TOOL_NAME, input: { command } })
+      assert.equal(decision.block, false, decision.reason)
       const result = await tool.execute('word-test', { command }, undefined)
       assert.equal(result.details.isError, false, result.content.map(item => item.text).join('\n'))
     }
@@ -151,6 +171,14 @@ it('round-trips Chinese text through real Word export, attachment extraction, pr
     await call(['export-doc', working, delivery])
   } finally { await attached.runtime.dispose() }
   const editedBytes = await readFile(delivery)
+  assert.deepEqual(results.map(([path]) => path), [delivery])
+  const receipt = results[0]?.[1]
+  assert.ok(receipt)
+  const registered = await resolveConversationResult(owner, {
+    id: 'task', ownerId: owner.memberId, ownerEnterpriseId: owner.enterpriseId, workDir: workspace,
+    workType: { state: 'resolved', kind: 'conversation' }, files: [delivery], externalFileReceipts: { [delivery]: receipt },
+  } as Parameters<typeof resolveConversationResult>[1], 'task-file-0')
+  assert.deepEqual(registered?.external && registered.bytes, editedBytes)
   assert.ok((await extractAttachment('application/msword', editedBytes)).text?.includes('Word edited result \u4e2d\u6587'))
   const saved = join(f.root, 'saved.doc')
   await writeWordCopy(saved, editedBytes, 'doc')

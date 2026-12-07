@@ -2,6 +2,8 @@ import { AtSign, FileText, FolderOpen, ImageIcon, X } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { AttachmentPreviewRequest, AttachmentView } from '../../../shared/attachment-contracts'
+import { attachmentPreviewKind } from '../../../shared/attachment-media-formats'
+import { DraftAttachmentPreview } from './DraftAttachmentPreview'
 import { distinguishSameNameMentions, fileMentionQuery, moveFileMentions, resolveMentionAttachments, type FileMention, type FileMentionMemory, type MentionQuery } from '../../../shared/file-mention'
 import type { ResultFileRequest } from '../../../shared/result-files'
 import type { AttachmentComposerOperations } from './AttachmentComposer'
@@ -196,7 +198,7 @@ export function useFileMention({ input, text, update, attachments, attachmentSes
 
 type ImageSource = { attachment: AttachmentPreviewRequest } | { result: ResultFileRequest }
 const isImageName = (name: string) => /\.(png|jpe?g|webp)$/i.test(name)
-const isAttachmentImage = (item: AttachmentView) => /^image\/(png|jpeg|webp)$/.test(item.mediaType)
+const isAttachmentImage = (item: AttachmentView) => attachmentPreviewKind(item.mediaType) === 'image'
 const draftImage = (item: AttachmentView, sessionId?: string): ImageSource | null =>
   sessionId && isAttachmentImage(item) ? { attachment: { sessionId, attachmentId: item.attachmentId, sha256: item.sha256 } } : null
 
@@ -379,6 +381,7 @@ function FileMentionChip({ item, sessionId, disabled, remove }: { item: Attachme
   const image = useMentionImage(hovered || focused ? source : null)
   const name = item.displayName
   return <span className="ent-file-mention-chip" ref={anchor} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+    <DraftAttachmentPreview attachment={item} sessionId={sessionId} className="ent-file-mention-preview" omitImage />
     <button type="button" disabled={disabled} title={source && (hovered || focused) ? undefined : name} aria-label={`解除引用 ${name}`}
       onFocus={event => setFocused(event.currentTarget.matches(':focus-visible'))} onBlur={() => setFocused(false)}
       onKeyDown={event => { if (event.key === 'Escape' && image.url) { event.preventDefault(); event.stopPropagation(); setFocused(false); setHovered(false) } }} onClick={remove}>

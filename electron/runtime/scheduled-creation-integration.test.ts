@@ -78,7 +78,7 @@ for (const scenario of ['general', 'workspace-file'] as const) {
             assert.ok(prompt.includes(workspaceGoal))
             assert.match(prompt, /默认指本次运行的独立工作目录，也是交付清单相对路径的基准/)
             assert.match(prompt, /不要为默认目录追问或阻塞/)
-            assert.match(prompt, /没有授权时明确指出需要配置，不能静默改存/)
+            assert.match(prompt, /未配置时说明需要配置，不能静默改存/)
           }
           const base = employeePlan.deliverables[0]!
           const file = workspaceFile ? { ...base, path: filename, format: 'md', contentOutline: [content], acceptanceCriteria: ['正文与要求一致'] }
@@ -532,7 +532,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       await wait(() => approvals.length === 1, 'the assembled task should reach approval')
       const firstRunAt = Date.parse('2026-11-25T06:40:00Z')
       assert.deepEqual(approvals[0]!.input, { title, goal: `${contextualTask.goal}\n\nDeliverables:\n- ${contextualTask.deliverables[0]}`,
-        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', delivery: '仅在 CSEP 交付，不发送到微信。' })
+        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', delivery: '仅在 CSEP 交付，不发送到微信。', fullFileAccess: true })
       const pending = await storage.read(scope)
       assert.equal(pending.creations?.length, 1)
       assert.equal(pending.creations?.[0]?.id, awaiting.draft.id)
@@ -567,7 +567,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
     assert.equal(submissions[1]!.requestId, awaiting.draft.id)
     assert.equal(submissions[1]!.expectedRevision, awaiting.draft.revision)
     assert.deepEqual(approvals.at(-1)!.input, { title, goal: `${original}\n\nDeliverables:\n- ${taskSpec.deliverables[0]}`,
-      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', delivery: '仅在 CSEP 交付，不发送到微信。' })
+      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', delivery: '仅在 CSEP 交付，不发送到微信。', fullFileAccess: true })
     assert.deepEqual((await storage.read(scope)).definitions, [])
     assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: scenario !== 'deny' }), true)
     await idle()

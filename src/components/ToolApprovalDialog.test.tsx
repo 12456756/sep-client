@@ -263,7 +263,7 @@ test('scheduled tasks require explicit confirmation showing the task and first e
   const goal = '汇总昨天的销售数据\n\n发送统计文档给指定收件人。'
   const deliverables = '- 销售统计文档\n- 钉钉发送结果'
   const ui = mount(CREATE_SCHEDULED_TASK_TOOL, { title: '日报', goal: `${goal}\n\nDeliverables:\n${deliverables}`, timezone: 'Asia/Shanghai',
-    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', executor: '多员工编排' })
+    firstRunAt: Date.parse('2026-11-24T00:00:00Z'), recurrence: '0 8 * * *', executor: '多员工编排', fullFileAccess: true })
   try {
     const dialog = ui.feedback.getSnapshot()
     assert.ok(dialog)
@@ -275,6 +275,7 @@ test('scheduled tasks require explicit confirmation showing the task and first e
       { label: '重复规则', value: '每天 08:00' },
       { label: '时区', value: '北京时间（UTC+8）' },
       { label: '执行方式', value: '多员工编排' },
+      { label: '文件权限', value: '完全访问（每次运行均可读写工作区外受支持的本机文件）' },
     ])
     assert.deepEqual(dialog.review?.sections, [
       { title: '任务要求', text: goal },
@@ -401,14 +402,14 @@ test('local composition asks before saving and shows the resolved plan in order'
   } finally { ui.cleanup() }
 })
 
-test('motion approval shows preview acceptance but not obsolete render requests', () => {
-  const approvedPreview = mount('local_media_process', { operation: 'motion_confirm_preview', previewFile: 'motion-preview-abcdef01-abc.mp4' })
-  const batch = mount('local_media_process', { operation: 'motion_render_variants', labels: ['A', 'B', 'C'], durationSeconds: 3 })
-  try {
-    assert.match(approvedPreview.feedback.getSnapshot()!.message, /已经查看样片.*不会开始渲染/)
-    assert.equal(batch.feedback.getSnapshot(), null)
-    assert.deepEqual(batch.decisions, [false])
-  } finally { approvedPreview.cleanup(); batch.cleanup() }
+test('unknown or retired local media approvals are denied without opening a dialog', () => {
+  for (const operation of ['motion_confirm_preview', 'motion_render_variants', 'brand_motion', 'unknown']) {
+    const ui = mount('local_media_process', { operation, files: ['原片.mp4'] })
+    try {
+      assert.equal(ui.feedback.getSnapshot(), null)
+      assert.deepEqual(ui.decisions, [false])
+    } finally { ui.cleanup() }
+  }
 })
 
 test('local batch approval names the files and displays the individual byte limit', () => {

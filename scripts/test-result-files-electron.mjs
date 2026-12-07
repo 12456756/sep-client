@@ -7,6 +7,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 import { _electron } from 'playwright-core'
 import { createServer } from 'vite'
@@ -45,8 +46,12 @@ async function assertImageCopy(image, copy) {
 }
 
 try {
-  await build({ entryPoints: ['scripts/fixtures/result-files-main.ts'], bundle: true, platform: 'node', format: 'cjs',
-    external: ['electron'], outfile: join(directory, 'main.cjs'), logLevel: 'silent' })
+  const buildFixture = (entry, outfile) => build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'cjs',
+    define: { 'import.meta.url': JSON.stringify(pathToFileURL(resolve('package.json')).href) },
+    external: ['electron', 'pdfjs-dist'], outfile: join(directory, outfile), logLevel: 'silent' })
+  await Promise.all([buildFixture('scripts/fixtures/result-files-main.ts', 'main.cjs'),
+    buildFixture('electron/runtime/document-preview-worker.ts', 'out/main/document-preview-worker.js'),
+    writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'csep-results-test', main: 'main.cjs' }))])
   // Vite 5 treats port 0 as its default port. Let Node allocate a loopback port instead.
   listener = createHttpServer()
   listener.listen(0, '127.0.0.1')
@@ -75,7 +80,7 @@ try {
   domUrl = main.match(/from "([^"]*react-dom_client[^"]*)"/)[1]
   const electronEnvironment = { ...process.env }
   delete electronEnvironment.ELECTRON_RUN_AS_NODE
-  electron = await _electron.launch({ args: [join(directory, 'main.cjs')], cwd: process.cwd(), env: { ...electronEnvironment,
+  electron = await _electron.launch({ args: [directory], cwd: process.cwd(), env: { ...electronEnvironment,
     SEP_RESULT_TEST_ROOT: directory, SEP_RESULT_TEST_PRELOAD: resolve('scripts/fixtures/result-files-preload.cjs'),
     SEP_RESULT_TEST_URL: `${origin}/__result-test`,
   } })
@@ -86,6 +91,41 @@ try {
       loadFailures.push(`${response.status()} ${new URL(response.url()).pathname}`)
     }
   })
+  await electron.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents
+    wc.setWindowOpenHandler(({ url }) => {
+      Reflect.set(wc, 'resultTestExternalUrl', url)
+      return { action: 'deny' }
+    })
+  })
+  const resultTrigger = page.getByRole('button', { name: '查看产出结果', exact: true })
+  const cloudDialog = page.locator('.ent-wk-inspector[open]')
+  await mkdir(screenshotDirectory, { recursive: true })
+  for (const [theme, viewport] of [['light', { width: 1280, height: 900 }], ['dark', { width: 420, height: 800 }]]) {
+    await page.setViewportSize(viewport)
+    await page.goto(`${origin}/__result-test?cloud=1${theme === 'dark' ? '&dark=1' : ''}`)
+    await resultTrigger.focus()
+    await page.keyboard.press('Enter')
+    const close = cloudDialog.getByRole('button', { name: '关闭详情面板', exact: true })
+    const link = cloudDialog.getByRole('link', { name: '打开在线文档：测试文档.pdf' })
+    await link.waitFor()
+    assert.equal(await close.evaluate(el => el === document.activeElement), true)
+    await page.keyboard.press('Tab')
+    assert.equal(await link.evaluate(el => el === document.activeElement && window.getComputedStyle(el).outlineStyle !== 'none'), true)
+    assert.equal(await cloudDialog.getByText('1 个文件', { exact: true }).count(), 1)
+    assert.equal(await cloudDialog.getByText('暂无产出结果').count(), 0)
+    assert.equal(await cloudDialog.locator('.ent-wk-results-content').evaluate(el => el.scrollWidth <= el.clientWidth), true)
+    await cloudDialog.screenshot({ path: join(screenshotDirectory, `cloud-document-${theme}.png`) })
+    await page.keyboard.press('Enter')
+    assert.equal(await electron.evaluate(({ BrowserWindow }) => Reflect.get(BrowserWindow.getAllWindows()[0].webContents, 'resultTestExternalUrl')), 'https://kdocs.cn/l/Pdf1')
+    await page.keyboard.press('Shift+Tab')
+    assert.equal(await close.evaluate(el => el === document.activeElement), true)
+    await page.keyboard.press('Escape')
+    assert.equal(await resultTrigger.evaluate(el => el === document.activeElement), true)
+  }
+  console.log('PASS Electron cloud document: result count, external link, focus, light and narrow dark layouts')
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${origin}/__result-test`)
   await page.getByRole('button', { name: '查看产出结果', exact: true }).click()
   const inspector = page.locator('.ent-wk-inspector[open]')
   const width = await inspector.evaluate(dialog => dialog.getBoundingClientRect().width)
@@ -233,21 +273,133 @@ try {
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
   const currentSource = await page.locator('video').getAttribute('src')
   assert.notEqual(currentSource, source)
-  await page.goto(`${origin}/__result-test?local-motion=1`)
+  for (const dark of [false, true]) {
+    const viewport = dark ? { width: 420, height: 800 } : { width: 1280, height: 900 }
+    await page.setViewportSize(viewport)
+    await page.goto(`${origin}/__result-test?attachments=1${dark ? '&dark=1' : ''}`)
+    await page.evaluate(() => window.resultTest.secure())
+    const draft = page.locator('.ent-attachment-list-tiles')
+    const history = page.locator('.ent-message-attachments')
+    for (const files of [draft, history]) {
+      const image = files.getByRole('button', { name: '查看图片：product.png' })
+      await image.locator('img').evaluate(element => element.decode())
+      await image.click()
+      const imageDialog = page.getByRole('dialog', { name: '图片预览：product.png' })
+      await imageDialog.getByRole('button', { name: '放大图片' }).click()
+      assert.match(await imageDialog.innerText(), /100%/)
+      if (dark && files === history) await assertImageCopy(imageDialog.locator('img'), () => imageDialog.getByRole('button', { name: '复制图片', exact: true }).click())
+      await page.keyboard.press('Escape')
+      await imageDialog.waitFor({ state: 'hidden' })
+      assert.equal(await image.evaluate(element => element === document.activeElement), true)
+
+      const trigger = files.getByRole('button', { name: '查看视频：product.mp4' })
+      assert.equal(await page.locator('video').count(), 0)
+      await trigger.click()
+      const dialog = page.getByRole('dialog', { name: '视频预览：product.mp4' })
+      const video = dialog.locator('video')
+      await page.waitForFunction(() => document.querySelector('dialog[open] video')?.readyState >= 2)
+      const bounds = await dialog.boundingBox()
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y >= 0 && bounds.y + bounds.height <= viewport.height)
+      assert.equal(await video.evaluate(element => element.paused && element.controls), true)
+      await video.evaluate(element => element.play())
+      await page.waitForFunction(() => document.querySelector('dialog[open] video')?.currentTime > 0.2)
+      await video.evaluate(element => { element.pause(); element.currentTime = 2 })
+      await page.waitForFunction(() => {
+        const player = document.querySelector('dialog[open] video')
+        return player && !player.seeking && Math.abs(player.currentTime - 2) < 0.1
+      })
+      if (files === draft) await page.screenshot({ path: join(screenshotDirectory, `attachment-playback-${dark ? 'dark' : 'light'}.png`) })
+      const url = await video.getAttribute('src')
+      await page.keyboard.press('Escape')
+      await video.waitFor({ state: 'detached' })
+      assert.equal(await trigger.evaluate(element => element === document.activeElement), true)
+      await page.waitForFunction(async url => (await fetch(url)).status === 404, url)
+
+      const audioTrigger = files.getByRole('button', { name: '试听音频：interview.wav' })
+      await audioTrigger.click()
+      const audioDialog = page.getByRole('dialog', { name: '音频预览：interview.wav' })
+      const audio = audioDialog.locator('audio')
+      await page.waitForFunction(() => document.querySelector('dialog[open] audio')?.readyState >= 2)
+      const audioBounds = await audioDialog.boundingBox()
+      assert.ok(audioBounds && audioBounds.height < 230 && audioBounds.x >= 0 && audioBounds.x + audioBounds.width <= viewport.width)
+      const audioUrl = await audio.getAttribute('src')
+      assert.match(audioUrl, /^sep-result:\/\/preview\//)
+      assert.equal(await audio.evaluate(element => element.paused && element.controls && element.duration === 3), true)
+      assert.equal(await audio.getAttribute('controlslist'), files === draft ? 'nodownload' : null)
+      await audio.evaluate(element => element.play())
+      await page.waitForFunction(() => document.querySelector('dialog[open] audio')?.currentTime > 0.2)
+      await audio.evaluate(element => { element.pause(); element.currentTime = 2 })
+      await page.waitForFunction(() => {
+        const player = document.querySelector('dialog[open] audio')
+        return player && !player.seeking && Math.abs(player.currentTime - 2) < 0.1
+      })
+      if (files === draft) await page.screenshot({ path: join(screenshotDirectory, `attachment-audio-${dark ? 'dark' : 'light'}.png`) })
+      await page.keyboard.press('Escape')
+      await audio.waitFor({ state: 'detached' })
+      assert.equal(await audioTrigger.evaluate(element => element === document.activeElement), true)
+      await page.waitForFunction(async src => (await fetch(src)).status === 404, audioUrl)
+
+      const pdfTrigger = files.getByRole('button', { name: '预览文档：summary.pdf' })
+      await pdfTrigger.click()
+      const pdf = page.getByRole('dialog', { name: '文档预览：summary.pdf' })
+      await pdf.locator('canvas').waitFor()
+      await page.waitForFunction(() => {
+        const canvas = document.querySelector('dialog[open] canvas')
+        if (!canvas) return false
+        const [r, g, b, a] = canvas.getContext('2d').getImageData(canvas.width / 2, canvas.height * 0.55, 1, 1).data
+        return a === 255 && r < g && g < b
+      })
+      assert.equal(await pdf.getByRole('button', { name: '文件操作' }).count(), files === draft ? 0 : 1)
+      await pdf.getByText(files === draft ? '待发送附件' : '对话原附件').waitFor()
+      if (files === draft) await page.screenshot({ path: join(screenshotDirectory, `attachment-pdf-${dark ? 'dark' : 'light'}.png`) })
+      await page.keyboard.press('Escape')
+      await pdf.waitFor({ state: 'detached' })
+      assert.equal(await pdfTrigger.evaluate(element => element === document.activeElement), true)
+
+      await files.getByRole('button', { name: '预览文档：sales.xlsx' }).click()
+      const sheet = page.getByRole('dialog', { name: '文档预览：sales.xlsx' })
+      const sheetContent = sheet.locator('iframe').contentFrame()
+      await sheetContent.getByRole('cell', { name: 'Revenue', exact: true }).waitFor()
+      await sheetContent.getByRole('cell', { name: '42', exact: true }).waitFor()
+      await sheet.getByRole('button', { name: '关闭文档预览' }).click()
+      if (process.env.SEP_RESULT_TEST_LARGE_WORKBOOK) {
+        await files.getByRole('button', { name: '预览文档：large.xlsx' }).click()
+        const large = page.getByRole('dialog', { name: '文档预览：large.xlsx' })
+        await large.getByText(/前 100 行、24 列/).waitFor()
+        const rows = large.locator('iframe').contentFrame().locator('tr')
+        await rows.first().waitFor()
+        assert.ok(await rows.count() <= 100)
+        assert.equal(await large.getByRole('button', { name: '文件操作' }).count(), files === draft ? 0 : 1)
+        if (files === draft) await page.screenshot({ path: join(screenshotDirectory, `attachment-large-xlsx-${dark ? 'dark' : 'light'}.png`) })
+        await large.getByRole('button', { name: '关闭文档预览' }).click()
+      }
+      await files.getByRole('button', { name: '预览文档：brief.md' }).click()
+      const markdown = page.getByRole('dialog', { name: '文档预览：brief.md' })
+      await markdown.getByRole('heading', { name: 'Product brief' }).waitFor()
+      await markdown.getByRole('button', { name: '关闭文档预览' }).click()
+      assert.equal(await files.getByRole('button', { name: '预览文档：bundle.zip' }).count(), 0)
+    }
+    assert.equal(await draft.getByRole('button', { name: '查看视频：brief.md' }).count(), 0)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  }
+  await page.getByRole('button', { name: '移除 product.mp4' }).click()
+  await page.locator('.ent-attachment-list-tiles').getByRole('button', { name: '查看视频：product.mp4' }).waitFor({ state: 'detached' })
+  await page.locator('.ent-message-attachments').getByRole('button', { name: '查看视频：product.mp4' }).waitFor()
+  await page.goto(`${origin}/__result-test?local-video=1`)
   await page.setViewportSize({ width: 1280, height: 900 })
-  const localCard = page.locator('.ent-conversation-results article').filter({ hasText: 'motion-preview.mp4' })
+  const localCard = page.locator('.ent-conversation-results article').filter({ hasText: 'local-edit.mp4' })
   const localVideo = localCard.locator('video')
   await page.waitForFunction(() => document.querySelector('.ent-conversation-results video')?.readyState >= 2)
   const localSource = await localVideo.getAttribute('src')
   assert.match(localSource, /^sep-result:\/\/preview\//)
-  if (process.env.SEP_RESULT_TEST_MOTION_VIDEO) {
-    const expected = createHash('sha256').update(await readFile(process.env.SEP_RESULT_TEST_MOTION_VIDEO)).digest('hex')
+  if (process.env.SEP_RESULT_TEST_LOCAL_VIDEO) {
+    const expected = createHash('sha256').update(await readFile(process.env.SEP_RESULT_TEST_LOCAL_VIDEO)).digest('hex')
     const actual = await page.evaluate(async url => {
       const bytes = await (await fetch(url)).arrayBuffer()
       const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
       return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
     }, localSource)
-    assert.equal(actual, expected, 'the conversation card must serve the actual rendered MP4')
+    assert.equal(actual, expected, 'the conversation card must serve the exact saved MP4')
   }
   await localVideo.evaluate(async video => { video.muted = true; await video.play() })
   await page.waitForFunction(() => document.querySelector('.ent-conversation-results video')?.currentTime > 0.2)
@@ -256,8 +408,8 @@ try {
     const video = document.querySelector('.ent-conversation-results video')
     return video && !video.seeking && Math.abs(video.currentTime - 1.2) < 0.1
   })
-  await localCard.screenshot({ path: join(screenshotDirectory, 'conversation-local-motion.png') })
-  console.log('PASS Electron local motion result: conversation delivery, verified MP4 preview and playback')
+  await localCard.screenshot({ path: join(screenshotDirectory, 'conversation-local-video.png') })
+  console.log('PASS Electron local video result: conversation delivery, verified MP4 preview and playback')
   await page.goto(`${origin}/__result-test?conversation=1`)
   await page.setViewportSize({ width: 1280, height: 900 })
   const inlineResults = page.locator('.ent-conversation-results')
@@ -404,6 +556,7 @@ try {
   await inspector.screenshot({ path: join(screenshotDirectory, 'light-list-empty-dark.png') })
   assert.deepEqual((await page.evaluate(() => window.resultTest.state())).blockedRequests, [])
   assert.deepEqual(errors, [])
+  console.log('PASS Electron attachments: draft and history PDF, XLSX, image, MP4 and WAV previews, playback, seek, focus and revocation')
   console.log('PASS Electron results: native image copy, file-origin reads, preview, playback, Range, reveal, narrow layout, release and logout; no generation requests')
 } catch (error) {
   console.error({ errors, loadFailures })

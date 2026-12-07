@@ -260,6 +260,28 @@ describe('TaskManager user scope', () => {
     assert.equal(persisted[0]?.logs.length, 1)
   })
 
+  it('retains confirmed cloud documents across reloads without adding local files or accepting stale runs', async () => {
+    const userData = await makeUserDataDir()
+    const manager = new TaskManager(userData)
+    await manager.initialize()
+    await manager.setCurrentUser('member-a', 'enterprise-a')
+    const item = await manager.createTask('cloud results', 'prompt')
+    await manager.admitTask(item.id, 'run-active')
+    const pdf = { provider: 'kdocs', name: '测试.pdf', fileId: 'pdf-1', url: 'https://kdocs.cn/l/Pdf1' } as const
+    const signal = new AbortController().signal
+    await manager.addCloudDocument(item.id, { ...pdf, fileId: 'stale' }, 'run-stale', signal)
+    await assert.rejects(manager.addCloudDocument(item.id, { ...pdf, fileId: 'aborted' }, 'run-active', AbortSignal.abort()), { name: 'AbortError' })
+    await Promise.all([manager.addCloudDocument(item.id, pdf, 'run-active', signal), manager.addCloudDocument(item.id, pdf, 'run-active', signal)])
+    const reloaded = new TaskManager(userData)
+    await reloaded.initialize()
+    await reloaded.setCurrentUser('member-b', 'enterprise-a')
+    assert.deepEqual(await reloaded.getAllTasks(), [])
+    await reloaded.setCurrentUser('member-a', 'enterprise-a')
+    const tasks = await reloaded.getAllTasks()
+    assert.deepEqual(tasks[0].cloudDocuments, [pdf])
+    assert.deepEqual(tasks[0].files, [])
+  })
+
   it('audits a bounded rotating set and is read-only by default', async () => {
     const userData = await makeUserDataDir()
     const scope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }

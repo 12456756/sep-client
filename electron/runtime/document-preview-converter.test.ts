@@ -59,6 +59,41 @@ test('Excel preview has sheet names, escaped values, cached results and explicit
   assert.equal(result.sections[1].title, 'Summary')
 })
 
+test('big XLSX previews read only a bounded prefix of visible sheets without evaluating formulas', async () => {
+  const fillerXml = new Uint8Array(65 * 1024 * 1024).fill(32)
+  const bytes = zipSync({
+    'xl/workbook.xml': strToU8('<x:workbook xmlns:x="urn:spreadsheet" xmlns:r="urn:relations"><x:sheets><x:sheet name="Hidden" state="veryHidden" r:id="hidden"/><x:sheet name="Sales" r:id="big"/></x:sheets></x:workbook>'),
+    'xl/_rels/workbook.xml.rels': strToU8('<Relationships><Relationship Id="hidden" Type="urn:test/worksheet" Target="worksheets/hidden.xml"/><Relationship Id="big" Type="urn:test/worksheet" Target="/xl/worksheets/big.xml"/><Relationship Id="strings" Type="urn:test/sharedStrings" Target="strings.xml"/></Relationships>'),
+    'xl/worksheets/hidden.xml': strToU8('<worksheet><sheetData><row r="1"><c t="inlineStr"><is><t>Hidden value</t></is></c></row></sheetData></worksheet>'),
+    'xl/worksheets/big.xml': strToU8(`<x:worksheet xmlns:x="urn:spreadsheet"><x:sheetData><x:row r="1"><x:c r="A1" t="s"><x:v>0</x:v></x:c><x:c r="B1"><x:f>cached</x:f><x:v>42</x:v></x:c><x:c r="C1"><x:f>not executed</x:f></x:c><x:c r="Y1" t="inlineStr"><x:is><x:t>Outside column range</x:t></x:is></x:c></x:row><x:row r="100"><x:c t="inlineStr"><x:is><x:t>${'x'.repeat(200)}</x:t></x:is></x:c></x:row><x:row r="101"><x:c><x:v>Outside row range</x:v></x:c></x:row></x:sheetData></x:worksheet>`),
+    'xl/strings.xml': strToU8('<sst><si><r><t>&lt;script&gt;</t></r><r><t> &amp; text</t></r></si></sst>'),
+    'xl/bulk.xml': fillerXml,
+  }, { level: 1 })
+  assert.ok(bytes.byteLength < 32 * 1024 * 1024)
+  const result = await convertDocumentPreview('xlsx', bytes)
+  assert.equal(result.kind, 'html')
+  if (result.kind !== 'html') return
+  assert.deepEqual(result.sections.map(section => section.title), ['Sales'])
+  const html = result.sections[0].html
+  assert.match(html, /&lt;script&gt; &amp; text/)
+  assert.match(html, /<td>42<\/td><td>公式结果未缓存<\/td>/)
+  assert.match(html, /<th>100<\/th><td>x{120}…<\/td>/)
+  assert.doesNotMatch(html, /Outside|not executed|Hidden value|<script>/)
+  assert.match(result.notices.join(' '), /前 100 行、24 列/)
+})
+
+test('large workbook samples reject XML declarations and external worksheet relationships', async () => {
+  for (const external of [false, true]) {
+    const bytes = zipSync({
+      'xl/workbook.xml': strToU8('<workbook xmlns:r="urn:relations"><sheets><sheet name="Sheet" r:id="sheet"/></sheets></workbook>'),
+      'xl/_rels/workbook.xml.rels': strToU8(`<Relationships><Relationship Id="sheet" Type="urn:test/worksheet" Target="${external ? 'file:///example.xml' : 'worksheets/sheet.xml'}"${external ? ' TargetMode="External"' : ''}/></Relationships>`),
+      'xl/worksheets/sheet.xml': strToU8('<!DOCTYPE worksheet><worksheet/>'),
+      'xl/padding': new Uint8Array(32 * 1024 * 1024),
+    }, { level: 0 })
+    await assert.rejects(convertDocumentPreview('xlsx', bytes), { reason: external ? 'SPREADSHEET_PARSE_FAILED' : 'UNSUPPORTED_XML' })
+  }
+})
+
 test('Excel preview reads prefixed Open XML parts and keeps empty sheets, values and absolute worksheet targets', async () => {
   const spreadsheetNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
   const relationNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'

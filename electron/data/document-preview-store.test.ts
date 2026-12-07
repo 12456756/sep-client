@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { DocumentPreviewStore } from './document-preview-store'
 import { listArrangementOutputFiles } from './arrangement-output-files'
+import { ConversationArtifactStore } from './conversation-artifact-store'
 import { ResultFileStore } from './result-file-store'
 import { WorkPlanStore } from './work-plan-store'
 import { ArrangementCheckpointStore, type ArrangementCheckpoint } from './arrangement-checkpoint-store'
@@ -164,6 +165,33 @@ test('conversation previews read registered task files without requiring a DAG o
   assert.notEqual(second?.version, first.version)
   const relative = await f.store.readConversation(f.owner, { ...f.task, files: ['report.MD'] }, 'task-file-0')
   assert.equal(relative?.version, second?.version)
+})
+
+test('scans and opens a default-workspace result stored with a Windows short parent path', { skip: process.platform !== 'win32' }, async t => {
+  const f = await conversationFixture(t)
+  const workspace = new ScopePath(f.root).defaultWorkspaceDir(f.owner, f.task.id)
+  await mkdir(workspace, { recursive: true })
+  const canonical = await realpath(workspace)
+  if (canonical.toLowerCase() === workspace.toLowerCase()) return t.skip('temporary workspace has no short parent path')
+
+  const artifacts = new ConversationArtifactStore()
+  const directory = await artifacts.prepare(workspace, f.task.id)
+  assert.equal(directory.status, 'ready')
+  const path = join(workspace, directory.relativePath, 'report.md')
+  await writeFile(path, '# generated report')
+  const [file] = await artifacts.scan(workspace, f.task.id)
+  assert.equal(file, '成果/task/report.md')
+  const task = { ...f.task, workDir: canonical, files: [file!, path] }
+  const results = new ResultFileStore(f.root, f.store, async () => task)
+  for (const fileId of ['task-file-0', 'task-file-1']) {
+    assert.equal((await f.store.readConversation(f.owner, task, fileId))?.bytes.toString(), '# generated report')
+    assert.equal(await results.revealPath(f.owner, { taskId: task.id, fileId }), await realpath(path))
+  }
+
+  const link = join(workspace, 'linked')
+  await symlink(join(canonical, directory.relativePath), link, 'junction')
+  task.files.push(join(link, 'report.md'))
+  await assert.rejects(f.store.readConversation(f.owner, task, 'task-file-2'), { reason: 'link' })
 })
 
 test('a failed scheduled occurrence exposes its actual output files without final delivery receipts', async t => {

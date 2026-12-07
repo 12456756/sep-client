@@ -25,6 +25,7 @@ import { FileMentionChips, FileMentionPicker, useFileMention } from '../attachme
 import { FileMentionEditor } from '../attachments/FileMentionEditor'
 import type { AttachmentComposerOperations } from '../attachments/AttachmentComposer'
 import { AttachmentDropZone } from '../attachments/AttachmentDropZone'
+import { DraftAttachmentPreview } from '../attachments/DraftAttachmentPreview'
 import { RunPermissionSelect } from '../arrange/RunSettingsDrawer'
 import { defaultConversationRunSettings } from '../../../features/enterprise/run-settings'
 import { useConversationPermissionPreference } from '../../../features/enterprise/conversation-permission-scope'
@@ -174,7 +175,11 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
         <button type="button" disabled={blocked} title={employee?.name} onClick={() => selectEmployee(GENERAL_ASSISTANT_ID)}><Bot size={12} aria-hidden />{employee?.name ?? '请重新选择员工'}<X size={11} aria-hidden /></button>
       </div> : null}
       {connector ? <div className="sep-home-draft-chips"><button type="button" disabled={blocked} aria-label={`移除${connector.name}连接器`} onClick={() => selectConnector(undefined)}><Link size={12} aria-hidden />{connector.name}<X size={11} aria-hidden /></button></div> : null}
-      {attachment && mention.unreferencedAttachments.length ? <div className="sep-home-attachments" aria-label="已添加附件">{mention.unreferencedAttachments.map(item => <div key={item.attachmentId}><FileText size={15} aria-hidden /><span title={item.displayName}>{item.displayName}<small>{item.extractionStatus === 'failed' ? '解析失败' : item.extractionStatus === 'pending' ? '正在处理' : '已添加'}</small></span><button type="button" disabled={blocked} onClick={() => attachment.remove(item.attachmentId)} aria-label={`移除 ${item.displayName}`}><X size={13} aria-hidden /></button></div>)}</div> : null}
+      {attachment && mention.unreferencedAttachments.length ? <div className="sep-home-attachments" aria-label="已添加附件">{mention.unreferencedAttachments.map(item => <div key={item.attachmentId}>
+        <DraftAttachmentPreview attachment={item} sessionId={attachment.sessionId} className="ent-attachment-media-trigger is-small" fallback={<FileText size={15} aria-hidden />} />
+        <span title={item.displayName}>{item.displayName}<small>{item.extractionStatus === 'failed' ? '解析失败' : item.extractionStatus === 'pending' ? '正在处理' : '已添加'}</small></span>
+        <button type="button" disabled={blocked} onClick={() => attachment.remove(item.attachmentId)} aria-label={`移除 ${item.displayName}`}><X size={13} aria-hidden /></button>
+      </div>)}</div> : null}
       <div className="sep-home-composer-toolbar"><div className="sep-home-composer-actions">
         <ComposerAddMenu disabled={blocked} demo={demo} selected={connectorId} onFile={() => demo ? setPanel('file') : attachment?.select()} onSelect={selectConnector} onManage={onManageConnectors} />
         {!demo && <FileMentionPicker mention={mention} />}

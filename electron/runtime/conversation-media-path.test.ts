@@ -10,14 +10,14 @@ import { runtimeFileToolPolicy } from './file-tool-policy'
 
 test('matches explicit Windows paths with spaces, slash aliases and adjacent Chinese instructions', () => {
   const directory = 'C:/Users/test/deepseek harness/龙道集团办公/work'
-  const input = `${directory}/openmotion-audible-body.mp4`
+  const input = `${directory}/sample-audible-body.mp4`
   assert.equal(userMentionedMediaPath(`/${input}给视频加片头`, input.replaceAll('/', '\\'), true), true)
-  assert.equal(userMentionedMediaPath(`在「${directory}」里找 openmotion-audible-body.mp4`, input, true), true)
+  assert.equal(userMentionedMediaPath(`在「${directory}」里找 sample-audible-body.mp4`, input, true), true)
   assert.equal(userMentionedMediaPath('剪辑「素材/片段.mp4」', '素材/片段.mp4', true), true)
   assert.equal(userMentionedMediaPath(`剪辑 ${input}.zip`, input, true), false)
   assert.equal(userMentionedMediaPath(`只看目录 ${directory}`, input, true), false)
   assert.equal(userMentionedMediaPath(`处理 https://example.test/${input}`, input, true), false)
-  assert.equal(userMentionedMediaPath(`处理 ${input}`, 'openmotion-audible-body.mp4', true), false)
+  assert.equal(userMentionedMediaPath(`处理 ${input}`, 'sample-audible-body.mp4', true), false)
   assert.equal(userMentionedMediaPath(`处理 ${input}`, `${directory}/another.mp4`, true), false)
 })
 

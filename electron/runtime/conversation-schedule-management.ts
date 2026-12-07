@@ -4,8 +4,9 @@ import { scheduledInstant } from '../../src/shared/zoned-time'
 import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, SCHEDULE_QUERY_TOOL, SCHEDULE_READ_TOOLS, SCHEDULE_SOURCE_TOOL, SCHEDULE_TIME_TOOL, scheduleManagementSchemas, type ConversationScheduleManagement, type ScheduleActionApproval, type ScheduleManagementApproval, type ScheduleManagementReceipt, type ScheduleManagementRequest } from '../../src/shared/scheduled-management'
 import { formatScheduleReceiptTime } from '../../src/shared/scheduled-creation'
+import { scheduleApprovalTime, scheduleRecurrenceLabel } from '../../src/shared/schedule-approval-message'
 import { describeScheduledWechatIntent, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
-import { mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions, hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence, type ScheduledSnapshot, type ScheduledWorkPlan } from '../../src/shared/scheduled-tasks'
 import { redactModelTraceText, redactText } from '../common/redact'
 import { AppError } from '../errors/app-error'
 import { toEnvelope } from '../errors/error-mapper'
@@ -164,22 +165,21 @@ function requireRevision(expected: number | undefined, actual: number) {
   if (expected !== undefined && expected !== actual) throw new AppError('CONFLICT', { message: '记录已更新，请重新查看后再操作。' })
 }
 function timing(input: Pick<ScheduleInput, 'scheduledAt' | 'timezone' | 'recurrence'>) {
-  const rule = input.recurrence
-  const repeat = rule?.frequency === 'cron' ? `Cron：${rule.expression}` : !rule || rule.frequency === 'once' ? '仅执行一次'
-    : `每 ${rule.interval} ${({ daily: '天', weekly: '周', monthly: '月' })[rule.frequency]}`
-  return `计划基准：${formatScheduleReceiptTime(input.scheduledAt, input.timezone)}；${repeat}。`
+  return `\n计划时间：${scheduleApprovalTime(input.scheduledAt, input.timezone)}\n重复规则：${scheduleRecurrenceLabel(input.recurrence)}。`
 }
 function configurationInput(configuration: Configuration, workDir: string, current?: ScheduleInput): ScheduleInput {
   const { executor, outputDirectory, ...fields } = configuration
   if (redactModelTraceText(fields.goal) !== fields.goal) throw new AppError('INVALID_ARGUMENT', { message: '任务内容包含疑似凭据，请移除后再保存。' })
   const output = outputDirectory === undefined ? current?.outputDirectory : outputDirectory === null ? undefined : { path: outputDirectory }
   const parsed = scheduleInputSchema.safeParse({ ...fields, ...executor, workDir,
-    permissions: current?.permissions ?? { preset: 'workspace-edit', approvalMode: 'confirm-each' }, ...(output ? { outputDirectory: output } : {}) })
+    permissions: current?.permissions ?? defaultScheduledPermissions, ...(output ? { outputDirectory: output } : {}) })
   if (!parsed.success) throw new AppError('INVALID_ARGUMENT', { message: '配置无效；请核对首次执行时间、时区和重复规则。' })
   return parsed.data
 }
 function configMessage(input: ScheduleInput, action: string) {
-  return `${action}？任务「${input.name}」。${timing(input)}\n执行方式：${input.mode ?? 'employee'}；模型：${input.modelId}${input.subscriptionId ? `；员工：${input.subscriptionId}` : ''}。\n${input.outputDirectory ? `产出目录：${input.outputDirectory.path}（需要单独授权）。\n` : ''}\n工作目标：\n${input.goal}`
+  const fileAccess = hasScheduledFullFileAccess(input.permissions)
+    ? '文件权限：完全访问（每次运行均可读写工作区外受支持的本机文件）。\n' : ''
+  return `${action}？任务「${input.name}」。${timing(input)}\n执行方式：${input.mode ?? 'employee'}；模型：${input.modelId}${input.subscriptionId ? `；员工：${input.subscriptionId}` : ''}。\n${fileAccess}${input.outputDirectory ? `产出目录：${input.outputDirectory.path}（需要单独授权）。\n` : ''}\n工作目标：\n${input.goal}`
 }
 
 type Lookup = (target: ScheduleTarget, snapshot?: ScheduledSnapshot, allowDeleted?: boolean) => Promise<ScheduledDefinition | Extract<ScheduleManagementReceipt, { status: 'needs_input' }>>
@@ -260,7 +260,8 @@ async function executeAction(options: Options, request: ScheduleManagementReques
     requireRevision(expectedRevision, item.revision)
     const remove = request.tool === 'delete_scheduled_creation'
     const label = remove ? '删除创建记录' : '取消创建'
-    if (!await approve(label, `${label}「${item.definitionInput?.name ?? item.id}」？不会删除已创建的定时任务或执行记录。`)) return denied
+    const subject = item.definitionInput ? `「${safeText(item.definitionInput.name)}」` : '这条创建记录'
+    if (!await approve(label, `${label}${subject}？不会删除已创建的定时任务或执行记录。`)) return denied
     return applied(creationView(await (remove ? options.creations.deleteRecord(item.id, item.revision, guard) : options.creations.cancel(item.id, item.revision, guard))))
   }
   if (request.tool === 'resume_scheduled_run' || request.tool === 'cancel_scheduled_run') {

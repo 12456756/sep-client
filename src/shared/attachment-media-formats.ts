@@ -11,3 +11,10 @@ export function attachmentAudioVideoType(extension: string): string | undefined 
 export function isAttachmentAudioVideo(mediaType: string): boolean {
   return mediaType.startsWith('video/') || mediaType.startsWith('audio/')
 }
+
+const playableMediaTypes = new Set(mediaTypes.values())
+
+export function attachmentPreviewKind(mediaType: string): 'image' | 'video' | 'audio' | undefined {
+  if (mediaType === 'image/png' || mediaType === 'image/jpeg' || mediaType === 'image/webp') return 'image'
+  if (playableMediaTypes.has(mediaType)) return mediaType.startsWith('audio/') ? 'audio' : 'video'
+}

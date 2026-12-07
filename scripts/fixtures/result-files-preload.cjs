@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: 'win32',
   previewArrangementDocument: input => ipcRenderer.invoke('result-test:document-preview', input),
   previewResultFile: input => ipcRenderer.invoke('result-test:preview', input),
+  previewAttachment: input => ipcRenderer.invoke('result-test:attachment-image', input),
   releaseResultFilePreview: input => ipcRenderer.invoke('result-test:release', input),
   revealResultFile: input => ipcRenderer.invoke('result-test:reveal', input),
   runResultFileAction: async input => {
@@ -13,10 +14,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   getTaskMedia: taskId => ipcRenderer.invoke('result-test:images', taskId),
   getTaskVideo: taskId => ipcRenderer.invoke('result-test:videos', taskId),
-  beginAttachmentImport: async ({ target }) => ({ success: true, data: { schemaVersion: 1, sessionId: 'result-test-attachment', owner: { memberId: 'member', enterpriseId: 'enterprise' }, target, status: 'open', createdAt: Date.now(), expiresAt: Date.now() + 3600000, attachments: [], revision: 0 } }),
-  selectAttachments: async () => ({ success: true, data: [] }),
-  listAttachments: async () => ({ success: true, data: [] }),
-  removeAttachment: async () => ({ success: true }),
+  beginAttachmentImport: ({ target }) => target.composerId === 'attachment-preview-test' ? ipcRenderer.invoke('result-test:select-attachments') : Promise.resolve({ success: true, data: { schemaVersion: 1, sessionId: 'result-test-attachment', owner: { memberId: 'member', enterpriseId: 'enterprise' }, target, status: 'open', createdAt: Date.now(), expiresAt: Date.now() + 3600000, attachments: [], revision: 0 } }),
+  selectAttachments: ({ sessionId }) => sessionId === 'result-test-attachment' ? Promise.resolve({ success: true, data: [] }) : ipcRenderer.invoke('result-test:select-attachments'),
+  listAttachments: ({ sessionId }) => sessionId === 'result-test-attachment' ? Promise.resolve({ success: true, data: [] }) : ipcRenderer.invoke('result-test:select-attachments'),
+  removeAttachment: input => ipcRenderer.invoke('result-test:remove-attachment', input),
   cancelAttachmentImport: async () => ({ success: true }),
   bindAttachmentPaste: () => () => {},
   onAttachmentPaste: () => () => {},
@@ -36,4 +37,5 @@ contextBridge.exposeInMainWorld('resultTest', {
   state: () => ipcRenderer.invoke('result-test:state'),
   logout: () => ipcRenderer.invoke('result-test:logout'),
   replace: () => ipcRenderer.invoke('result-test:replace'),
+  attachments: () => ipcRenderer.invoke('result-test:attachments'),
 })

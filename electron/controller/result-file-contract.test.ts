@@ -17,6 +17,7 @@ test('result file routes only accept trusted main-frame identities and never ren
   const dependencies: Record<string, unknown> = {
     electron: { clipboard: { writeText: (path: string) => copied.push(path) } }, '../../errors/app-error': {},
     '../../../src/shared/result-files': contracts, '../channels': { INVOKE_CHANNELS },
+    '../result-file-open-with': {},
     '../router': { route: (channel: string, schema: z.ZodType, handle: Route['handle'], options: unknown) => ({ channel, schema, handle, options }) },
   }
   compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => { assert.ok(Object.hasOwn(dependencies, id), id); return dependencies[id] }, module.exports, module)
@@ -24,6 +25,7 @@ test('result file routes only accept trusted main-frame identities and never ren
   assert.equal(routes.length, 5)
   const calls: string[] = []
   const failed = { state: 'failed', message: '原文件已生成。保存位置空间不足，请释放空间或换个文件夹后重试。' }
+  const draft = { sessionId: 'session', attachmentId: 'att', sha256: 'a'.repeat(64) }
   const ctx = { resultFiles: { async preview() { calls.push('preview'); return { url: 'url' } }, async release() { calls.push('release') }, async reveal() { calls.push('reveal') },
     async archiveStatus() { calls.push('status'); return failed },
     async copyPath(file: unknown, write: (path: string) => void) {
@@ -34,8 +36,9 @@ test('result file routes only accept trusted main-frame identities and never ren
     assert.deepEqual(route.options, { trustedMainFrame: true })
     if (route.channel === INVOKE_CHANNELS.RESULT_FILE_ACTION) {
       const file = { taskId: 'task', attachmentId: 'att', sha256: 'a'.repeat(64) }
-      for (const action of ['open', 'copy-path', 'save-as']) {
+      for (const action of ['open', 'open-with', 'copy-path', 'save-as']) {
         assert.equal(route.schema.safeParse({ action, file }).success, true)
+        assert.equal(route.schema.safeParse({ action, file: draft }).success, false)
         assert.equal(route.schema.safeParse({ action, file: { ...file, path: 'C:/private' } }).success, false)
         assert.equal(route.schema.safeParse({ action, file, destination: 'C:/private' }).success, false)
       }
@@ -54,6 +57,8 @@ test('result file routes only accept trusted main-frame identities and never ren
     }
     const release = route.channel === INVOKE_CHANNELS.RESULT_FILE_RELEASE
     const input = release ? { url: `sep-result://preview/${'a'.repeat(64)}` } : { taskId: 'task', nodeId: 'node', deliverableId: 'file' }
+    assert.equal(route.schema.safeParse(draft).success, route.channel === INVOKE_CHANNELS.RESULT_FILE_PREVIEW)
+    assert.equal(route.schema.safeParse({ ...draft, path: '/private/secret' }).success, false)
     assert.equal(route.schema.safeParse(input).success, true)
     assert.equal(route.schema.safeParse({ ...input, path: '/private/secret' }).success, false)
     if (!release) {

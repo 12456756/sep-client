@@ -1,15 +1,18 @@
 import type { KnowledgeSelection } from './knowledge-selection'
 import type { NotificationPage, NotificationQuery, NotificationCategoryQuery, NotificationUpdate } from './notification-contracts'
 import type { AutoPlanningInput, PlanningRecordChange, PlanningRecordSnapshot, PlanningRecordSummary } from './auto-planning'
+import type {
+  AccountEmailChangeInput, AccountMessage, AccountNameInput, AccountPasswordInput, AccountPasswordResult, AccountProfile,
+} from './account-settings-contracts'
 import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
-import type { DocumentPreview, DocumentPreviewRequest } from './document-preview'
-import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview } from './result-files'
+import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
+import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
 import type { LocalMediaSettings, LocalMediaSettingsAction } from './local-media-settings'
 import type { WindowCloseBehavior, WindowCloseCommand } from './window-close'
 import type { SpeechAudio, SpeechPermission, SpeechResult, SpeechStart } from './speech-contracts'
 import type { MediaAssetView, MediaGenerationInput, MediaJobView, MediaPreview, MediaTaskView } from './media'
 import type { VideoGenerationInput, VideoJobView, VideoTaskView } from './video-host'
-import type { EnterpriseOrganization } from './platform-supplement-contracts'
+import type { EnterpriseOrganization, PlatformEmployeeCatalogEntry } from './platform-supplement-contracts'
 import type { ModelCatalogEntry } from './model-catalog-contracts'
 import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPermissionPreset, WechatScanDisplay, WechatScanProgress } from './wechat-connector'
 import type { MultimediaSettings } from './multimedia-settings'
@@ -134,6 +137,8 @@ export interface UploadInput {
 export interface ClientProfileResult extends IpcCommandResult {
   data?: ClientProfile
 }
+
+export type AccountSettingsResult<T> = IpcCommandResult & { data?: T }
 
 export interface UserAvatarUploadResult extends IpcCommandResult {
   data?: UserAvatarUploadResponse
@@ -437,14 +442,21 @@ export interface ElectronAPI {
   /** Only invoked by an explicit password reveal gesture; never cache this response. */
   revealRememberedPassword: (email: string) => Promise<RememberedPasswordResult>
   forgetAccount: (email: string) => Promise<ForgetAccountResult>
+  openForgotPassword: () => Promise<IpcCommandResult>
   logout: () => Promise<LogoutResult>
   getSubscriptions: () => Promise<InstanceListResult>
+  getPlatformEmployeeCatalog: () => Promise<IpcCommandResult & { data?: PlatformEmployeeCatalogEntry[] }>
   getMultimediaSettings: (input: { subscriptionId: string }) => Promise<IpcCommandResult & { data?: MultimediaSettings }>
   mediaQuotePreference: (input: MediaQuotePreferenceAction) => Promise<IpcCommandResult & { data?: { enabled: boolean } }>
   getEmployeeStatus: () => Promise<EmployeeStatusResult>
   getEnterpriseOrganization: () => Promise<OrganizationResult>
   getEnabledModels: () => Promise<ModelCatalogResult>
   getClientProfile: () => Promise<ClientProfileResult>
+  getAccountProfile: () => Promise<AccountSettingsResult<AccountProfile>>
+  updateAccountName: (input: AccountNameInput) => Promise<AccountSettingsResult<AccountProfile>>
+  verifyAccountEmail: () => Promise<AccountSettingsResult<AccountMessage>>
+  changeAccountEmail: (input: AccountEmailChangeInput) => Promise<AccountSettingsResult<AccountMessage>>
+  changeAccountPassword: (input: AccountPasswordInput) => Promise<AccountSettingsResult<AccountPasswordResult>>
   uploadUserAvatar: (input: UploadInput) => Promise<UserAvatarUploadResult>
   uploadEnterpriseLogo: (input: UploadInput) => Promise<EnterpriseLogoUploadResult>
   createPersonalRecharge: (input: PersonalRechargeRequest) => Promise<PersonalRechargeOrderResult>
@@ -478,9 +490,9 @@ export interface ElectronAPI {
   getArrangementPlan: (taskId: string) => Promise<ArrangementPlanResult>
   getArrangementExecution: (taskId: string) => Promise<ArrangementExecutionResult>
   exportWorkDiagnostic: (input: { taskId: string; nodeId: string; nodeRunId: string } | { taskId: string; runId: string }) => Promise<IpcCommandResult & { cancelled?: boolean }>
-  previewArrangementDocument: (input: DocumentPreviewRequest) => Promise<IpcCommandResult & { data?: DocumentPreview }>
+  previewArrangementDocument: (input: ReadableDocumentPreviewRequest) => Promise<IpcCommandResult & { data?: DocumentPreview }>
   saveWordCopy: (input: DocumentPreviewRequest) => Promise<IpcCommandResult & { cancelled?: boolean }>
-  previewResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
+  previewResultFile: (input: ResultMediaPreviewRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
   releaseResultFilePreview: (input: { url: string }) => Promise<IpcCommandResult>
   revealResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { archiveFailed?: boolean }>
   getResultFileSaveStatus: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultArchiveStatus }>

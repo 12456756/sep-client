@@ -544,7 +544,7 @@ class BackendRuntime {
       scope: this,
       archive: this.resultArchive,
       store: new ResultFileStore(userDataDir, previewFiles, taskId => this.tasks.get(taskId), mediaStore, videoStore,
-        (...args) => this.attachments.resolveTaskFile(...args)),
+        (...args) => this.attachments.resolveTaskFile(...args), (...args) => this.attachments.resolveMediaPreview(...args)),
       reveal: path => shell.showItemInFolder(path),
     })
     this.documentPreviews = new DocumentPreviewService({
@@ -561,6 +561,10 @@ class BackendRuntime {
       readAttachment: async (taskId, attachmentId, sha256) => {
         await this.tasks.get(taskId)
         return this.attachments.readTaskDocument(taskId, attachmentId, sha256)
+      },
+      readAttachmentPreview: async input => {
+        if ('taskId' in input) await this.tasks.get(input.taskId)
+        return this.attachments.readDocumentPreview(input)
       },
       writeCopy: writeWordCopy,
       render: (format, bytes, validate) => this.documentPreviewRuntime.get().then(runtime => { validate(); return runtime.render(format, bytes) }),
@@ -934,14 +938,10 @@ class BackendRuntime {
     }
     const { TaskRuntime } = await import('../runtime/task-runtime')
     const mediaTarget = localMediaTarget(process.platform, process.arch)
-    const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(async ({ LocalMediaRuntime }) => {
+    const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
-      const brandMotion = app.isPackaged
-        ? await (await import('../runtime/openmotion-renderer')).createPackagedBrandMotion(process.resourcesPath, binDir)
-        : process.env.SEP_OPENMOTION_DEV === '1'
-          ? await (await import('../runtime/openmotion-renderer')).createDevelopmentBrandMotion(false, binDir) : undefined
       return new LocalMediaRuntime(binDir, () => this.localMediaSettings.prepare(),
-        async () => (await import('./create-speech-runtime')).createSpeechRuntime(), brandMotion)
+        async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),

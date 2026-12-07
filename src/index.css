@@ -3145,6 +3145,20 @@ select:focus-visible {
 }
 .login-remember-option { color: var(--login-muted); }
 .login-remember-option input { accent-color: var(--login-accent); }
+.login-forgot-password {
+  min-height: 24px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--login-accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  cursor: pointer;
+}
+.login-forgot-password:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.login-forgot-password:focus-visible { outline: 2px solid var(--login-accent); outline-offset: 2px; }
+.login-forgot-password:disabled { opacity: .6; cursor: default; }
 .login-submit {
   height: 48px;
   border: 1px solid rgb(137 39 49 / 12%);

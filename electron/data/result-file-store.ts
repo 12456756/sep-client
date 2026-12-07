@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto'
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ReadableStream } from 'node:stream/web'
-import type { ResultFileRequest, ResultSaveIntent } from '../../src/shared/result-files'
+import type { ResultFileRequest, ResultMediaPreviewRequest, ResultSaveIntent } from '../../src/shared/result-files'
+import type { AttachmentPreviewRequest } from '../../src/shared/attachment-contracts'
 import type { TaskReadView } from '../../src/shared/types'
 import type { DocumentPreviewStore } from './document-preview-store'
 import { ScopePath, type TaskOwnerScope } from './scope-path'
@@ -26,7 +27,7 @@ type VerifiedVideoStore = VideoStorePort & {
 const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm' }
 export interface OpenResultFile {
   mime: string
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'audio'
   size: number
   validate(): Promise<void>
   authorize?(): Promise<void>
@@ -34,7 +35,7 @@ export interface OpenResultFile {
   close(): Promise<void>
 }
 export interface ResultFileStorePort {
-  open(scope: TaskOwnerScope, input: ResultFileRequest): Promise<OpenResultFile>
+  open(scope: TaskOwnerScope, input: ResultMediaPreviewRequest): Promise<OpenResultFile>
   revealPath(scope: TaskOwnerScope, input: ResultFileRequest): Promise<string>
   actionFile(scope: TaskOwnerScope, input: ResultFileRequest, videoSubscriptionId?: string): Promise<ResultActionFile>
   saveIntents?(scope: TaskOwnerScope, taskId: string, input?: ResultFileRequest): Promise<CommittedResultSave[]>
@@ -94,7 +95,8 @@ export class ResultFileStore implements ResultFileStorePort {
   constructor(root: string, private readonly deliveries: DocumentPreviewStore, private readonly getTask: (taskId: string) => Promise<TaskReadView>,
     private readonly media?: MediaStorePort & Partial<Pick<import('./media-store').MediaStore, 'saveIntents' | 'verifiedAssetPath'>>,
     private readonly videos?: VideoStorePort & Partial<Pick<import('./video-store').VideoStore, 'saveIntents'>>,
-    private readonly attachment?: (scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) => Promise<{ path: string; name: string; size: number }>) {
+    private readonly attachment?: (scope: TaskOwnerScope, taskId: string, attachmentId: string, sha256: string) => Promise<{ path: string; name: string; size: number }>,
+    private readonly attachmentPreview?: (scope: TaskOwnerScope, input: AttachmentPreviewRequest) => Promise<{ path: string; mime: string; size: number }>) {
     this.paths = new ScopePath(root)
   }
 
@@ -219,16 +221,29 @@ export class ResultFileStore implements ResultFileStorePort {
     }
 }
 
-  async open(scope: TaskOwnerScope, input: ResultFileRequest): Promise<OpenResultFile> {
+  private async resolvePreview(scope: TaskOwnerScope, input: ResultMediaPreviewRequest) {
+    if ('attachmentId' in input && this.attachmentPreview) {
+      if ('taskId' in input) await this.task(scope, input.taskId)
+      const attachment = await this.attachmentPreview(scope, input)
+      return { path: await managedResultPath(attachment.path), mime: attachment.mime, version: input.sha256,
+        expected: { size: attachment.size, sha256: input.sha256 } }
+    }
+    if ('sessionId' in input) throw new AppError('NOT_FOUND')
+    const file = await this.resolve(scope, input, false)
+    return { ...file, mime: !file.verifiedBytes ? types[file.format] : undefined }
+  }
+
+  async open(scope: TaskOwnerScope, input: ResultMediaPreviewRequest): Promise<OpenResultFile> {
     let handle: Awaited<ReturnType<typeof open>> | undefined
     try {
-      const file = await this.resolve(scope, input, false)
-      const mime = types[file.format]
-      if (!mime || file.verifiedBytes) throw new AppError('INVALID_ARGUMENT', { message: '此文件格式暂不支持直接播放或显示。' })
+      const file = await this.resolvePreview(scope, input)
+      const { mime } = file
+      if (!mime) throw new AppError('INVALID_ARGUMENT', { message: '此文件格式暂不支持直接播放或显示。' })
       handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       const opened = handle
       const before = await opened.stat()
       if (!before.isFile() || before.size <= 0 || before.size > 256 * 1024 * 1024) throw new Error('INVALID_FILE')
+      if (file.expected && before.size !== file.expected.size) throw new Error('FILE_CHANGED')
       const hash = createHash('sha256')
       for (let offset = 0; offset < before.size;) {
         const chunk = Buffer.allocUnsafe(Math.min(1024 * 1024, before.size - offset))
@@ -236,7 +251,7 @@ export class ResultFileStore implements ResultFileStorePort {
         if (!read.bytesRead) throw new Error('FILE_CHANGED')
         hash.update(chunk.subarray(0, read.bytesRead)); offset += read.bytesRead
       }
-      if (file.expected && (before.size !== file.expected.size || hash.digest('hex') !== file.expected.sha256)) throw new Error('FILE_CHANGED')
+      if (file.expected && hash.digest('hex') !== file.expected.sha256) throw new Error('FILE_CHANGED')
       let closed = false
       const validate = async () => {
         if (closed) throw new Error('PREVIEW_CLOSED')
@@ -245,10 +260,10 @@ export class ResultFileStore implements ResultFileStorePort {
       }
       await validate()
       return {
-        mime, kind: mime.startsWith('image/') ? 'image' : 'video', size: before.size, validate,
+        mime, kind: mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'video', size: before.size, validate,
         authorize: async () => {
-          const current = await this.resolve(scope, input, false)
-          if (current.version !== file.version || current.path !== file.path) throw new AppError('INVALID_STATE')
+          const current = await this.resolvePreview(scope, input)
+          if (current.version !== file.version || current.path !== file.path || current.mime !== mime || current.expected?.size !== file.expected?.size) throw new AppError('INVALID_STATE')
         },
         close: async () => { if (!closed) { closed = true; await opened.close() } },
         stream: (start, end, signal, check) => {

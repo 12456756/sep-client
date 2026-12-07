@@ -4,6 +4,7 @@ import { compileFunction } from 'node:vm'
 import { it } from 'node:test'
 import * as ts from 'typescript'
 import * as contracts from '../../src/shared/document-preview'
+import { resultFileRequestSchema } from '../../src/shared/result-files'
 import { INVOKE_CHANNELS } from './channels'
 import type { Route } from './router'
 
@@ -16,7 +17,7 @@ function previewRoute(channel: Route['channel'] = INVOKE_CHANNELS.ARRANGE_PREVIE
     '../../errors/app-error': { AppError: Error },
     '../../../src/shared/document-preview': contracts,
     '../channels': { INVOKE_CHANNELS },
-    '../router': { route: (channel: string, schema: Route['schema'], handle: Route['handle']) => ({ channel, schema, handle }) },
+    '../router': { route: (channel: string, schema: Route['schema'], handle: Route['handle'], options: object) => ({ channel, schema, handle, ...options }) },
   }
   compileFunction(compiled, ['require', 'exports', 'module'])((name: string) => {
     assert.ok(Object.hasOwn(dependencies, name), name)
@@ -28,7 +29,7 @@ function previewRoute(channel: Route['channel'] = INVOKE_CHANNELS.ARRANGE_PREVIE
   return found
 }
 
-it('document preview IPC accepts delivery identities only and delegates without filesystem paths', async () => {
+it('document preview IPC accepts delivery identities and delegates without filesystem paths', async () => {
   const route = previewRoute()
   assert.equal(route.channel, INVOKE_CHANNELS.ARRANGE_PREVIEW_DOCUMENT)
   const input = { taskId: 'task-a', nodeId: 'node-a', deliverableId: 'report' }
@@ -43,6 +44,20 @@ it('document preview IPC accepts delivery identities only and delegates without 
   const context = { documentPreviews: { preview: async (value: unknown) => { calls.push(value); return preview } } }
   assert.deepEqual(await route.handle(context as never, input as never), { success: true, data: preview })
   assert.deepEqual(calls, [input])
+})
+
+it('draft attachments use trusted read-only preview IPC without granting file actions', async () => {
+  const route = previewRoute()
+  assert.equal(route.trustedMainFrame, true)
+  const draft = { sessionId: 'attach-session', attachmentId: 'attach-a', sha256: 'a'.repeat(64) }
+  const sent = { taskId: 'task-a', attachmentId: draft.attachmentId, sha256: draft.sha256 }
+  for (const input of [draft, sent]) assert.deepEqual(route.schema.parse(input), input)
+  for (const input of [{ ...draft, taskId: sent.taskId }, { ...draft, sha256: 'a' }, { ...draft, sessionId: '../secret' }, { ...sent, path: 'C:\\secret' }]) {
+    assert.equal(route.schema.safeParse(input).success, false)
+  }
+  for (const schema of [previewRoute(INVOKE_CHANNELS.WORK_SAVE_WORD_COPY).schema, previewRoute(INVOKE_CHANNELS.WORK_OPEN_DELIVERABLE).schema, resultFileRequestSchema]) {
+    assert.equal(schema.safeParse(draft).success, false)
+  }
 })
 
 it('conversation preview accepts a task file identity, never a path or mixed node identity', async () => {
