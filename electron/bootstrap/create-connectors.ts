@@ -47,7 +47,7 @@ export function createConnectorRegistry(options: {
       })) }
   }
   const managed = (runtime: ConnectorRuntimePort, dependency: ConnectorDependencyPort): ConnectorRuntimePort => new ManagedConnector(runtime, dependency, currentScope)
-  return new ConnectorRegistry({
+  const registry = new ConnectorRegistry({
     github: async () => {
       const { GitHubWorkspaceRuntime } = await import('../runtime/github-workspace')
       return new GitHubWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'github'), currentScope, request: options.request })
@@ -73,7 +73,8 @@ export function createConnectorRegistry(options: {
       const { DingTalkWorkspaceRuntime } = await import('../runtime/dingtalk-workspace')
       const asset = await assets('dingtalk', 'dingtalk-workspace-cli', process.platform === 'win32' ? 'dws.exe' : 'dws', 'vendor')
       return managed(new DingTalkWorkspaceRuntime({
-        legacy: new ConnectorOAuthRuntime({ store: new ConnectorStore(userDataDir, encryption), currentScope, open }),
+        legacy: new ConnectorOAuthRuntime({ store: new ConnectorStore(userDataDir, encryption), currentScope, open,
+          onConnected: scope => registry.warmCatalog('dingtalk', scope) }),
         store: new DingTalkWorkspaceStore(userDataDir, new ConnectorStore(userDataDir, encryption, 'dingtalk-workspace')),
         binary: asset.binary,
         skillsArchive: asset.skillsArchive!,
@@ -111,4 +112,5 @@ export function createConnectorRegistry(options: {
       return asset ? managed(runtime, asset.dependency) : runtime
     },
   })
+  return registry
 }

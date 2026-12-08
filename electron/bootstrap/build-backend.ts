@@ -778,7 +778,7 @@ class BackendRuntime {
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
       nativeScriptsForNewDefinitions: nativeScheduledCandidateEnabled(),
-      connectorRevision: async scope => (await this.connectors.binding(scope))?.revision ?? null,
+      connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
       timeInterpreter: async (input, signal) => {
@@ -991,6 +991,8 @@ class BackendRuntime {
       wechatScheduledResults: this.previewFiles,
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
+      scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),
+      scheduledConnectorTools: (owner, catalog) => this.connectors.withCachedTools(owner, catalog),
       scheduledOperations: this.scheduledOperations,
       onConversationSettled: async (taskId, runId, owner, wechat) => {
         if (wechat) await this.wechat.settled(taskId, runId, owner)

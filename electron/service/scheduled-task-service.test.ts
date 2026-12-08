@@ -654,6 +654,28 @@ test('create, plan, confirm, repeated scans and restart do not duplicate a sched
   h.service.stop()
 })
 
+test('enabling snapshots connector tools and replaces stale snapshots even when the latest catalog is empty', async t => {
+  let catalog = { version: 1 as const, connectors: [{ id: 'dingtalk' as const, revision: 'ding-1', tools: [] }] }
+  let legacyRevisionCalls = 0
+  const h = harness({}, {
+    connectorSnapshot: async () => ({ revision: null, catalog }),
+    connectorRevision: async () => { legacyRevisionCalls++; return 'aggregate-revision' },
+  })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('connector-snapshot', input)
+  const planned = await h.service.plan(created.id, created.revision)
+  const enabled = await h.service.confirm(planned.id, planned.revision)
+  assert.deepEqual(enabled.connectorCatalog, catalog)
+  assert.equal(enabled.connectorRevision, null)
+  assert.equal(legacyRevisionCalls, 0)
+
+  const paused = await h.service.pause(enabled.id, enabled.revision)
+  catalog = { version: 1, connectors: [] }
+  const reenabled = await h.service.confirm(paused.id, paused.revision)
+  assert.deepEqual(reenabled.connectorCatalog, catalog)
+  assert.equal(reenabled.connectorRevision, null)
+})
+
 async function enable(h: ReturnType<typeof harness>, requestId = 'test', configured = input) {
   const task = await h.service.create(requestId, configured)
   const planned = await h.service.plan(task.id, task.revision)

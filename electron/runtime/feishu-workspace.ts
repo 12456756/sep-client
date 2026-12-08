@@ -6,18 +6,27 @@ import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { ConnectorProcessDirectories } from '../data/connector-process-directories'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
+import { ConnectorRecovery } from './connector-recovery'
+import { waitWithSignal } from '../common/with-timeout'
+import { ScheduledConnectorError } from '../domain/connectors'
 import type { ConnectorBinding, ConnectorRuntimePort, ConnectorCommandResult, ConnectorCommandBinding } from '../domain/connectors'
-import { FeishuOAuth, feishuAppSchema, feishuTokenSchema } from './feishu-oauth'
+import { FeishuAuthorizationExpired, FeishuOAuth, feishuAppSchema, feishuTokenSchema } from './feishu-oauth'
 import { feishuSchemaArgs, runFeishu, validateFeishuArgs, type FeishuRunner } from './feishu-command'
 
 const recordSchema = z.object({ revision: z.string(), connectedAt: z.number().optional(), app: feishuAppSchema, token: feishuTokenSchema.optional() })
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+const commandDefinition = { id: 'feishu', name: '飞书', instructions: {
+  reference: 'Read official embedded Feishu CLI instructions. Start with lark-shared/SKILL.md and use lark-<product>/SKILL.md or lark-<product>/references/*.md. Use feishu_execute instead of bash; auth and identity are managed by the client.',
+  schema: 'Inspect the exact Feishu CLI command contract. Use a space-separated command path for --help, e.g. calendar +agenda, or a dotted API schema such as calendar.events.instance_view. Do not guess arguments.',
+  execute: 'Execute a Feishu business command as the connected personal user. args is argv without lark-cli. Read the relevant official reference and command schema first. Client fixes user identity and JSON output. No auth/config/profile/token/identity override flags. Execute ordinary work within the connected account without asking again in chat. Preserve any high-risk confirmation required by Feishu. Never retry uncertain writes. Preserve pagination and verify writes with a read. Granted scopes and account permissions determine availability.',
+  } } as const
 interface Attempt { controller: AbortController; done: Promise<void>; state: ConnectorState }
 export class FeishuWorkspaceRuntime implements ConnectorRuntimePort {
   private readonly attempts = new Map<string, Attempt>()
   private readonly leases = new Map<string, AbortController>()
   private readonly versions = new Map<string, string>()
   private readonly writes = new WriteChain()
+  private readonly recovery = new ConnectorRecovery()
   private readonly oauth: Pick<FeishuOAuth, 'register' | 'login' | 'refresh' | 'revoke'>
   constructor(private readonly options: {
     store: ConnectorStore; directories: ConnectorProcessDirectories; binary: string
@@ -101,37 +110,79 @@ export class FeishuWorkspaceRuntime implements ConnectorRuntimePort {
     for (const lease of this.leases.values()) lease.abort()
     this.attempts.clear(); this.leases.clear(); this.versions.clear()
   }
-  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
-    if (!this.current(scope) || this.attempts.has(key(scope)) || (await this.state(scope)).status !== 'connected') return undefined
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
     const record = await this.read(scope)
     if (!record?.token) return undefined
+    return this.current(scope) ? { revision: record.revision, account: record.app.clientId, command: commandDefinition } : undefined
+  }
+  authorizationInvalid(scope: TaskOwnerScope, revision: string): boolean {
+    const version = this.versions.get(key(scope))
+    return !this.attempts.has(key(scope)) && !!version && version !== revision
+  }
+  pendingRecovery(scope: TaskOwnerScope): Promise<unknown> | undefined { return this.recovery.pending(key(scope)) }
+  async binding(scope: TaskOwnerScope, preparation?: AbortSignal): Promise<ConnectorBinding | undefined> {
+    if (!this.current(scope) || this.attempts.has(key(scope))) return undefined
+    const record = await this.read(scope)
+    if (!record?.token || !this.current(scope)) return undefined
+    if (Math.max(record.token.expiresAt, record.token.refreshToken ? record.token.refreshExpiresAt : 0) <= Date.now()) {
+      if (preparation) throw new ScheduledConnectorError('authorization-changed')
+      return undefined
+    }
     if (!this.versions.has(key(scope))) this.versions.set(key(scope), record.revision)
+    if (this.versions.get(key(scope)) !== record.revision) return undefined
     let lease = this.leases.get(key(scope))
     if (!lease) { lease = new AbortController(); this.leases.set(key(scope), lease) }
     const signal = lease.signal
     const valid = (): boolean => !signal.aborted && this.current(scope) && this.versions.get(key(scope)) === record.revision
+    const identityFor = (source: AbortSignal) => this.writes.run(key(scope), async () => {
+      source.throwIfAborted()
+      const fresh = await this.read(scope)
+      if (!valid() || !fresh?.token || fresh.revision !== record.revision) throw new ScheduledConnectorError('authorization-changed')
+      source.throwIfAborted()
+      if (fresh.token.expiresAt <= Date.now() + 120000) {
+        const previous = fresh.token
+        if (!previous.refreshToken || previous.refreshExpiresAt <= Date.now()) {
+          if (previous.expiresAt > Date.now()) return { clientId: fresh.app.clientId, token: previous }
+          this.invalidate(scope)
+          throw new ScheduledConnectorError('authorization-changed')
+        }
+        // Refresh belongs to the connector lease, not the waiting task: a rotating token
+        // returned after the task deadline still has to be committed before it can be used.
+        await this.recovery.track(key(scope), async () => {
+          let token
+          try { token = await this.oauth.refresh(fresh.app, previous, signal) }
+          catch (error) {
+            if (error instanceof FeishuAuthorizationExpired && valid()) {
+              this.invalidate(scope)
+              throw new ScheduledConnectorError('authorization-changed')
+            }
+            throw error
+          }
+          if (!valid()) throw new ScheduledConnectorError('authorization-changed')
+          fresh.token = token
+          await this.options.store.write(scope, fresh)
+          if (!valid()) {
+            await this.options.store.write(scope, { revision: randomUUID(), app: fresh.app })
+            throw new ScheduledConnectorError('authorization-changed')
+          }
+        })
+      }
+      return { clientId: fresh.app.clientId, token: fresh.token }
+    })
+    if (preparation) await waitWithSignal(identityFor(preparation), preparation)
     const invoke = async (args: string[], workspace?: string, source?: AbortSignal): Promise<ConnectorCommandResult> => {
       const combined = source ? AbortSignal.any([signal, source]) : signal
+      let launched = false
       try {
-        const identity = await this.writes.run(key(scope), async () => {
-          if (!valid() || combined.aborted) throw new Error('Connector account changed.')
-          const fresh = await this.read(scope)
-          if (!fresh?.token || fresh.revision !== record.revision) throw new Error('Connector account changed.')
-          if (fresh.token.expiresAt <= Date.now() + 120000) {
-            if (!fresh.token.refreshToken || fresh.token.refreshExpiresAt <= Date.now()) { this.invalidate(scope); throw new Error('Reconnect required.') }
-            try {
-              // Rotating refresh tokens are persisted before any business command is launched.
-              const token = await this.oauth.refresh(fresh.app, fresh.token, signal)
-              if (!valid()) throw new Error('Connector account changed.')
-              fresh.token = token
-              await this.options.store.write(scope, fresh)
-              if (!valid()) { await this.options.store.write(scope, { revision: randomUUID(), app: fresh.app }); throw new Error('Connector account changed.') }
-            } catch { this.invalidate(scope); throw new Error('Reconnect required.') }
-          }
-          return { clientId: fresh.app.clientId, token: fresh.token }
-        })
+        const identity = await waitWithSignal(identityFor(combined), combined)
         if (!valid() || combined.aborted) throw new Error('Connector account changed.')
-        const result = await this.options.directories.run(scope, directory => (this.options.runner ?? runFeishu)({ binary: this.options.binary, directory, cwd: workspace ?? directory, args, signal: combined, identity }))
+        const result = await this.options.directories.run(scope, directory => {
+          combined.throwIfAborted()
+          if (!valid()) throw new ScheduledConnectorError('authorization-changed')
+          launched = true
+          return (this.options.runner ?? runFeishu)({ binary: this.options.binary, directory, cwd: workspace ?? directory, args, signal: combined, identity })
+        })
         if (result.isError) {
           try {
             const value: unknown = JSON.parse(result.text)
@@ -140,13 +191,14 @@ export class FeishuWorkspaceRuntime implements ConnectorRuntimePort {
           } catch { /* Preserve a CLI error without interpreting free text. */ }
         }
         return result
-      } catch { return { text: '飞书调用未完成，请检查连接状态；有副作用的操作请先核实结果。', isError: true, executionUncertain: true } }
+      } catch (error) {
+        if (launched) return { text: '飞书调用未完成，请检查连接状态；有副作用的操作请先核实结果。', isError: true, executionUncertain: true }
+        const reason = source?.aborted ? 'cancelled' : error instanceof ScheduledConnectorError ? error.reason : 'unavailable'
+        return { text: new ScheduledConnectorError(reason).message, isError: true, notExecuted: true, connectorFailure: reason,
+          scheduledReason: reason === 'unavailable' ? 'connection-unavailable' : reason === 'cancelled' ? 'cancelled' : 'scope-unverified' }
+      }
     }
-    const command: ConnectorCommandBinding = { id: 'feishu', name: '飞书', instructions: {
-      reference: 'Read official embedded Feishu CLI instructions. Start with lark-shared/SKILL.md and use lark-<product>/SKILL.md or lark-<product>/references/*.md. Use feishu_execute instead of bash; auth and identity are managed by the client.',
-      schema: 'Inspect the exact Feishu CLI command contract. Use a space-separated command path for --help, e.g. calendar +agenda, or a dotted API schema such as calendar.events.instance_view. Do not guess arguments.',
-      execute: 'Execute a Feishu business command as the connected personal user. args is argv without lark-cli. Read the relevant official reference and command schema first. Client fixes user identity and JSON output. No auth/config/profile/token/identity override flags. Execute ordinary work within the connected account without asking again in chat. Preserve any high-risk confirmation required by Feishu. Never retry uncertain writes. Preserve pagination and verify writes with a read. Granted scopes and account permissions determine availability.',
-    },
+    const command: ConnectorCommandBinding = { ...commandDefinition,
       reference: async (path, source) => {
         if (!/^lark-[a-z-]+\/(?:SKILL\.md|(?:references|routes|scenes)\/[\w/.-]+\.md)$/.test(path) || path.split('/').includes('..')) throw new Error('Invalid Feishu reference.')
         const result = await invoke(['skills', 'read', path, '--json'], undefined, source)

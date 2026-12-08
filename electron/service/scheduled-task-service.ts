@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, mentionsCountedScheduledClientImages, retiredScheduledExecutionMessage, scheduleInputSchema, scheduleTimeRequestSchema, scheduleTimeResultSchema, scheduledClientImagesMissing, type ScheduleTimeRequest, type ScheduleTimeResult } from '../../src/shared/scheduled-tasks'
 import { occurrenceId, planInputKey, employeePlanSchema, employeePlanSchemaForGoal, missingScheduledImageContract, scheduledClientImageMismatch, scheduledClientImagePlanningRule, scheduledImagePlanMissing, scheduledPlanResultSchema, dueScheduleWindow, nextScheduledAt, requestsRestrictedWindowsSchedulePath, scheduledPathDenied, scheduledWorkspaceGoal } from '../domain/scheduled-task'
 import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
@@ -19,6 +19,7 @@ import { createWorkScheduleSchema, editWorkScheduleSchema, type CreateWorkSchedu
 import { sourceFingerprint } from '../domain/scheduled-work-source'
 import type { ScheduledWorkSource } from './scheduled-work-source'
 import { parseScheduledAssessment } from '../domain/scheduled-assessment'
+import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
 import { manualExecutionConfigRestriction, manualRetryRestriction, scheduledRetryMessages, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
 
@@ -29,6 +30,10 @@ type SelectOutputDirectory = (path: string) => Promise<string | null>
 type CreationReference = { id: string; revision: number; guard?: () => void }
 type CreationDeliveryReference = CreationReference & { wechatGoal?: string }
 
+function assertConnectorAuthorization(goal: string, plan: NonNullable<ScheduledDefinition['plan']>, catalog: ScheduledConnectorCatalog): void {
+  const missing = missingScheduledConnectors(goal, plan, catalog)
+  if (missing.length) throw new AppError('INVALID_STATE', { message: `工作计划需要以下连接器，但本机未保存对应授权：${missing.join('、')}。请连接后重新确认，或修改工作计划。` })
+}
 
 function confirmedWechatIntent(goal: string, plan: NonNullable<ScheduledDefinition['plan']>): ScheduledDefinition['wechatIntent'] {
   const { intent, ambiguous } = previewScheduledWechatIntent(goal)
@@ -59,6 +64,7 @@ export interface ScheduledServiceOptions {
   /** Isolated Windows candidate only. Never sourced from schedule input. */
   nativeScriptsForNewDefinitions?: boolean
   connectorRevision?(scope: TaskOwnerScope): Promise<string | null>
+  connectorSnapshot?(scope: TaskOwnerScope, workspaceDir: string): Promise<{ revision: string | null; catalog: ScheduledConnectorCatalog }>
   now?: () => number
 }
 export class ScheduledTaskService {
@@ -224,6 +230,7 @@ export class ScheduledTaskService {
       if (goalChanged) delete item.wechatIntent
       delete item.actionGrant
       delete item.connectorRevision
+      delete item.connectorCatalog
       this.linkCreation(data, item, creation)
       return item
     })
@@ -368,7 +375,9 @@ export class ScheduledTaskService {
       scheduledAt: request.scheduledAt, timezone: request.timezone, recurrence: request.recurrence })
     const plan = source.view(template, request.taskId, requestKey)
     const wechatIntent = confirmedWechatIntent(input.goal, plan)
-    const connectorRevision = await this.options.connectorRevision?.(scope) ?? null
+    const connectorSnapshot = await this.options.connectorSnapshot?.(scope, input.workDir)
+    if (connectorSnapshot) assertConnectorAuthorization(input.goal, plan, connectorSnapshot.catalog)
+    const connectorRevision = connectorSnapshot?.revision ?? null
     const created = await this.options.repository.update(scope, data => {
       guard()
       const repeated = data.definitions.find(item => item.id === id)
@@ -379,6 +388,7 @@ export class ScheduledTaskService {
       if (input.scheduledAt <= this.now()) throw new AppError('INVALID_ARGUMENT', { message: '保存过程中执行时间已过，请重新设置时间。' })
       const definition: ScheduledDefinition = { id, revision: 1, input, plan, planInputKey: planInputKey(input), enabled: true, deleted: false,
         nextRunAt: input.scheduledAt, pausedAt: null, createdAt: this.now(), updatedAt: this.now(), connectorRevision,
+        ...(connectorSnapshot ? { connectorCatalog: connectorSnapshot.catalog } : {}),
         ...(wechatIntent ? { wechatIntent } : {}) }
       data.definitions.push(definition)
       return definition
@@ -426,7 +436,9 @@ export class ScheduledTaskService {
         snapshot.plan?.deliverables.some(file => file.artifact != null))) {
       throw new AppError('INVALID_STATE', { message: '微信定时任务仅支持本地文件工作，不启用包含外部操作或媒体生成的计划。' })
     }
-    const connectorRevision = snapshot.input.localWorkspaceIdentity ? null : await this.options.connectorRevision?.(scope) ?? null
+    const connectorSnapshot = snapshot.input.localWorkspaceIdentity ? undefined : await this.options.connectorSnapshot?.(scope, snapshot.input.workDir)
+    if (snapshot.plan && connectorSnapshot) assertConnectorAuthorization(snapshot.input.goal, snapshot.plan, connectorSnapshot.catalog)
+    const connectorRevision = snapshot.input.localWorkspaceIdentity ? null : connectorSnapshot?.revision ?? null
     this.assertScope(scope, generation)
     creation?.guard?.()
     if (snapshot.plan && snapshot.input.mode === 'general') {
@@ -465,6 +477,8 @@ export class ScheduledTaskService {
         if (nextRunAt === null || nextRunAt <= this.now()) throw new AppError('INVALID_STATE', { message: 'Unable to determine next recurring execution' })
       }
       Object.assign(item, { enabled: true, nextRunAt, pausedAt: null, revision: item.revision + 1, updatedAt: this.now(), connectorRevision })
+      if (connectorSnapshot) item.connectorCatalog = structuredClone(connectorSnapshot.catalog)
+      else delete item.connectorCatalog
       if (preparation) { preparation.stage = 'completed'; preparation.error = null; preparation.revision++; preparation.updatedAt = this.now() }
       return item
     })
@@ -596,6 +610,7 @@ export class ScheduledTaskService {
         plan: structuredClone(usesCurrentDefinition ? definition.plan! : source.plan),
         ...((usesCurrentDefinition ? definition.nativeScriptPolicy : source.nativeScriptPolicy) ? { nativeScriptPolicy: usesCurrentDefinition ? definition.nativeScriptPolicy : source.nativeScriptPolicy } : {}),
         connectorRevision: usesCurrentDefinition ? definition.connectorRevision ?? null : source.connectorRevision ?? null,
+        ...((usesCurrentDefinition ? definition.connectorCatalog : source.connectorCatalog) ? { connectorCatalog: structuredClone(usesCurrentDefinition ? definition.connectorCatalog! : source.connectorCatalog!) } : {}),
         ...((usesCurrentDefinition ? definition.wechatIntent : source.wechatIntent) ? { wechatIntent: structuredClone(usesCurrentDefinition ? definition.wechatIntent! : source.wechatIntent!) } : {}),
         manualRetry: { sourceRunId: source.id, definitionRevision: definition.revision,
           ...(rerun ? { kind: 'rerun' as const } : {}), ...(referenceAt !== undefined ? { referenceAt } : {}) },
@@ -682,6 +697,7 @@ export class ScheduledTaskService {
               input: structuredClone(item.input), plan: structuredClone(item.plan), status: missed ? 'missed' : 'pending',
               ...(!missed && item.nativeScriptPolicy ? { nativeScriptPolicy: item.nativeScriptPolicy } : {}),
               connectorRevision: item.connectorRevision ?? null,
+              ...(item.connectorCatalog ? { connectorCatalog: structuredClone(item.connectorCatalog) } : {}),
               ...(item.wechatIntent ? { wechatIntent: structuredClone(item.wechatIntent) } : {}),
               firstEligibleAt: this.now(), startDeadline: Math.min(this.now() + 3600000, scheduledAt + 86400000), startedAt: null,
               finishedAt: missed ? this.now() : null, nextRetryAt: null,

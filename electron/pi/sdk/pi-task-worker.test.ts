@@ -75,6 +75,14 @@ function context(root: string) {
 }
 
 describe('PiTaskWorker', () => {
+  it('rejects connector catalog resolution in isolated text execution', async () => {
+    assert.throws(() => new PiTaskWorker({
+      context: { ...context('workspace'), isolatedTextOnly: true, resolveConnectorBindingFor: async () => undefined },
+      getRefreshToken: () => 'mock', onAuthenticationRequired() {}, onEvent() {},
+      onApprovalRequest: async () => false,
+    }), /Isolated text execution cannot use shared sessions, connectors or attachments/)
+  })
+
   it('forwards validated approval details with the originating run identity', async () => {
     const approval = { toolName: 'mcp__playwright__browser_navigate', input: {}, registeredTool: true,
       summary: { kind: 'browser-navigate', origin: 'https://example.test' } } as const

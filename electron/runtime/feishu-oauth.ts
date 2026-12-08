@@ -13,6 +13,7 @@ export const feishuTokenSchema = z.object({
 })
 export type FeishuToken = z.infer<typeof feishuTokenSchema>
 type Payload = Record<string, unknown>
+export class FeishuAuthorizationExpired extends Error {}
 const payloadSchema = z.record(z.string(), z.unknown())
 const field = (value: Payload, name: string): string => z.string().min(1).max(16384).parse(value[name])
 const seconds = (value: unknown, fallback: number, max: number): number => typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.min(value, max) : fallback
@@ -60,7 +61,8 @@ export class FeishuOAuth {
   }
   async refresh(app: FeishuApp, previous: FeishuToken, signal: AbortSignal): Promise<FeishuToken> {
     const value = await this.post(tokenEndpoint, { grant_type: 'refresh_token', client_id: app.clientId, client_secret: app.clientSecret, refresh_token: previous.refreshToken }, signal)
-    if (value.error) throw new Error('Feishu authorization expired.')
+    if (value.error === 'invalid_grant' || value.error === 'invalid_client') throw new FeishuAuthorizationExpired('Feishu authorization expired.')
+    if (value.error) throw new Error('Feishu token refresh failed.')
     return this.token(value, previous)
   }
   async revoke(app: FeishuApp, token: FeishuToken): Promise<void> {

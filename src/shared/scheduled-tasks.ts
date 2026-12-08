@@ -5,6 +5,46 @@ import type { ScheduledCreation } from './scheduled-creation'
 import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
 import { scheduledDataRangeSchema, type ResolvedScheduledDataRange } from './scheduled-data-range'
+import { connectorIdSchema, type ConnectorId } from './connectors'
+
+export const scheduledConnectorToolSchema = z.object({
+  connectorId: connectorIdSchema,
+  kind: z.enum(['command', 'mcp']),
+  name: z.string().min(1).max(64),
+  label: z.string().min(1).max(256),
+  description: z.string().max(8000),
+  promptSnippet: z.string().max(8000),
+  parameters: z.record(z.string(), z.unknown()),
+  commandKind: z.enum(['reference', 'schema', 'execute']).optional(),
+  serverName: z.string().max(20).optional(),
+  originalToolName: z.string().max(128).optional(),
+  readOnly: z.boolean().optional(),
+}).strict().superRefine((tool, context) => {
+  if (tool.kind === 'command' && !tool.commandKind) context.addIssue({ code: 'custom', path: ['commandKind'], message: 'Missing command kind' })
+  if (tool.kind === 'mcp' && (!tool.serverName || !tool.originalToolName)) context.addIssue({ code: 'custom', path: ['serverName'], message: 'Missing MCP source identity' })
+})
+export type ScheduledConnectorTool = z.infer<typeof scheduledConnectorToolSchema>
+export const scheduledConnectorAuthorizationSchema = z.object({
+  account: z.string().regex(/^[a-f0-9]{64}$/),
+  remote: z.boolean(),
+}).strict()
+export const scheduledConnectorCatalogSchema = z.object({
+  version: z.literal(1),
+  connectors: z.array(z.object({ id: connectorIdSchema, revision: z.string().min(1).max(4096),
+    authorization: scheduledConnectorAuthorizationSchema.optional(), tools: z.array(scheduledConnectorToolSchema).max(512) }).strict()).max(9),
+}).strict().superRefine((catalog, context) => {
+  if (new Set(catalog.connectors.map(item => item.id)).size !== catalog.connectors.length) context.addIssue({ code: 'custom', path: ['connectors'], message: 'Duplicate connector' })
+  const names = new Set<string>()
+  for (const connector of catalog.connectors) for (const tool of connector.tools) {
+    if (tool.connectorId !== connector.id || names.has(tool.name)) context.addIssue({ code: 'custom', path: ['connectors'], message: 'Invalid connector tool ownership' })
+    names.add(tool.name)
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(catalog)).byteLength
+  if (bytes > 1_500_000) context.addIssue({ code: 'custom', message: 'Connector catalog exceeds the storage limit' })
+})
+export type ScheduledConnectorCatalog = z.infer<typeof scheduledConnectorCatalogSchema>
+export type ScheduledConnectorEntry = ScheduledConnectorCatalog['connectors'][number]
+export type ScheduledConnectorRevisions = Partial<Record<ConnectorId, string>>
 
 export const recurrenceSchema = z.union([
   z.object({ frequency: z.enum(['once', 'daily', 'weekly', 'monthly']), interval: z.number().int().min(1).max(365) }).strict(),
@@ -239,6 +279,7 @@ export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
 export interface ScheduledDefinition {
   nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
+  connectorCatalog?: ScheduledConnectorCatalog
   id: string; revision: number; input: ScheduleInput; plan: ScheduledWorkPlan | null
   planInputKey: string | null; enabled: boolean; deleted: boolean; nextRunAt: number | null; pausedAt?: number | null
   createdAt: number; updatedAt: number
@@ -256,6 +297,7 @@ export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
   nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
+  connectorCatalog?: ScheduledConnectorCatalog
   id: string; definitionId: string; revision: number; scheduledAt: number; taskId: string
   input: ScheduleInput; plan: ScheduledWorkPlan; status: ScheduledRunStatus
   firstEligibleAt: number; startDeadline: number; startedAt: number | null; finishedAt: number | null

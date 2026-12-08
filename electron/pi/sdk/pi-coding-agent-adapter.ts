@@ -26,7 +26,7 @@ import {
   type BashOperations,
 } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { attachConnectorTools } from './pi-connector-tools'
+import { attachConnectorTools, scheduledConnectorOperationKey } from './pi-connector-tools'
 import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 import { z } from 'zod'
@@ -891,14 +891,24 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
   const mcpExtension: ExtensionFactory = pi => {
     for (const tool of mcp.tools) {
       const promptSnippet = PLAYWRIGHT_TOOL_SNIPPETS[tool.name]
-      pi.registerTool(promptSnippet ? { ...tool, promptSnippet } : tool)
+      if (config.scheduledTools && mcp.scheduledConnectorNames?.has(tool.name)) {
+        pi.registerTool({ ...tool, ...(promptSnippet ? { promptSnippet } : {}), async execute(id, input, signal) {
+          signal?.throwIfAborted()
+          config.assertToolCurrent?.()
+          const result = await tool.execute(id, input, signal)
+          await config.reportPolicyEvent?.('scheduled_connector_outcome', { toolName: tool.name,
+            operation: scheduledConnectorOperationKey(tool.name, input), outcome: result.details.connectorFailure ?? (result.details.isError ? 'failed' : 'succeeded') })
+          return result
+        } })
+      } else pi.registerTool(promptSnippet ? { ...tool, promptSnippet } : tool)
     }
     pi.on('tool_result', async event => {
       if (!mcp.permissions.has(event.toolName)) return
       const details: unknown = event.details
       if (details && typeof details === 'object' && 'isError' in details && details.isError === true) {
         const readOnly = 'scheduledReadOnly' in details && details.scheduledReadOnly === true
-        if (config.scheduledTools && !readOnly && (mcp.scheduledConnectorExecutors?.has(event.toolName) || event.toolName.startsWith('mcp__playwright__'))) {
+        if (config.scheduledTools && !readOnly && !mcp.scheduledConnectorNames?.has(event.toolName) &&
+          (mcp.scheduledConnectorExecutors?.has(event.toolName) || event.toolName.startsWith('mcp__playwright__'))) {
           await config.reportPolicyEvent?.('scheduled_operation_failed', { toolName: event.toolName })
         }
         return { isError: true }
@@ -1542,7 +1552,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       detection => config.authorizeTool({ toolName: BROWSER_MODE_TOOL, input: { operation: 'manual-handoff', ...(detection ? { autoDetect: true } : {}) } }, detection), config.scheduledTools ? undefined : config.browserOwner,
       browserTools.has(BROWSER_SAVE_ASSETS) ? config.browserArtifactTaskId : undefined,
       config.scheduledTools || !config.toolPolicy?.unattended ? config.browserProfileScopeDir : undefined,
-      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument)
+      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
+      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor)
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
       catch (error) { await discoveredMcp.dispose(); throw error }

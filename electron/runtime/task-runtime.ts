@@ -6,6 +6,8 @@
  * 这样任务生命周期的公共约束集中在这里，具体执行方式不会反向污染调度逻辑。
  */
 import { randomUUID } from 'node:crypto'
+import { SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type ConnectorBinding } from '../domain/connectors'
+import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
 import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
 import { ToolApprovals } from './run-approvals'
@@ -95,6 +97,8 @@ export interface TaskRuntimeOptions {
   onArtifact?: ConversationExecutorOptions['onArtifact']
   beforeNodeCompletion?: ArrangementExecutionOptions['beforeNodeCompletion']
   connectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope) => Promise<import('../domain/connectors').ConnectorBinding | undefined>
+  scheduledConnectorBinding?: (owner: import('../data/scope-path').TaskOwnerScope, entry: ScheduledConnectorEntry, signal: AbortSignal) => Promise<ConnectorBinding>
+  scheduledConnectorTools?: (owner: import('../data/scope-path').TaskOwnerScope, catalog: ScheduledConnectorCatalog) => Promise<ScheduledConnectorCatalog>
   onConversationSettled?: (taskId: string, runId: string, owner: { memberId: string; enterpriseId: string }, wechat?: true) => Promise<void>
   createModelTrace?: ModelTraceFactory
   taskManager: TaskManager
@@ -154,7 +158,8 @@ export class TaskRuntime {
   private readonly scheduledScriptBackends: TaskRuntimeOptions['scheduledScriptBackends']
   private scheduledScriptFailure?: Error
   private readonly wechatOutbound: TaskRuntimeOptions['wechatOutbound']
-  private readonly connectorBinding: TaskRuntimeOptions['connectorBinding']
+  private readonly scheduledConnectorBinding: TaskRuntimeOptions['scheduledConnectorBinding']
+  private readonly scheduledConnectorTools: TaskRuntimeOptions['scheduledConnectorTools']
   private readonly authorizeModel: TaskRuntimeOptions['authorizeModel']
   private readonly taskRunStore: TaskRunStorePort | null
   private readonly getTaskWorkspaceRoot: () => string
@@ -203,7 +208,8 @@ export class TaskRuntime {
     this.beforeNodeCompletion = options.beforeNodeCompletion
     this.scheduledOperations = options.scheduledOperations
     this.wechatOutbound = options.wechatOutbound
-    this.connectorBinding = options.connectorBinding
+    this.scheduledConnectorBinding = options.scheduledConnectorBinding
+    this.scheduledConnectorTools = options.scheduledConnectorTools
     this.resolveEmployee = options.resolveEmployee
     this.authorizeModel = options.authorizeModel
     this.authorizeScheduledModel = options.authorizeScheduledModel ?? (async () => { throw new AppError('MODEL_NOT_ALLOWED') })
@@ -1082,6 +1088,7 @@ export class TaskRuntime {
     let parentCreated = false
     let arrangement: ArrangementExecutor | null = null
     let scheduledOperationDenied = false
+    const connectorFailures = new Map<string, string>()
     try {
       const grant = queued.scheduledNativeAdmission
       const backends = this.scheduledScriptBackends
@@ -1118,6 +1125,10 @@ export class TaskRuntime {
       }
       const scheduledTools = scope && origin
         ? this.scheduledOperations?.bind(scope, origin, taskId, plan.planHash) : undefined
+      const savedCatalog = scheduledTools && !origin?.localOnly ? origin?.connectorCatalog : undefined
+      const catalog = scope && savedCatalog ? (await this.scheduledConnectorTools?.(scope, savedCatalog) ?? savedCatalog) : undefined
+      const connectorEntries = new Map(catalog?.connectors.filter(entry => entry.authorization).map(entry => [entry.id, entry]))
+      const runBindings = new Map<ScheduledConnectorEntry['id'], Promise<ConnectorBinding>>()
       const wechatOutbound = scope && this.wechatOutbound && scheduledTools
         ? this.wechatOutbound(scope, queued.signal) : undefined
       arrangement = new ArrangementExecutor({
@@ -1125,11 +1136,20 @@ export class TaskRuntime {
         fullFileAccess: queued.fullFileAccess,
         scheduledTools,
         wechatOutbound,
-        resolveConnectorBinding: scheduledTools && scope && origin?.connectorRevision && !origin.localOnly && this.connectorBinding ? async () => {
-            const binding = await this.connectorBinding!(scope)
-            if (binding && binding.revision === origin.connectorRevision) return binding
-            return undefined
-          } : undefined,
+        resolveConnectorBindingFor: catalog && scope && this.scheduledConnectorBinding ? (id, signal) => {
+          const entry = connectorEntries.get(id)
+          if (!entry) return Promise.reject(new ScheduledConnectorError('authorization-changed'))
+          const cached = runBindings.get(id)
+          if (cached) return cached
+          const bounded = AbortSignal.any([AbortSignal.timeout(SCHEDULED_CONNECTOR_PREPARE_MS), ...(queued.signal ? [queued.signal] : []), ...(signal ? [signal] : [])])
+          const pending = this.scheduledConnectorBinding!(scope, entry, bounded).then(binding => {
+            bounded.throwIfAborted()
+            return binding
+          }).catch(error => { if (runBindings.get(id) === pending) runBindings.delete(id); throw error })
+          runBindings.set(id, pending)
+          return pending
+        } : undefined,
+        scheduledConnectorCatalog: catalog,
         createModelTrace: this.createModelTrace,
         scope,
         taskManager: this.taskManager,
@@ -1145,6 +1165,11 @@ export class TaskRuntime {
         },
         onEvent: event => {
           if (origin && (event.type === 'scheduled_operation_failed' || event.type === 'unknown_tool_blocked')) scheduledOperationDenied = true
+          if (origin && event.type === 'scheduled_connector_outcome' && event.data && typeof event.data === 'object') {
+            const data = event.data as { operation?: string; outcome?: string }
+            if (data.operation && data.outcome === 'succeeded') connectorFailures.delete(data.operation)
+            else if (data.operation && (data.outcome === 'unavailable' || data.outcome === 'authorization-changed')) connectorFailures.set(data.operation, data.outcome)
+          }
           return this.enqueueEvent(event)
         },
         beforeNodeCompletion: this.beforeNodeCompletion,
@@ -1190,6 +1215,9 @@ export class TaskRuntime {
           result = { ...result, status: 'interrupted', error: issue.message }
         } else if (result.status === 'completed') {
           if (issue && issue.action !== 'warn') result = { ...result, status: 'failed', error: issue.message }
+          else if (connectorFailures.size) result = { ...result, status: 'failed', error: [...connectorFailures.values()].includes('authorization-changed')
+            ? new ScheduledConnectorError('authorization-changed').message : [...connectorFailures.values()].includes('unavailable')
+              ? new ScheduledConnectorError('unavailable').message : '至少一项连接器操作未成功，请查看执行记录。' }
           else if (scheduledOperationDenied) result = { ...result, status: 'failed', error: '至少一项定时业务操作未成功，请查看执行记录。' }
         }
       }

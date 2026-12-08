@@ -19,6 +19,8 @@ export function createDefaultSharedPiSession(): SharedPiSession {
 
 export interface PiTaskWorkerContext {
   resolveConnectorBinding?: () => Promise<import('../../domain/connectors').ConnectorBinding | undefined>
+  resolveConnectorBindingFor?: PiAgentSessionConfig['resolveConnectorBindingFor']
+  scheduledConnectorCatalog?: PiAgentSessionConfig['scheduledConnectorCatalog']
   modelTrace?: PiAgentSessionConfig['modelTrace']
   taskTitle?: string
   tracePhase?: string
@@ -128,6 +130,7 @@ export class PiTaskWorker {
   constructor(options: PiTaskWorkerOptions) {
     this.context = options.context
     if (this.context.isolatedTextOnly && (options.sessionAdapter || this.context.resolveConnectorBinding ||
+        this.context.resolveConnectorBindingFor || this.context.scheduledConnectorCatalog ||
         (this.context.inputImages?.length && (!this.context.isolatedImageInput || this.context.inputImages.length !== 1 || this.context.vision !== true)))) {
       throw new Error('Isolated text execution cannot use shared sessions, connectors or attachments.')
     }
@@ -181,6 +184,8 @@ export class PiTaskWorker {
         runId: this.context.runId,
         modelId: this.context.modelId,
         connectorBinding: await this.context.resolveConnectorBinding?.(),
+        scheduledConnectorCatalog: this.context.scheduledConnectorCatalog,
+        resolveConnectorBindingFor: this.context.resolveConnectorBindingFor,
         scheduledTools: this.context.scheduledTools,
         vision: this.context.vision,
         gatewayUrl: this.context.gatewayUrl,

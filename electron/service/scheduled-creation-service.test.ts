@@ -60,7 +60,7 @@ function harness(connectorRevision?: string) {
   }
   const scopes = { currentScope: () => scope }
   const schedules = new ScheduledTaskService({ repository, scope: scopes, now: () => now, employee: async () => ({}),
-    connectorRevision: async () => connectorRevision ?? null,
+    connectorSnapshot: async () => ({ revision: connectorRevision ?? null, catalog: { version: 1, connectors: [] } }),
     authorizeModel: async modelId => { assert.equal(modelId, 'model'); return { subscriptionId: 'sub' } },
     planner: async (...args) => { plans++; return planner(...args) },
     arrangementPlanner: async () => ({ status: 'ready', kind: 'arrangement', title: 'Report', intentAnalysis: null,

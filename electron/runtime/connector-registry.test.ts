@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { ConnectorRegistry } from './connector-registry'
 import type { ConnectorRuntimePort } from '../domain/connectors'
 import type { ConnectorId } from '../../src/shared/connectors'
+import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
 
 test('registry dispatches independent providers and refreshes a deterministic aggregate revision', async () => {
   const connected = new Set<ConnectorId>(['dingtalk'])
@@ -56,4 +58,182 @@ test('aggregate MCP fetch routes credentials only to the provider owning that en
   await binding.fetch('https://github.example/mcp')
   await assert.rejects(binding.fetch('https://foreign.example/mcp'))
   assert.deepEqual(routed, ['feishu', 'dingtalk', 'github'])
+})
+
+test('scheduled connector catalog snapshots per-provider revisions and command contracts', async () => {
+  const connected = new Set<ConnectorId>(['dingtalk'])
+  const provider = (id: ConnectorId): ConnectorRuntimePort => ({
+    state: async () => ({ id, status: connected.has(id) ? 'connected' : 'disconnected' }),
+    connect: async () => { connected.add(id) }, disconnect: async () => { connected.delete(id) }, cancel() {},
+    localAuthorization: async () => connected.has(id) ? ({ revision: `${id}-revision`, account: `${id}-account`, command: { id, name: id,
+      instructions: { reference: 'ref', schema: 'schema', execute: 'exec' } } }) : undefined,
+    binding: async () => connected.has(id) ? ({ revision: `${id}-revision`, servers: [], fetch, commands: [{ id, name: id,
+      instructions: { reference: 'ref', schema: 'schema', execute: 'exec' }, reference: async () => '',
+      schema: async () => ({ text: '', isError: false }), execute: async () => ({ text: '', isError: false }) }] }) : undefined,
+  })
+  const registry = new ConnectorRegistry({ dingtalk: async () => provider('dingtalk'), feishu: async () => provider('feishu'),
+    wecom: async () => provider('wecom'), douyin: async () => provider('douyin'), tmeet: async () => provider('tmeet'),
+    qqmail: async () => provider('qqmail'), 'mail-assistant': async () => provider('mail-assistant'), kdocs: async () => provider('kdocs'), github: async () => provider('github') })
+  const scope = { enterpriseId: 'e', memberId: 'm' }
+  const first = await registry.scheduledCatalog(scope, '.')
+  assert.equal(first.revision?.length, 64)
+  assert.deepEqual(first.catalog.connectors.map(connector => connector.id), ['dingtalk'])
+  assert.deepEqual(first.catalog.connectors[0]?.tools.map(tool => tool.name), ['dingtalk_reference', 'dingtalk_schema', 'dingtalk_execute'])
+  await (await registry.provider('feishu')).connect(scope)
+  const second = await registry.scheduledCatalog(scope, '.')
+  assert.equal(second.catalog.connectors.find(connector => connector.id === 'dingtalk')?.revision, 'dingtalk-revision')
+  assert.deepEqual(second.catalog.connectors.map(connector => connector.id), ['dingtalk', 'feishu'])
+})
+
+test('scheduled snapshot reads local authorization only and cached directories are connector-scoped', async () => {
+  let bindings = 0
+  let connects = 0
+  const scope = { enterpriseId: 'e', memberId: 'm' }
+  const provider = (id: ConnectorId): ConnectorRuntimePort => ({
+    state: async () => ({ id, status: 'disconnected' }), connect: async () => { connects++ }, disconnect: async () => {}, cancel() {},
+    localAuthorization: async () => id === 'github' ? { revision: 'v1', account: 'acct', remote: true } : undefined,
+    binding: async () => { bindings++; return undefined },
+  })
+  const ids: ConnectorId[] = ['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github']
+  const registry = new ConnectorRegistry(Object.fromEntries(ids.map(id => [id, async () => provider(id)])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>)
+  const snapshot = await registry.scheduledCatalog(scope, '.')
+  assert.deepEqual(snapshot.catalog.connectors.map(entry => entry.id), ['github'])
+  assert.equal(bindings, 0)
+  assert.equal(connects, 0)
+  const entry = snapshot.catalog.connectors[0]!
+  assert.deepEqual(registry.withCachedTools(scope, snapshot.catalog).connectors[0]?.tools, [])
+  assert.equal(registry.withCachedTools({ ...scope, memberId: 'other' }, snapshot.catalog).connectors[0]?.tools.length, 0)
+  await assert.rejects(registry.scheduledBinding(scope, entry, AbortSignal.timeout(10)), error => (error as Error).message.includes('暂时不可用'))
+})
+
+test('scheduled binding waits only for the target connector recovery and is cancellable', async () => {
+  let finishRecovery!: () => void
+  const recovery = new Promise<void>(resolve => { finishRecovery = resolve })
+  let bindings = 0
+  let otherChecks = 0
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const runtime = (id: ConnectorId): ConnectorRuntimePort => ({
+    state: async () => ({ id, status: 'connected' }), connect: async () => {}, disconnect: async () => {}, cancel() {},
+    localAuthorization: async () => ({ revision: 'v1', account: `${id}-account` }),
+    pendingRecovery: id === 'github' ? () => recovery : () => { otherChecks++; return undefined },
+    binding: async () => { bindings++; return { revision: 'v1', servers: [], fetch } },
+  })
+  const ids: ConnectorId[] = ['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github']
+  const registry = new ConnectorRegistry(Object.fromEntries(ids.map(id => [id, async () => runtime(id)])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>)
+  const entry = (await registry.scheduledCatalog(owner, '.')).catalog.connectors.find(item => item.id === 'github')!
+  const controller = new AbortController()
+  const waiting = registry.scheduledBinding(owner, entry, controller.signal)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(bindings, 0)
+  assert.equal(otherChecks, 0)
+  finishRecovery()
+  const binding = await waiting
+  assert.equal(bindings, 1)
+  assert.ok(binding.scheduled)
+  await binding.scheduled.assertCurrent()
+
+  let finishBlocked!: () => void
+  const blockedRecovery = new Promise<void>(resolve => { finishBlocked = resolve })
+  const cancelRuntime = runtime('dingtalk')
+  cancelRuntime.pendingRecovery = () => blockedRecovery
+  const cancelRegistry = new ConnectorRegistry(Object.fromEntries(ids.map(id => [id, async () => id === 'dingtalk' ? cancelRuntime : runtime(id)])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>)
+  const cancelEntry = (await cancelRegistry.scheduledCatalog(owner, '.')).catalog.connectors.find(item => item.id === 'dingtalk')!
+  const cancelled = new AbortController()
+  const attempt = cancelRegistry.scheduledBinding(owner, cancelEntry, cancelled.signal)
+  cancelled.abort()
+  await assert.rejects(attempt, error => error instanceof Error && error.message.includes('已停止'))
+  finishBlocked()
+})
+
+test('remote MCP catalog cache fills on demand and then hits without another tools/list', async () => {
+  let listCalls = 0
+  let businessCalls = 0
+  const server = createServer(async (request, response) => {
+    if (request.method === 'DELETE') { response.writeHead(200).end(); return }
+    if (request.method !== 'POST') { response.writeHead(405).end(); return }
+    let body = ''
+    for await (const chunk of request) body += String(chunk)
+    const rpc = JSON.parse(body) as { id?: number; method: string }
+    if (rpc.id === undefined) { response.writeHead(202).end(); return }
+    const result = rpc.method === 'initialize' ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'test', version: '1' } }
+      : rpc.method === 'tools/list' ? (listCalls++, { tools: [{ name: 'search', inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } }] })
+        : (businessCalls++, { content: [{ type: 'text', text: 'ok' }] })
+    response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'cache-test' })
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const provider: ConnectorRuntimePort = {
+    state: async () => ({ id: 'github', status: 'connected' }), connect: async () => {}, disconnect: async () => {}, cancel() {},
+    localAuthorization: async () => ({ revision: 'v1', account: 'account', remote: true }),
+    binding: async () => ({ revision: 'v1', servers: [{ name: 'github', transport: { type: 'streamable-http', url: `http://127.0.0.1:${address.port}/mcp` }, enabledTools: ['search'] }], fetch }),
+  }
+  const unrelated = async () => ({ ...provider, localAuthorization: async () => undefined })
+  const registry = new ConnectorRegistry({ dingtalk: unrelated, feishu: unrelated, wecom: unrelated, douyin: unrelated, tmeet: unrelated,
+    qqmail: unrelated, 'mail-assistant': unrelated, kdocs: unrelated, github: async () => provider })
+  try {
+    const initial = (await registry.scheduledCatalog(owner, '.')).catalog
+    assert.equal(registry.withCachedTools(owner, initial).connectors[0]?.tools.length, 0)
+    const entry = initial.connectors[0]!
+    const runtime = attachConnectorTools({ tools: [], permissions: new Map(), dispose: async () => {} }, undefined, '.', {
+      issue: async () => undefined, submit: async (_tool, _identity, _signal, invoke) => invoke(),
+    }, undefined, initial, (id, signal) => {
+      assert.equal(id, 'github')
+      return registry.scheduledBinding(owner, entry, signal!)
+    })
+    try {
+      assert.equal(listCalls, 0, 'creating the tool runtime does not load the remote directory')
+      const discover = runtime.tools.find(tool => tool.name === 'github_discover')!
+      const call = runtime.tools.find(tool => tool.name === 'github_call')!
+      const listed = await discover.execute('discover', {}, undefined)
+      assert.equal(listed.details.isError, false)
+      const [{ tool }] = JSON.parse(listed.content[0]!.text) as Array<{ tool: string }>
+      assert.equal((await call.execute('unauthorized', { tool: 'delete_repo', args: {} }, undefined)).details.notExecuted, true)
+      assert.equal((await call.execute('invalid', { tool, args: {} }, undefined)).details.notExecuted, true)
+      assert.equal(businessCalls, 0)
+      assert.equal((await call.execute('allowed', { tool, args: { q: 'example' } }, undefined)).content[0]?.text, 'ok')
+      assert.equal(businessCalls, 1)
+      assert.equal(listCalls, 1)
+    } finally { await runtime.dispose() }
+    const binding = await registry.scheduledBinding(owner, entry, AbortSignal.timeout(5000))
+    const directory = await binding.scheduled!.directory(AbortSignal.timeout(5000))
+    assert.equal(directory[0]?.originalToolName, 'search')
+    assert.equal(listCalls, 1)
+    const warmed = registry.withCachedTools(owner, initial)
+    assert.equal(warmed.connectors[0]?.tools[0]?.name, directory[0]?.name)
+    const again = await registry.scheduledBinding(owner, entry, AbortSignal.timeout(5000))
+    assert.deepEqual(await again.scheduled!.directory(AbortSignal.timeout(5000)), directory)
+    assert.equal(listCalls, 1, 'a matching connector cache avoids a second tools/list request')
+    const otherAccount = { ...owner, memberId: 'other' }
+    assert.equal(registry.withCachedTools(otherAccount, initial).connectors[0]?.tools.length, 0)
+  } finally {
+    registry.cancel(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+test('scheduled binding rejects account, revision, and revoked authorization changes', async () => {
+  let account = 'first-account'
+  let revision = 'v1'
+  let revoked = false
+  let binds = 0
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const provider: ConnectorRuntimePort = {
+    state: async () => ({ id: 'feishu', status: 'connected' }), connect: async () => {}, disconnect: async () => {}, cancel() {},
+    localAuthorization: async () => ({ revision, account }),
+    authorizationInvalid: () => revoked,
+    binding: async () => { binds++; return { revision, servers: [], fetch } },
+  }
+  const ids: ConnectorId[] = ['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github']
+  const registry = new ConnectorRegistry(Object.fromEntries(ids.map(id => [id, async () => provider])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>)
+  const snapshot = async () => (await registry.scheduledCatalog(owner, '.')).catalog.connectors.find(item => item.id === 'feishu')!
+  const first = await snapshot()
+  account = 'second-account'
+  await assert.rejects(registry.scheduledBinding(owner, first, AbortSignal.timeout(1000)), /账号|授权|配置版本/)
+  account = 'first-account'; revision = 'v2'
+  await assert.rejects(registry.scheduledBinding(owner, first, AbortSignal.timeout(1000)), /账号|授权|配置版本/)
+  revision = 'v1'; revoked = true
+  await assert.rejects(registry.scheduledBinding(owner, first, AbortSignal.timeout(1000)), /账号|授权|配置版本/)
+  assert.equal(binds, 0)
 })

@@ -17,6 +17,18 @@ export class TimeoutError extends Error {
   }
 }
 
+/** Stop waiting without cancelling shared work owned by another caller. */
+export async function waitWithSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+  })
+  try { return await Promise.race([work, cancelled]) }
+  finally { signal.removeEventListener('abort', abort) }
+}
+
 /**
  * 等待 `work`，超过 `timeoutMs` 即以 TimeoutError 拒绝。
  *

@@ -80,6 +80,8 @@ export interface ArrangementExecutionOptions {
   scheduledTools?: import('../domain/connectors').ScheduledToolExecution
   wechatOutbound?: WechatOutboundPort
   resolveConnectorBinding?: import('../pi/sdk/pi-task-worker').PiTaskWorkerContext['resolveConnectorBinding']
+  resolveConnectorBindingFor?: import('../pi/sdk/pi-task-worker').PiTaskWorkerContext['resolveConnectorBindingFor']
+  scheduledConnectorCatalog?: import('../pi/sdk/pi-task-worker').PiTaskWorkerContext['scheduledConnectorCatalog']
   fullFileAccess?: boolean
   createModelTrace?: ModelTraceFactory
   scope: TaskOwnerScope | null
@@ -887,6 +889,8 @@ export class ArrangementExecutor {
           browserProfileScopeDir: this.options.scheduledTools && this.options.scope && !localOnly
             ? this.options.taskRunStore?.getBrowserProfileScopeDir(this.options.scope) : undefined,
           resolveConnectorBinding: this.options.resolveConnectorBinding,
+          resolveConnectorBindingFor: this.options.resolveConnectorBindingFor,
+          scheduledConnectorCatalog: this.options.scheduledConnectorCatalog,
           vision: employee.vision,
           modelTrace,
           taskTitle: plan.goal,

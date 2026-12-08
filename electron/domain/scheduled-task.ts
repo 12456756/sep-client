@@ -6,6 +6,7 @@ import type { EmployeeWorkPlan, RecurrenceRule, ScheduleInput, ScheduledClientIm
 import { cronPreview, latestCronTime } from '../../src/shared/cron-schedule'
 import { hasScheduledFullFileAccess, scheduledAssessmentItemsSchema, scheduledGeneralUnavailable, scheduledWorkSourceSchema } from '../../src/shared/scheduled-tasks'
 import { scheduledAssessmentPlanningRule } from './scheduled-assessment'
+import { ScheduledConnectorError } from './connectors'
 
 export const employeePlanSchema = z.object({
   status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().trim().min(1).max(4000),
@@ -405,6 +406,9 @@ export function scheduledWorkspaceErrorMessage(code: unknown): string | undefine
 }
 
 export function classifyScheduledError(error: unknown): ScheduledIssue {
+  if (error instanceof ScheduledConnectorError) return { code: error.reason === 'authorization-changed'
+    ? 'SCHEDULED_CONNECTOR_AUTHORIZATION_CHANGED' : error.reason === 'cancelled' ? 'SCHEDULED_CONNECTOR_CANCELLED' : 'SCHEDULED_CONNECTOR_UNAVAILABLE',
+    message: error.message, action: error.reason === 'authorization-changed' ? 'blocked' : 'fail' }
   if (error instanceof ScheduledImageContractError) return { code: 'SCHEDULED_IMAGE_CONTRACT_MISSING', message: error.message, action: 'fail' }
   if (error instanceof ScheduledDeliveryContractError) return { code: 'DELIVERY_CONTRACT_INVALID', message: error.message, action: 'fail' }
   if (error instanceof ScheduledPathDeniedError) return { ...error.issue, action: 'blocked' }

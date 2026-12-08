@@ -5,6 +5,9 @@ import type { ConnectorStore } from '../data/connector-store'
 import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
+import { ConnectorRecovery } from './connector-recovery'
+import { waitWithSignal } from '../common/with-timeout'
+import { ScheduledConnectorError } from '../domain/connectors'
 import type { ConnectorBinding, ConnectorCommandBinding, ConnectorCommandResult, ConnectorRuntimePort } from '../domain/connectors'
 import { TencentMeetingApi, MeetingApiError, meetingIdentitySchema, meetingPublicResult } from './tencent-meeting-api'
 import { meetingRequest, meetingSchema } from './tencent-meeting-command'
@@ -12,6 +15,11 @@ import { ConnectorSuccessPage } from './connector-success-page'
 
 const recordSchema = z.object({ revision: z.string(), connectedAt: z.number(), identity: meetingIdentitySchema })
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+const commandDefinition = { id: 'tmeet', name: '腾讯会议', instructions: {
+  reference: 'Read the Tencent Meeting adapter guide at tmeet/SKILL.md before invoking meeting or recording tools.',
+  schema: 'Inspect the supported CSEP Tencent Meeting adapter contract; path is tmeet, meeting, record, identity or service.method. This is not the full native CLI.',
+  execute: 'Execute a supported Tencent Meeting command as the connected user. args is [service, method, --json, JSON object]. Read reference and schema first. Never override identity. Verify concrete writes, preserve pagination and never retry uncertain writes. Only ordinary scheduled meetings are supported.',
+  } } as const
 interface Attempt { controller: AbortController; done: Promise<void>; state: ConnectorState }
 const reference = `Tencent Meeting connector (CSEP adapter of TencentCloud/tencentmeeting-cli 1.1.0).
 Read tmeet_schema with path tmeet to list supported methods, then inspect the exact service.method.
@@ -33,6 +41,7 @@ export class TencentMeetingWorkspaceRuntime implements ConnectorRuntimePort {
   private readonly versions = new Map<string, string>()
   private readonly pages = new Map<string, ConnectorSuccessPage>()
   private readonly writes = new WriteChain()
+  private readonly recovery = new ConnectorRecovery()
   private readonly api: Pick<TencentMeetingApi, 'login' | 'refresh' | 'execute'>
   constructor(private readonly options: {
     store: ConnectorStore
@@ -120,22 +129,60 @@ export class TencentMeetingWorkspaceRuntime implements ConnectorRuntimePort {
     for (const page of this.pages.values()) page.close()
     this.attempts.clear(); this.leases.clear(); this.versions.clear(); this.pages.clear()
   }
-  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
-    if ((await this.state(scope)).status !== 'connected') return undefined
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.read(scope)
+    return record && this.current(scope) ? { revision: record.revision, account: JSON.stringify([record.identity.sdkId, record.identity.openId]), command: commandDefinition } : undefined
+  }
+  authorizationInvalid(scope: TaskOwnerScope, revision: string): boolean {
+    const version = this.versions.get(key(scope))
+    return !this.attempts.has(key(scope)) && !!version && version !== revision
+  }
+  pendingRecovery(scope: TaskOwnerScope): Promise<unknown> | undefined { return this.recovery.pending(key(scope)) }
+  async binding(scope: TaskOwnerScope, preparation?: AbortSignal): Promise<ConnectorBinding | undefined> {
+    if (!this.current(scope) || this.attempts.has(key(scope))) return undefined
     const record = await this.read(scope)
     if (!record || !this.current(scope) || this.attempts.has(key(scope))) return undefined
+    if (Math.max(record.identity.expiresAt, record.identity.refreshExpiresAt) <= Date.now()) {
+      if (preparation) throw new ScheduledConnectorError('authorization-changed')
+      return undefined
+    }
     if (!this.versions.has(key(scope))) this.versions.set(key(scope), record.revision)
     if (this.versions.get(key(scope)) !== record.revision) return undefined
     let lease = this.leases.get(key(scope))
     if (!lease) { lease = new AbortController(); this.leases.set(key(scope), lease) }
     const signal = lease.signal
     const valid = (): boolean => !signal.aborted && this.current(scope) && this.versions.get(key(scope)) === record.revision
+    const identityFor = (source: AbortSignal) => this.writes.run(key(scope), async () => {
+      source.throwIfAborted()
+      const fresh = await this.read(scope)
+      if (!valid() || !fresh || fresh.revision !== record.revision) throw new ScheduledConnectorError('authorization-changed')
+      source.throwIfAborted()
+      if (fresh.identity.expiresAt > Date.now() + 60000) return fresh.identity
+      if (fresh.identity.refreshExpiresAt <= Date.now()) {
+        if (fresh.identity.expiresAt > Date.now()) return fresh.identity
+        this.invalidate(scope)
+        throw new ScheduledConnectorError('authorization-changed')
+      }
+      return this.recovery.track(key(scope), async () => {
+        let identity
+        try { identity = await this.api.refresh(fresh.identity, signal) }
+        catch (error) {
+          if (valid() && error instanceof MeetingApiError && (error.status === 401 || error.code === 200190303)) {
+            this.invalidate(scope)
+            throw new ScheduledConnectorError('authorization-changed')
+          }
+          throw error
+        }
+        if (!valid()) throw new ScheduledConnectorError('authorization-changed')
+        await this.options.store.write(scope, { ...fresh, identity })
+        if (!valid()) { await this.options.store.write(scope, null); throw new ScheduledConnectorError('authorization-changed') }
+        return identity
+      })
+    })
+    if (preparation) await waitWithSignal(identityFor(preparation), preparation)
     const command: ConnectorCommandBinding = {
-      id: 'tmeet', name: '腾讯会议', instructions: {
-        reference: 'Read the Tencent Meeting adapter guide at tmeet/SKILL.md before invoking meeting or recording tools.',
-        schema: 'Inspect the supported CSEP Tencent Meeting adapter contract; path is tmeet, meeting, record, identity or service.method. This is not the full native CLI.',
-        execute: 'Execute a supported Tencent Meeting command as the connected user. args is [service, method, --json, JSON object]. Read reference and schema first. Never override identity. Verify concrete writes, preserve pagination and never retry uncertain writes. Only ordinary scheduled meetings are supported.',
-      },
+      ...commandDefinition,
       reference: async path => {
         if (path !== 'tmeet/SKILL.md') throw new Error('Invalid Tencent Meeting reference.')
         return reference
@@ -147,22 +194,7 @@ export class TencentMeetingWorkspaceRuntime implements ConnectorRuntimePort {
         const mutating = args[0] === 'meeting' && ['create', 'update', 'cancel'].includes(args[1])
         let launched = false
         try {
-          const identity = await this.writes.run(key(scope), async () => {
-            if (!valid() || combined.aborted) throw new Error('Connector account changed.')
-            const fresh = await this.read(scope)
-            if (!fresh || fresh.revision !== record.revision) throw new Error('Connector account changed.')
-            if (fresh.identity.expiresAt <= Date.now() + 60000) {
-              if (fresh.identity.refreshExpiresAt <= Date.now()) { this.invalidate(scope); throw new Error('Reconnect required.') }
-              try {
-                const identity = await this.api.refresh(fresh.identity, signal)
-                if (!valid()) throw new Error('Connector account changed.')
-                await this.options.store.write(scope, { ...fresh, identity })
-                if (!valid()) { await this.options.store.write(scope, null); throw new Error('Connector account changed.') }
-                return identity
-              } catch { this.invalidate(scope); throw new Error('Reconnect required.') }
-            }
-            return fresh.identity
-          })
+          const identity = await waitWithSignal(identityFor(combined), combined)
           if (!valid() || combined.aborted) throw new Error('Connector account changed.')
           if (args[0] === 'meeting' && ['update', 'cancel'].includes(args[1])) {
             const meetingId = request.path.split('/')[3]
@@ -177,6 +209,11 @@ export class TencentMeetingWorkspaceRuntime implements ConnectorRuntimePort {
           return { text: meetingPublicResult(result, identity), isError: false }
         } catch (error) {
           if (error instanceof MeetingApiError && error.code === 200190303 && valid()) this.invalidate(scope)
+          if (!launched && (combined.aborted || error instanceof ScheduledConnectorError)) {
+            const reason = source?.aborted ? 'cancelled' : 'authorization-changed'
+            return { text: new ScheduledConnectorError(reason).message, isError: true, notExecuted: true, connectorFailure: reason,
+              scheduledReason: reason === 'cancelled' ? 'cancelled' : 'scope-unverified' }
+          }
           const uncertain = launched && mutating && (!(error instanceof MeetingApiError) || error.status === 408 || error.status >= 500)
           return { text: error instanceof MeetingApiError ? error.message : '腾讯会议调用未完成，请检查连接状态；修改操作请先查询结果。', isError: true, ...(uncertain ? { executionUncertain: true } : {}) }
         }

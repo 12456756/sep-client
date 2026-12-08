@@ -7,6 +7,24 @@ export class ConnectorInputError extends Error {
   constructor(message: string) { super(message); this.name = 'ConnectorInputError' }
 }
 
+export type ScheduledConnectorFailure = 'unavailable' | 'authorization-changed' | 'cancelled'
+export const SCHEDULED_CONNECTOR_PREPARE_MS = 5_000
+export class ScheduledConnectorError extends ConnectorInputError {
+  constructor(readonly reason: ScheduledConnectorFailure) {
+    super({ unavailable: '连接器暂时不可用，本次未执行，可稍后重试。',
+      'authorization-changed': '连接器账号、授权或配置版本已变化，版本不匹配或缺少可信快照；本次未执行，请重新确认定时任务。',
+      cancelled: '本次定时任务已停止，未调用连接器。' }[reason])
+  }
+}
+
+export interface LocalConnectorAuthorization {
+  revision: string
+  /** Provider identity when known; otherwise the persisted authorization generation identifies the account. */
+  account?: string
+  command?: Pick<ConnectorCommandBinding, 'id' | 'name' | 'instructions'>
+  remote?: true
+}
+
 export interface ConnectorBinding {
   revision: string
   servers: readonly { name: string; transport: { type: 'streamable-http'; url: string }; enabledTools: string[] }[]
@@ -14,6 +32,14 @@ export interface ConnectorBinding {
   remoteDeliveryReceipts?: Readonly<Record<string, Readonly<Record<string, (input: unknown, result: unknown) => ScheduledDeliveryReceipt | undefined>>>>
   fetch: typeof fetch
   commands?: readonly ConnectorCommandBinding[]
+  scheduled?: {
+    assertCurrent(): Promise<void>
+    directory(signal: AbortSignal): Promise<import('../../src/shared/scheduled-tasks').ScheduledConnectorTool[]>
+  }
+}
+export interface ConnectorCatalogSnapshot {
+  revision: string | null
+  catalog: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog
 }
 export interface ConnectorCommandBinding {
   id: ConnectorId
@@ -50,6 +76,7 @@ export type BindScheduledTools = (scope: TaskOwnerScope, origin: import('../../s
 export type ConnectorCommandDecision = { kind: 'read' } | { kind: 'approval'; summary: ToolApprovalSummary }
 export interface ConnectorCommandResult {
   text: string; isError: boolean; executionUncertain?: true; notExecuted?: true
+  connectorFailure?: ScheduledConnectorFailure
   cloudDocument?: import('../../src/shared/cloud-document-result').CloudDocumentResult
   scheduledReason?: import('../../src/shared/scheduled-tasks').ScheduledOperation['reason']
   delivery?: ScheduledDeliveryReceipt
@@ -58,12 +85,21 @@ export interface ConnectorCommandResult {
 export interface ConnectorRegistryPort {
   provider(id: ConnectorId): Promise<ConnectorRuntimePort>
   binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined>
+  bindingFor(id: ConnectorId, scope: TaskOwnerScope): Promise<ConnectorBinding | undefined>
+  scheduledCatalog(scope: TaskOwnerScope, workspaceDir: string): Promise<ConnectorCatalogSnapshot>
+  scheduledBinding?(scope: TaskOwnerScope, entry: import('../../src/shared/scheduled-tasks').ScheduledConnectorEntry, signal: AbortSignal): Promise<ConnectorBinding>
+  withCachedTools?(scope: TaskOwnerScope, catalog: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog): import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog
+  warmCatalog?(id: ConnectorId, scope: TaskOwnerScope): void
   cancel(): void
 }
 export interface ConnectorRuntimePort {
   state(scope: TaskOwnerScope): Promise<ConnectorState>
   connect(scope: TaskOwnerScope, credentials?: ConnectorCredentials): Promise<void>
   disconnect(scope: TaskOwnerScope): Promise<void>
-  binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined>
+  binding(scope: TaskOwnerScope, preparation?: AbortSignal): Promise<ConnectorBinding | undefined>
+  localAuthorization?(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined>
+  /** Existing non-interactive work only. Never starts a connection or waits for OAuth/QR input. */
+  pendingRecovery?(scope: TaskOwnerScope, remote?: boolean): Promise<unknown> | undefined
+  authorizationInvalid?(scope: TaskOwnerScope, revision: string, remote?: boolean): boolean
   cancel(): void
 }
