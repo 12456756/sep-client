@@ -997,8 +997,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         }
         return result;
       }, 'workRetry', quiet);
-      if ([source, work].some(item => item?.scheduledOrigin && item.status === 'completed')) {
-        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？原记录和定时安排不变，原任务中的发送或写入操作可能再次发生。',
+      if (source?.scheduledOrigin || work?.scheduledOrigin) {
+        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？相对日期按本次提交时间计算，原记录和定时安排不变。原任务中的发送或写入操作可能再次发生。',
           actionLabel: '重新执行', busyLabel: '正在提交',
           onConfirm: async () => ({ success: notice.isCurrent() && await submit(true) }) });
       } else {

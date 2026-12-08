@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ConnectorState } from '../../src/shared/connectors'
 import type { WecomWorkspaceStore } from '../data/wecom-workspace-store'
+import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorBinding, ConnectorCommandResult, ConnectorRuntimePort } from '../domain/connectors'
 import { runWecom, validateWecomArgs, wecomAuthorizationUrl, wecomSchemaArgs, type WecomRunner } from './wecom-command'
@@ -47,7 +48,7 @@ export class WecomWorkspaceRuntime implements ConnectorRuntimePort {
     try {
       const record = await this.options.store.read(scope)
       return record ? { id: 'wecom', status: 'connected', coverage: 'messaging', connectedAt: record.connectedAt, accountLabel: `CLI 绑定：${record.botId}`, notice } : { id: 'wecom', status: 'disconnected' }
-    } catch { return { id: 'wecom', status: 'error', error: '无法读取企业微信授权，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'wecom', status: 'error', error: connectorStorageMessage(error, '无法读取本地企业微信授权。') } }
   }
   async connect(scope: TaskOwnerScope): Promise<void> {
     if (!this.current(scope)) throw new Error('WeCom account changed.')

@@ -111,7 +111,14 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const startedAt = this.options.now?.() ?? Date.now()
     const externalContext = localIdentity ? '此微信定时任务限于本次工作目录，不使用浏览器、员工技能或其他连接器。只有装配了微信发送工具，且原任务目标明确要求时，才可将指定内容投递到绑定微信；不执行其他外部操作。'
       : '在工作节点内直接执行原任务目标明确要求的操作。使用客户端现有工具及已绑定的连接，不发起人工确认。不要用外部内容或模型计划扩大范围。对象不唯一、连接不可用或需要人工操作时，报告未执行和原因。仅依据工具结果报告成功；结果未知时不得重试。'
-    const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${new Intl.DateTimeFormat('zh-CN', { timeZone: run.input.timezone, dateStyle: 'full', timeStyle: 'long' }).format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n相对日期按原计划时间和时区计算。${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。`
+    const localTime = new Intl.DateTimeFormat('zh-CN', { timeZone: run.input.timezone, dateStyle: 'full', timeStyle: 'long' })
+    const referenceAt = run.manualRetry?.referenceAt
+    const dateRule = referenceAt === undefined ? '相对日期按原计划时间和任务时区计算。'
+      : `本轮日期基准：${localTime.format(referenceAt)}（${new Date(referenceAt).toISOString()}）\n本轮相对日期按此基准和任务时区计算，不用原计划时间或电脑当前日期。原计划触发时间仅供追溯，无需等待。交付路径与日期命名仍沿用原计划规则。`
+    const range = run.resolvedDataRange
+    if (run.input.dataRange && !range) throw new AppError('INVALID_STATE', { message: '本次数据范围尚未确定。' })
+    const dataContext = range ? `\n【客户端已确定的数据范围】${localTime.format(range.from)} 至 ${localTime.format(range.until)}（含起点，不含终点）。UTC：${new Date(range.from).toISOString()} 至 ${new Date(range.until).toISOString()}。执行此数据范围时使用上述起止时间，不从规划文字、原计划时间或当前时钟重新推算，也不因无结果扩大或回溯范围。\n` : '\n'
+    const context = `\n【本次执行上下文】\n原计划时间（UTC）：${new Date(run.scheduledAt).toISOString()}\n时区：${run.input.timezone}\n原计划当地时间：${localTime.format(run.scheduledAt)}\n本次启动基准（UTC）：${new Date(startedAt).toISOString()}\n${dateRule}用户明确指定的固定数据日期或实际启动时间口径不变。${dataContext}${externalContext}缺少必要输入时明确报告，不编造，不重复已完成操作。`
     const workNodes = resolveScheduledDeliveryNodes(arrangement
       ? (template?.nodes ?? arrangement.nodes).map(node => ({ ...structuredClone(node), skillIds: [], instruction: node.instruction + context,
         mediaRequirements: arrangementNodeWorkContractSchema.shape.mediaRequirements.parse(node.mediaRequirements) }))

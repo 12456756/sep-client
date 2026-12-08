@@ -1,8 +1,10 @@
 import { gitHubCredentialsSchema, qqMailCredentialsSchema, type ConnectorId, type ConnectorState, type GitHubCredentials, type QQMailCredentials } from '../../src/shared/connectors'
+import { MAIL_ASSISTANT_INVALID, mailAssistantCredentialsSchema, type MailAssistantCredentials } from '../../src/shared/mail-assistant'
 import { ConnectorInputError } from '../domain/connectors'
 import type { ConnectorBinding, ConnectorRegistryPort } from '../domain/connectors'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { appError } from '../errors/app-error'
+import { resolveDouyinShortLink } from '../runtime/douyin-share-link'
 import { requireScope, type ScopeSource } from './scope-guard'
 
 export class ConnectorService {
@@ -11,10 +13,21 @@ export class ConnectorService {
   async connect(id: ConnectorId): Promise<void> {
     const owner = requireScope(this.scope)
     if (id === 'github') throw appError('INVALID_ARGUMENT', { message: '请填写 GitHub 个人访问令牌后连接。' })
+    if (id === 'mail-assistant') throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
     try { await (await (await this.runtime()).provider(id)).connect(owner) }
     catch { throw appError('INVALID_ARGUMENT', { message: '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
   }
   async disconnect(id: ConnectorId): Promise<void> { const owner = requireScope(this.scope); await (await (await this.runtime()).provider(id)).disconnect(owner) }
+  async resolveDouyinShare(url: string): Promise<{ id: string }> {
+    const owner = requireScope(this.scope)
+    const id = await resolveDouyinShortLink(url).catch(() => {
+      throw appError('NETWORK_ERROR', { message: '暂时无法连接抖音解析短链，请检查网络后重试。' })
+    })
+    const current = requireScope(this.scope)
+    if (current.enterpriseId !== owner.enterpriseId || current.memberId !== owner.memberId) throw appError('AUTH_REQUIRED')
+    if (!id) throw appError('INVALID_ARGUMENT', { message: '未能从短链识别抖音作品。请重新复制该作品的分享文案，或稍后重试。' })
+    return { id }
+  }
   async connectQQMail(credentials: QQMailCredentials): Promise<void> {
     const owner = requireScope(this.scope)
     const parsed = qqMailCredentialsSchema.safeParse(credentials)
@@ -23,6 +36,13 @@ export class ConnectorService {
     catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '无法保存邮箱连接，请检查系统安全存储后重试。' }) }
   }
   async binding(owner: TaskOwnerScope): Promise<ConnectorBinding | undefined> { return (await this.runtime()).binding(owner) }
+  async connectMailAssistant(credentials: MailAssistantCredentials): Promise<void> {
+    const owner = requireScope(this.scope)
+    const parsed = mailAssistantCredentialsSchema.safeParse(credentials)
+    if (!parsed.success) throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
+    try { await (await (await this.runtime()).provider('mail-assistant')).connect(owner, parsed.data) }
+    catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '邮件助手连接失败，请联系平台管理员。' }) }
+  }
   async connectGitHub(credentials: GitHubCredentials): Promise<void> {
     const owner = requireScope(this.scope)
     const parsed = gitHubCredentialsSchema.safeParse(credentials)

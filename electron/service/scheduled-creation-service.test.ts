@@ -385,11 +385,13 @@ test('a conversation schedule is not saved or enabled before approval, and a rep
   h.setInterpret(async input => {
     assert.equal(input.fromConversation, true)
     assert.equal(input.messages[0].receivedAt, receivedAt)
-    return interpretation
+    return { ...interpretation, task: { ...interpretation.task,
+      dataRange: { kind: 'rolling', hours: 24, basis: 'reference' } } }
   })
   const review = { signal: new AbortController().signal, receivedAt, approve: async (input: import('../../src/shared/scheduled-tasks').ScheduleInput) => {
     approvals++
     assert.equal(input.scheduledAt, Date.parse('2026-10-21T09:00:00Z'))
+    assert.deepEqual(input.dataRange, { kind: 'rolling', hours: 24, basis: 'reference' })
     assert.equal(h.data.definitions.length, 0)
     assert.equal(h.plans, 0)
     return true
@@ -398,6 +400,7 @@ test('a conversation schedule is not saved or enabled before approval, and a rep
     const receipt = await h.creation.submitConversation(request, review)
     assert.equal(receipt.status, 'created')
     assert.equal(h.data.definitions[0].enabled, true)
+    assert.deepEqual(h.data.definitions[0].input.dataRange, { kind: 'rolling', hours: 24, basis: 'reference' })
     assert.equal(h.launches, 0)
     const reopened = h.make()
     try { assert.deepEqual(await reopened.submitConversation(request, review), receipt) } finally { reopened.stop() }

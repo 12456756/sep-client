@@ -4,6 +4,7 @@ import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
 import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
+import { scheduledDataRangeSchema, type ResolvedScheduledDataRange } from './scheduled-data-range'
 
 export const recurrenceSchema = z.union([
   z.object({ frequency: z.enum(['once', 'daily', 'weekly', 'monthly']), interval: z.number().int().min(1).max(365) }).strict(),
@@ -126,6 +127,7 @@ export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): b
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
+  dataRange: scheduledDataRangeSchema.optional(),
   clientImages: scheduledClientImagesSchema.optional(),
   workDir: z.string().trim().min(1).max(1024).refine(value => /^(?:[A-Za-z]:[\\/]|\/|\\\\[^\\]+\\[^\\]+)/.test(value), '请选择绝对工作目录'),
   outputDirectory: z.object({ path: z.string().trim().min(1).max(1024), identity: z.string().max(120).optional(),
@@ -246,7 +248,7 @@ export interface ScheduledAttempt {
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
 export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive(),
-  kind: z.literal('rerun').optional() }).strict()
+  kind: z.literal('rerun').optional(), referenceAt: z.number().int().min(0).max(8640000000000000).optional() }).strict()
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
@@ -257,6 +259,7 @@ export interface ScheduledOccurrence {
   nextRetryAt: number | null; error: ScheduledIssue | null; attempts: ScheduledAttempt[]
   stopReason: 'cancelled' | 'timed_out' | null
   manualRetry?: z.infer<typeof scheduledManualRetrySchema>
+  resolvedDataRange?: ResolvedScheduledDataRange
   actionGrant?: ScheduledActionGrant
   actionResults?: ScheduledActionResult[]
   operations?: ScheduledOperation[]

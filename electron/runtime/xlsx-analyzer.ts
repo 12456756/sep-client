@@ -22,12 +22,12 @@ function columnName(number: number): string {
   while (number) { number--; name = String.fromCharCode(65 + number % 26) + name; number = Math.floor(number / 26) }
   return name
 }
-function parseRange(range: string) {
+function parseRange(range: string, invalid: XlsxFailure = 'XLSX_INVALID_REQUEST') {
   const match = /^([A-Z]{1,3})([1-9][0-9]*):([A-Z]{1,3})([1-9][0-9]*)$/.exec(range)
-  if (!match) fail('XLSX_INVALID_REQUEST')
+  if (!match) fail(invalid)
   const [, left, top, right, bottom] = match
   const c1 = columnNumber(left), c2 = columnNumber(right), r1 = Number(top), r2 = Number(bottom)
-  if (c1 > c2 || c2 > 16_384 || r1 > r2 || r2 > 1_048_576) fail('XLSX_INVALID_REQUEST')
+  if (c1 > c2 || c2 > 16_384 || r1 > r2 || r2 > 1_048_576) fail(invalid)
   return { c1, c2, r1, r2, rows: r2 - r1 + 1, cells: (c2 - c1 + 1) * (r2 - r1 + 1) }
 }
 
@@ -64,14 +64,15 @@ function sample(address: string, result: ReadCell): XlsxSample {
 
 function size(value: unknown): number { return Buffer.byteLength(JSON.stringify(value)) }
 
-function inspect(sheets: Worksheet[]): XlsxResult {
+function inspect(sheets: Worksheet[], mergeRanges: ReadonlyMap<string, readonly string[]>): XlsxResult {
   let scanned = 0
   const result: Extract<XlsxResult, { operation: 'xlsx_inspect' }> = {
     operation: 'xlsx_inspect', visibleSheets: sheets.length, omittedSheets: Math.max(0, sheets.length - 16), sheets: [],
   }
   for (const sheet of sheets.slice(0, 16)) {
     let top = Infinity, bottom = 0, left = Infinity, right = 0
-    const info: (typeof result.sheets)[number] = { name: sheet.name, nonEmptyRows: 0, usedRange: null, samples: [], sampleClipped: false }
+    const info: (typeof result.sheets)[number] = { name: sheet.name, nonEmptyRows: 0, usedRange: null, samples: [], sampleClipped: false,
+      verticalMergedRanges: verticalMerges(mergeRanges.get(sheet.name) ?? []).length }
     sheet.eachRow(row => {
       let used = false
       row.eachCell((cell, col) => {
@@ -100,7 +101,8 @@ function inspect(sheets: Worksheet[]): XlsxResult {
   return result
 }
 
-function matches(actual: XlsxScalar, expected: XlsxScalar, op: typeof import('../domain/xlsx-analysis').xlsxComparisons[number]): boolean {
+function matches(cell: Extract<ReadCell, { state: 'value' }>, expected: XlsxScalar, op: typeof import('../domain/xlsx-analysis').xlsxComparisons[number]): boolean {
+  const actual = typeof expected === 'number' ? cell.number ?? cell.value : cell.value
   if (op === 'eq') return actual === expected
   if (op === 'ne') return actual !== expected
   if (typeof actual !== 'number' || typeof expected !== 'number') return false
@@ -118,7 +120,26 @@ function add(a: number, b: number): number {
   return result
 }
 
-function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: Extract<XlsxQuery, { operation: 'xlsx_analyze' }>): XlsxResult {
+function verticalMerges(refs: readonly string[]) {
+  return refs.map(ref => parseRange(ref.includes(':') ? ref : `${ref}:${ref}`, 'XLSX_PARSE_FAILED'))
+    .filter(({ c1, c2, r1, r2 }) => c1 === c2 && r1 < r2)
+}
+
+function mergedKeyAnchors(refs: readonly string[], range: ReturnType<typeof parseRange>, keys: readonly number[]) {
+  const anchors = new Map<number, Map<number, number>>()
+  for (const merge of verticalMerges(refs)) {
+    if (!keys.includes(merge.c1) || merge.r2 < range.r1 || merge.r1 >= range.r2) continue
+    const rows = anchors.get(merge.c1) ?? new Map<number, number>()
+    anchors.set(merge.c1, rows)
+    for (let row = Math.max(range.r1, merge.r1); row <= Math.min(range.r2, merge.r2); row++) {
+      if (rows.has(row)) fail('XLSX_PARSE_FAILED')
+      rows.set(row, merge.r1)
+    }
+  }
+  return anchors
+}
+
+function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: Extract<XlsxQuery, { operation: 'xlsx_analyze' }>, mergeRanges: readonly string[]): XlsxResult {
   const { kind } = query
   const columns = query.columns ?? []
   if ((kind === 'count' ? columns.length !== 0 : !columns.length) || new Set(columns).size !== columns.length ||
@@ -129,18 +150,24 @@ function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: 
     return number
   }
   const keys = columns.map(inRange)
+  const anchors = query.fillMergedKeys ? mergedKeyAnchors(mergeRanges, range, keys) : undefined
   const valueCol = query.valueColumn ? inRange(query.valueColumn) : 0
   const filters = (query.filters ?? []).map(filter => ({ ...filter, index: inRange(filter.column) }))
   if (filters.some(filter => !['eq', 'ne'].includes(filter.op) && typeof filter.value !== 'number')) fail('XLSX_INVALID_REQUEST')
   const result: Extract<XlsxResult, { operation: 'xlsx_analyze' }> = {
     operation: query.operation, sheet: query.sheet, range: query.range, kind, scannedRows: range.rows,
     emptyRows: 0, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 0, includedRows: 0, excludedKeyRows: 0, excludedValueRows: 0,
+    hiddenRows: 0, skippedHiddenRows: 0, filledMergedKeyRows: 0,
   }
   const missing = columns.map(column => ({ column, blank: 0, error: 0, uncachedFormula: 0 }))
   const groups = new Map<string, { key: XlsxScalar[]; count: number; sum: number }>()
   let groupKeySize = 0, total = 0, missingRows = 0
   for (let r = range.r1; r <= range.r2; r++) {
     const row = sheet.findRow(r)
+    if (row?.hidden) {
+      result.hiddenRows++
+      if (query.visibleRowsOnly) { result.skippedHiddenRows++; continue }
+    }
     const get = (c: number) => readCell(row?.findCell(c))
     let nonEmpty = false
     for (let c = range.c1; row && c <= range.c2; c++) {
@@ -149,9 +176,18 @@ function analyze(sheet: Worksheet, range: ReturnType<typeof parseRange>, query: 
     if (!nonEmpty) { result.emptyRows++; continue }
     const tested = filters.map(filter => ({ filter, actual: get(filter.index) }))
     if (tested.some(({ actual }) => actual.state !== 'value')) { result.unavailableFilterRows++; continue }
-    if (tested.some(({ actual, filter }) => actual.state === 'value' && !matches(actual.value, filter.value, filter.op))) { result.filteredRows++; continue }
+    if (tested.some(({ actual, filter }) => actual.state === 'value' && !matches(actual, filter.value, filter.op))) { result.filteredRows++; continue }
     result.matchedRows++
-    const selected = keys.map(get)
+    let filledMergedKey = false
+    const selected = keys.map(column => {
+      const cell = get(column)
+      const anchorRow = anchors?.get(column)?.get(r)
+      if (cell.state !== 'blank' || anchorRow === undefined || anchorRow === r) return cell
+      const anchor = readCell(sheet.findRow(anchorRow)?.findCell(column))
+      filledMergedKey ||= anchor.state === 'value'
+      return anchor
+    })
+    if (filledMergedKey) result.filledMergedKeyRows++
     if (kind === 'missing') {
       if (selected.some(cell => cell.state !== 'value')) missingRows++
       selected.forEach(({ state }, index) => {
@@ -239,15 +275,19 @@ export async function queryXlsx(bytes: Uint8Array, query: XlsxQuery): Promise<Xl
   if (!bytes.length || bytes.length > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) fail('XLSX_BUDGET_EXCEEDED')
   const range = query.operation === 'xlsx_inspect' ? undefined : parseRange(query.range)
   if (range && (range.rows > MAX_ROWS || range.cells > (query.operation === 'xlsx_read_range' ? MAX_SAMPLE_CELLS : MAX_SCAN))) fail('XLSX_BUDGET_EXCEEDED')
-  let workbook: Awaited<ReturnType<typeof loadXlsxWorkbook>>['workbook']
+  let parsed: Awaited<ReturnType<typeof loadXlsxWorkbook>>
   try {
-    ;({ workbook } = await loadXlsxWorkbook(boundedArchive(bytes), { ignoreNodes: ['mergeCells', 'drawing', 'conditionalFormatting', 'extLst'] }))
+    const readMergeRanges = query.operation === 'xlsx_inspect' || (query.operation === 'xlsx_analyze' && !!query.fillMergedKeys)
+    const ignoreNodes = ['drawing', 'conditionalFormatting', 'extLst']
+    if (!readMergeRanges) ignoreNodes.push('mergeCells')
+    parsed = await loadXlsxWorkbook(boundedArchive(bytes), { ignoreNodes }, readMergeRanges)
   } catch (error) { if (error instanceof XlsxAnalysisError) throw error; fail('XLSX_PARSE_FAILED') }
+  const { workbook, mergeRanges } = parsed
   const sheets = workbook.worksheets.filter(sheet => sheet.state === 'visible')
-  if (query.operation === 'xlsx_inspect') return inspect(sheets)
+  if (query.operation === 'xlsx_inspect') return inspect(sheets, mergeRanges)
   const sheet = sheets.find(sheet => sheet.name === query.sheet)
   if (!sheet) fail('XLSX_SHEET_NOT_AVAILABLE')
-  if (query.operation === 'xlsx_analyze') return analyze(sheet, range!, query)
+  if (query.operation === 'xlsx_analyze') return analyze(sheet, range!, query, mergeRanges.get(sheet.name) ?? [])
   const cells: XlsxSample[] = []
   const { r1, r2, c1, c2 } = range!
   for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {

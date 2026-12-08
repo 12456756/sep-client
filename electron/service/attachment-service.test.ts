@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
+import { PDFDocument } from 'pdf-lib'
 import { AttachmentStore } from '../data/attachment-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AttachmentService } from './attachment-service'
@@ -13,6 +14,44 @@ import { prepareConversationAttachments } from '../runtime/conversation-attachme
 const ownerA: TaskOwnerScope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
 const ownerB: TaskOwnerScope = { memberId: 'member-b', enterpriseId: 'enterprise-a' }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')
+
+test('PDF page viewing is limited to authorized attachments and vision models', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-attachment-pdf-page-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const pdf = await PDFDocument.create()
+  pdf.addPage()
+  const original = await pdf.save()
+  const source = join(root, 'report.pdf')
+  await writeFile(source, original)
+  let owner = ownerA
+  let canRead = true
+  let afterRender: () => void = () => undefined
+  const service = new AttachmentService(new AttachmentStore(root), () => owner, undefined, async (bytes, page) => {
+    assert.deepEqual(new Uint8Array(bytes), original)
+    afterRender()
+    return { page, pageCount: 1, width: 300, height: 400, text: '', textTruncated: false, bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }
+  })
+  const taskId = 'pdf-page-task'
+  const { sessionId } = await service.beginSession({ kind: 'conversation', taskId })
+  const [{ item: { attachmentId, sha256 } }] = await service.importFiles(sessionId, 'pdf-pick', [source])
+  const ref = { attachmentId, sha256 }
+  await service.claimTask(sessionId, taskId, [ref])
+  await writeFile(source, 'changed original')
+  const input = { store: service, scope: ownerA, taskId, messages: [], canRead: () => canRead,
+    current: await service.describeTaskInputs(ownerA, taskId, [ref]), assertActive: (signal?: AbortSignal) => signal?.throwIfAborted() }
+  const textOnly = (await prepareConversationAttachments({ ...input, allowsImages: false })).reader!
+  assert.equal(textOnly.pdfPage, undefined)
+  assert.equal(textOnly.list(0).files[0].pdfVisual, undefined)
+  const vision = (await prepareConversationAttachments({ ...input, allowsImages: true })).reader!
+  assert.equal(vision.list(0).files[0].pdfVisual, true)
+  await assert.rejects(vision.pdfPage!('unlisted', 1), /not available/)
+  canRead = false
+  await assert.rejects(vision.pdfPage!(attachmentId, 1), /not available/)
+  canRead = true
+  assert.equal((await vision.pdfPage!(attachmentId, 1)).page, 1)
+  afterRender = () => { owner = ownerB }
+  await assert.rejects(vision.pdfPage!(attachmentId, 1), { code: 'AUTH_REQUIRED' })
+})
 
 test('a native drop binds the exact original for authorized runs while sending only a frozen snapshot', async t => {
   const tmp = await mkdtemp(join(tmpdir(), 'csep-drop-original-'))

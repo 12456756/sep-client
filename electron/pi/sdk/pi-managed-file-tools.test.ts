@@ -6,7 +6,8 @@ import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { runtimeFileToolPolicy } from '../../runtime/file-tool-policy'
 import { effectivePermissionPolicy } from '../../domain/arrangement-plan'
-import { managedFileTools } from './pi-managed-file-tools'
+import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
+import { managedFileTools, PDF_EXPORT_TOOL } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { selectedAttachmentOriginal } from '../../data/attachment-original'
@@ -47,6 +48,31 @@ test('bare conversation filenames default to the artifact directory, not the wor
   assert.equal(evaluateToolCall('write', { path: 'blocked.txt' }, config.toolPolicy).allowed, false)
   await assert.rejects(write(config)('blocked.txt', 'data'), /output folder is unavailable/)
   await assert.rejects(readFile(join(workspaceDir, 'blocked.txt')), { code: 'ENOENT' })
+})
+
+test('PDF export registers a new result and preserves a conflicting destination', async t => {
+  const { root, workspaceDir, config } = await fixture(t)
+  const relativePath = '成果/test-task'
+  config.toolPolicy = { ...config.toolPolicy!, conversationOutput: { status: 'ready', relativePath } }
+  const registered: string[] = []
+  config.registerWrittenFile = async path => { registered.push(path) }
+  const bytes = Buffer.from('generated PDF')
+  const tool = managedFileTools(config, async (_markdown, title) => {
+    if (title === 'race') await writeFile(join(workspaceDir, relativePath, 'race.pdf'), 'existing PDF')
+    return { bytes, pages: 2 }
+  }).find(tool => tool.name === PDF_EXPORT_TOOL)!
+  const save = (path: string, signal?: AbortSignal) => tool.execute('call', { path, markdown: '# 报告' }, signal, undefined, {} as never)
+  const path = join(workspaceDir, relativePath, '报告.pdf')
+  const result = await save('报告.pdf')
+  assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ path, pages: 2 }) }])
+  assert.deepEqual(await readFile(path), bytes)
+  await assert.rejects(save('报告.pdf'), /already exists/)
+  await assert.rejects(save('race.pdf'), /already exists/)
+  assert.equal(await readFile(join(workspaceDir, relativePath, 'race.pdf'), 'utf8'), 'existing PDF')
+  await assert.rejects(save(join(root, 'outside.pdf')), /access denied/)
+  await assert.rejects(save('cancelled.pdf', AbortSignal.abort()), { name: 'AbortError' })
+  assert.deepEqual(registered, [path])
+  assert.equal(managedFileTools({ ...config, toolPolicy: { ...config.toolPolicy, preset: 'read-only' } }).some(tool => tool.name === PDF_EXPORT_TOOL), false)
 })
 
 test('a new file at an explicit external destination requires confirmation and never falls back or overwrites', async t => {
@@ -175,9 +201,9 @@ test('scheduled text delivery resolves only the current node’s ID to its plann
   assert.equal(await readFile(parentPath, 'utf8'), 'parent content')
   for (const policy of [{ ...config.toolPolicy, unattended: false }, { ...config.toolPolicy, preset: 'read-only' as const },
     { ...config.toolPolicy, allowedTools: ['read'] }, { ...config.toolPolicy, workspaceDir: root }]) {
-    assert.equal(managedFileTools({ ...config, toolPolicy: policy })[2], undefined)
+    assert.equal(managedFileTools({ ...config, toolPolicy: policy }).some(tool => tool.name === SCHEDULED_TEXT_DELIVERY_TOOL), false)
   }
-  assert.equal(managedFileTools({ ...config, disableTools: true })[2], undefined)
+  assert.equal(managedFileTools({ ...config, disableTools: true }).some(tool => tool.name === SCHEDULED_TEXT_DELIVERY_TOOL), false)
 })
 
 test('scheduled text delivery keeps the existing no-overwrite and content checks', async t => {

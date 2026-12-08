@@ -5,6 +5,7 @@ import { DocumentPreviewError } from '../errors/document-preview-error'
 import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES } from '../domain/attachment-extraction'
 import { xlsxQuerySchema } from '../domain/xlsx-analysis'
 import { queryXlsx, XlsxAnalysisError } from './xlsx-analyzer'
+import { pdfPageNumberSchema } from '../domain/pdf-page'
 
 interface ParentPort {
   on(event: 'message', callback: (event: { data: unknown }) => void): void
@@ -14,6 +15,7 @@ const parent = (process as NodeJS.Process & { parentPort: ParentPort }).parentPo
 const requestSchema = z.object({ format: z.string(), bytes: z.instanceof(Uint8Array) }).strict()
 const extractionSchema = z.object({ extract: z.literal(true), mediaType: z.string().max(128), bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) }).strict()
 const xlsxRequestSchema = z.object({ xlsx: xlsxQuerySchema, bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) }).strict()
+const pdfRequestSchema = z.object({ renderPdfPage: pdfPageNumberSchema, bytes: z.instanceof(Uint8Array).refine(value => value.byteLength <= ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) }).strict()
 parent.on('message', ({ data }) => {
   void (async () => {
     if (data && typeof data === 'object' && 'xlsx' in data) {
@@ -21,6 +23,18 @@ parent.on('message', ({ data }) => {
       if (!request.success) { parent.postMessage({ xlsxError: 'XLSX_INVALID_REQUEST' }); return }
       try { parent.postMessage({ result: await queryXlsx(request.data.bytes, request.data.xlsx) }) }
       catch (error) { parent.postMessage({ xlsxError: error instanceof XlsxAnalysisError ? error.reason : 'XLSX_PARSE_FAILED' }) }
+      return
+    }
+    if (data && typeof data === 'object' && 'renderPdfPage' in data) {
+      const request = pdfRequestSchema.safeParse(data)
+      if (!request.success) { parent.postMessage({ pdfPageError: 'PDF_PAGE_RENDER_FAILED' }); return }
+      try {
+        const { renderPdfPage } = await import('./pdf-page-renderer')
+        parent.postMessage({ pdfPage: await renderPdfPage(request.data.bytes, request.data.renderPdfPage) })
+      } catch (error) {
+        parent.postMessage({ pdfPageError: error instanceof Error && error.name === 'PasswordException' ? 'PDF_PASSWORD_REQUIRED'
+          : error instanceof Error && error.message === 'PDF_PAGE_OUT_OF_RANGE' ? 'PDF_PAGE_OUT_OF_RANGE' : 'PDF_PAGE_RENDER_FAILED' })
+      }
       return
     }
     const extraction = extractionSchema.safeParse(data)

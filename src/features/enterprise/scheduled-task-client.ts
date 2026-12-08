@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionResultSchema, scheduledAssessmentItemsSchema, scheduledContentEvidenceSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledWorkSourceSchema, type ScheduledDefinition, type ScheduledSnapshot } from '../../shared/scheduled-tasks'
+import { resolvedScheduledDataRangeSchema } from '../../shared/scheduled-data-range'
 import type { IpcCommandResult } from '../../shared/ipc'
 import { scheduledCreationSchema, type ScheduledCreation, type ScheduledCreationRequest } from '../../shared/scheduled-creation'
 import { scheduledWechatIntentSchema } from '../../shared/scheduled-wechat-delivery'
@@ -31,6 +32,7 @@ const snapshotSchema = z.object({
     firstEligibleAt: time, startDeadline: time, startedAt: time.nullable(), finishedAt: time.nullable(), nextRetryAt: time.nullable(), error: issue.nullable(),
     stopReason: z.enum(['cancelled', 'timed_out']).nullable(),
     manualRetry: scheduledManualRetrySchema.optional(),
+    resolvedDataRange: resolvedScheduledDataRangeSchema.optional(),
     operations: z.array(scheduledOperationSchema).max(256).optional(),
     contentEvidence: scheduledContentEvidenceSchema,
     actionResults: z.array(scheduledActionResultSchema).max(50).optional(),

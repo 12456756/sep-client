@@ -5,6 +5,7 @@ import tmeetLogo from '../../assets/tencent-meeting.ico';
 import qqMailLogo from '../../assets/qq-mail.ico';
 import kdocsLogo from '../../assets/kdocs.png';
 import githubLogo from '../../assets/github.png';
+import douyinLogo from '../../assets/douyin.svg';
 import type { ConnectorId } from '../../shared/connectors';
 
 export interface ConnectorDefinition {
@@ -12,12 +13,22 @@ export interface ConnectorDefinition {
   name: string;
   category: string;
   description: string;
-  logoUrl: string;
+  logoUrl?: string;
   capabilities: readonly { name: string; description: string }[];
   authorizationAvailable: boolean;
 }
 
 export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
+  {
+    id: 'douyin', name: '抖音', category: '内容创作', description: '个人作品、收藏与公开视频文本研究',
+    logoUrl: douyinLogo, authorizationAvailable: true,
+    capabilities: [
+      { name: '我的作品', description: '查询当前用户已发布的作品列表。' },
+      { name: '我的收藏', description: '查询当前用户收藏的作品，整理个人选题。' },
+      { name: '作品文本', description: '读取当前授权可访问作品的文本内容。' },
+      { name: '公开内容研究', description: '按作品 ID 读取可用文本，辅助脚本与选题分析。' },
+    ],
+  },
   {
     id: 'github', name: 'GitHub', category: '研发协作', description: '仓库、代码、Issue 与 Pull Request',
     logoUrl: githubLogo, authorizationAvailable: true,
@@ -36,6 +47,15 @@ export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
       { name: '文档创建与编辑', description: '新建文档，向智能文档追加、插入或替换内容。' },
       { name: '文件整理', description: '查询文件信息与链接，重命名、移动和复制文件。' },
       { name: '表格读写', description: '查询工作表，读取选区并更新单元格值或公式。' },
+    ],
+  },
+  {
+    id: 'mail-assistant', name: '邮件助手', category: '电子邮件', description: '连接 QQ、163、126、Gmail、iCloud 和其他 IMAP/SMTP 邮箱',
+    authorizationAvailable: true,
+    capabilities: [
+      { name: '邮件检索', description: '在邮箱文件夹中按关键词搜索邮件或筛选未读邮件。' },
+      { name: '正文阅读', description: '读取邮件正文和附件信息。' },
+      { name: '发送与回复', description: '在对话中确认后发送或回复纯文本邮件。' },
     ],
   },
   {

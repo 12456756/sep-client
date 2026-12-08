@@ -43,6 +43,7 @@ export interface PiTaskWorkerContext {
   mediaTools?: PiAgentSessionConfig['mediaTools']
   videoTools?: PiAgentSessionConfig['videoTools']
   conversationAttachments?: PiAgentSessionConfig['conversationAttachments']
+  workspaceXlsx?: PiAgentSessionConfig['workspaceXlsx']
   conversationSchedule?: PiAgentSessionConfig['conversationSchedule']
   conversationScheduleManagement?: PiAgentSessionConfig['conversationScheduleManagement']
   localMedia?: PiAgentSessionConfig['localMedia']
@@ -191,6 +192,7 @@ export class PiTaskWorker {
         mediaTools: this.context.mediaTools,
         videoTools: this.context.videoTools,
         conversationAttachments: this.context.conversationAttachments,
+        workspaceXlsx: this.context.workspaceXlsx,
         conversationSchedule: this.context.conversationSchedule,
         conversationScheduleManagement: this.context.conversationScheduleManagement,
         localMedia: this.context.localMedia,

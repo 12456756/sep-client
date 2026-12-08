@@ -48,7 +48,7 @@ async function assertImageCopy(image, copy) {
 try {
   const buildFixture = (entry, outfile) => build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'cjs',
     define: { 'import.meta.url': JSON.stringify(pathToFileURL(resolve('package.json')).href) },
-    external: ['electron', 'pdfjs-dist'], outfile: join(directory, outfile), logLevel: 'silent' })
+    external: ['electron', 'pdfjs-dist', '@napi-rs/canvas'], outfile: join(directory, outfile), logLevel: 'silent' })
   await Promise.all([buildFixture('scripts/fixtures/result-files-main.ts', 'main.cjs'),
     buildFixture('electron/runtime/document-preview-worker.ts', 'out/main/document-preview-worker.js'),
     writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'csep-results-test', main: 'main.cjs' }))])

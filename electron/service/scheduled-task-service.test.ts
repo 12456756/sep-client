@@ -642,8 +642,9 @@ test('manual retry queues once after five existing runs and leaves the recurring
     status: 'waiting_retry' as const, firstEligibleAt: 2500, nextRetryAt: 5000, startedAt: null, finishedAt: null, attempts: [] }))
   h.data.occurrences.push(...queued)
   await h.service.resume()
-  const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(source.id), h.service.rerunScheduledRun(source.id, 'work-menu')])
+  const [retryId, duplicate] = await Promise.all([h.service.retryFailedRun(source.id), h.service.retryFailedRun(source.id)])
   assert.equal(retryId, duplicate)
+  await assert.rejects(h.service.rerunScheduledRun(source.id, 'work-menu'), { message: scheduledRetryMessages.rerunAlreadyActive })
   await h.service.scan()
   assert.deepEqual(launched, [source.id])
   h.advance(5000)
@@ -657,6 +658,7 @@ test('manual retry queues once after five existing runs and leaves the recurring
   assert.notEqual(retry.taskId, source.taskId)
   assert.equal(retry.firstEligibleAt, 3000)
   assert.equal(retry.scheduledAt, source.scheduledAt)
+  assert.equal(retry.manualRetry?.referenceAt, undefined)
   assert.deepEqual(retry.input, source.input)
   assert.deepEqual(retry.plan, source.plan)
   assert.equal(retry.manualRetry?.sourceRunId, source.id)
@@ -677,7 +679,8 @@ test('completed work can be rerun explicitly without reopening its schedule or c
   ]
   const source = structuredClone(h.data.occurrences[0]!)
   const definition = structuredClone(h.data.definitions[0]!)
-  h.advance(3000)
+  const submittedAt = Date.parse('1970-01-01T23:59:00+08:00')
+  h.advance(submittedAt)
   await h.service.resume()
   await assert.rejects(h.service.retryFailedRun(source.id), { message: scheduledRetryMessages.invalidStatus })
   const [rerun, duplicate] = await Promise.all([
@@ -685,23 +688,28 @@ test('completed work can be rerun explicitly without reopening its schedule or c
   ])
   assert.equal(duplicate, rerun)
   await assert.rejects(h.service.rerunScheduledRun(source.id, 'work-click-2'), { message: scheduledRetryMessages.rerunAlreadyActive })
+  const launchedAt = submittedAt + 120000
+  h.advance(launchedAt)
   await h.service.scan()
   await h.service.scan()
   const next = h.data.occurrences[1]!
   assert.equal(next.id, rerun)
   assert.equal(next.status, 'completed')
   assert.notEqual(next.taskId, source.taskId)
-  assert.deepEqual(next.manualRetry, { sourceRunId: source.id, definitionRevision: definition.revision, kind: 'rerun' })
+  assert.deepEqual(next.manualRetry, { sourceRunId: source.id, definitionRevision: definition.revision, kind: 'rerun', referenceAt: submittedAt })
+  assert.equal(next.scheduledAt, source.scheduledAt)
+  assert.equal(next.startedAt, launchedAt)
   assert.deepEqual(next.plan, source.plan)
   assert.deepEqual(next.input, source.input)
   assert.equal(next.operations, undefined)
   assert.equal(await h.service.rerunScheduledRun(source.id, 'work-click-1'), rerun)
-  h.advance(4000)
+  h.advance(launchedAt + 1000)
   const again = await h.service.rerunScheduledRun(source.id, 'work-click-2')
   assert.notEqual(again, rerun)
   await h.service.scan()
   await h.service.scan()
   assert.deepEqual(launched, [source.id, rerun, again])
+  assert.equal(h.data.occurrences.at(-1)?.manualRetry?.referenceAt, launchedAt + 1000)
   assert.deepEqual(h.data.occurrences[0], source)
   assert.deepEqual(h.data.definitions, [definition])
 })
@@ -753,7 +761,7 @@ test('manual retry rejects deleted or retired records, and a paused retry does n
   assert.deepEqual(h.data.occurrences.map(run => [run.id, run.status]), [[source.id, 'failed'], [retry, 'completed']])
 })
 
-test('manual retry accepts stopped and failed occurrences with previous submissions without changing their records or schedule', async t => {
+test('work reruns use a fresh date for both stopped and failed occurrences without changing the original', async t => {
   for (const sourceKind of ['stopped', 'failed'] as const) {
     await t.test(sourceKind, async t => {
       let state: 'failed' | 'completed' = 'failed'
@@ -772,8 +780,9 @@ test('manual retry accepts stopped and failed occurrences with previous submissi
       const definition = structuredClone(h.data.definitions[0]!)
       h.advance(3000)
       state = 'completed'
-      const [retryId, duplicate] = await Promise.all([h.service.rerunScheduledRun(id, 'work-menu'), h.service.retryFailedRun(id)])
+      const [retryId, duplicate] = await Promise.all([h.service.rerunScheduledRun(id, 'work-menu'), h.service.rerunScheduledRun(id, 'work-menu')])
       assert.equal(retryId, duplicate)
+      await assert.rejects(h.service.retryFailedRun(id), { message: scheduledRetryMessages.rerunAlreadyActive })
       await h.service.scan()
       await h.service.scan()
       const [cancelled, retry] = h.data.occurrences
@@ -782,8 +791,12 @@ test('manual retry accepts stopped and failed occurrences with previous submissi
       assert.deepEqual(h.data.definitions, [definition])
       assert.equal(retry?.id, retryId)
       assert.equal(retry?.manualRetry?.sourceRunId, id)
+      assert.equal(retry?.manualRetry?.referenceAt, 3000)
       assert.equal(retry?.stopReason, null)
       assert.equal(retry?.status, 'completed')
+      const recovered = await h.service.retryFailedRun(id)
+      assert.notEqual(recovered, retryId)
+      assert.equal(h.data.occurrences.at(-1)?.manualRetry?.referenceAt, undefined)
     })
   }
 })
@@ -842,6 +855,84 @@ test('temporary preflight failures retry finitely, preserving one occurrence and
   assert.equal(h.data.occurrences[0].status, 'failed')
   assert.equal(h.data.occurrences[0].attempts.length, 4)
   h.service.stop()
+})
+
+test('recurring catch-up after midnight uses the latest due date and leaves earlier missed ranges unresolved', async t => {
+  const h = harness({ async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  const scheduledAt = Date.parse('2026-12-05T23:55:00+08:00')
+  const latestDue = Date.parse('2026-12-06T23:55:00+08:00')
+  h.advance(scheduledAt - 1000)
+  await enable(h, 'catch-up-date-range', { ...input, scheduledAt, recurrence: { frequency: 'daily', interval: 1 },
+    dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } })
+  h.advance(Date.parse('2026-12-07T00:05:00+08:00'))
+  await h.service.scan()
+  await h.service.scan()
+  const [missed, recovered] = h.data.occurrences
+  assert.equal(missed?.scheduledAt, scheduledAt)
+  assert.equal(missed?.status, 'missed')
+  assert.equal(missed?.resolvedDataRange, undefined)
+  assert.equal(recovered?.scheduledAt, latestDue)
+  assert.equal(recovered?.status, 'completed')
+  assert.deepEqual(recovered?.resolvedDataRange, {
+    from: Date.parse('2026-12-05T00:00:00+08:00'), until: Date.parse('2026-12-06T00:00:00+08:00'),
+  })
+  assert.equal(h.data.definitions[0]?.nextRunAt, Date.parse('2026-12-07T23:55:00+08:00'))
+  assert.equal(h.starts, 1)
+})
+
+test('automatic startup retry across midnight preserves the first preparation-based window', async t => {
+  let preparations = 0
+  const h = harness({ async prepare() { if (++preparations === 1) throw { code: 'NETWORK_ERROR' } },
+    async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  const scheduledAt = Date.parse('2026-12-07T23:59:59+08:00')
+  h.advance(scheduledAt - 1000)
+  await enable(h, 'retry-prepared-window', { ...input, scheduledAt,
+    dataRange: { kind: 'rolling', hours: 24, basis: 'started' } })
+  h.advance(scheduledAt)
+  await h.service.scan()
+  const first = h.data.occurrences[0]!
+  assert.equal(first.status, 'waiting_retry')
+  assert.deepEqual(first.resolvedDataRange, { from: Date.parse('2026-12-06T23:59:59+08:00'), until: scheduledAt })
+  assert.ok(first.nextRetryAt && first.nextRetryAt >= Date.parse('2026-12-08T00:00:00+08:00'))
+  h.advance(first.nextRetryAt)
+  await h.service.scan()
+  await h.service.scan()
+  const retried = h.data.occurrences[0]!
+  assert.equal(retried.id, first.id)
+  assert.equal(retried.status, 'completed')
+  assert.equal(retried.attempts.length, 2)
+  assert.equal(retried.startedAt, first.nextRetryAt)
+  assert.deepEqual(retried.resolvedDataRange, first.resolvedDataRange)
+})
+
+test('rerunning a fixed-date job changes the submission reference without moving the data dates', async t => {
+  const h = harness({ async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  const scheduledAt = Date.parse('2026-12-06T09:00:00+08:00')
+  h.advance(scheduledAt - 1000)
+  await enable(h, 'fixed-date-rerun', { ...input, scheduledAt,
+    dataRange: { kind: 'fixed', from: '2026-11-30', through: '2026-12-01' } })
+  h.advance(scheduledAt)
+  await h.service.scan()
+  await h.service.scan()
+  const source = h.data.occurrences[0]!
+  assert.equal(source.status, 'completed')
+  assert.deepEqual(source.resolvedDataRange, {
+    from: Date.parse('2026-11-30T00:00:00+08:00'), until: Date.parse('2026-12-02T00:00:00+08:00'),
+  })
+  const submittedAt = Date.parse('2027-01-02T09:00:00+08:00')
+  h.advance(submittedAt)
+  await h.service.resume()
+  const id = await h.service.rerunScheduledRun(source.id, 'fixed-date-click')
+  await h.service.scan()
+  await h.service.scan()
+  const rerun = h.data.occurrences.find(run => run.id === id)
+  assert.equal(rerun?.status, 'completed')
+  assert.equal(rerun?.manualRetry?.referenceAt, submittedAt)
+  assert.deepEqual(rerun?.resolvedDataRange, source.resolvedDataRange)
+  assert.deepEqual(h.data.occurrences[0], source)
 })
 test('Retry-After cannot be shortened to beat the launch deadline', async () => {
   const h = harness({ async prepare() { throw { statusCode: 429, retryAfterMs: 7200000 } } })
@@ -917,6 +1008,31 @@ test('editing a definition retains its ID and invalidates the plan only for work
   assert.equal(changed.plan, null)
   assert.equal(h.data.definitions.length, 1)
   h.service.stop()
+})
+
+test('rescheduling an enabled one-time task preserves its data rule but uses the new date', async t => {
+  const h = harness({ async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  const scheduledAt = Date.parse('2026-12-06T01:00:00Z')
+  const revisedAt = Date.parse('2026-12-07T01:00:00Z')
+  const dataRange = { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } as const
+  h.advance(scheduledAt - 1000)
+  const created = await enable(h, 'reschedule-dates', { ...input, scheduledAt, dataRange })
+  h.advance(scheduledAt)
+  await h.service.scan()
+  await h.service.scan()
+  const old = structuredClone(h.data.occurrences[0]!)
+  assert.equal(old.status, 'completed')
+  const definition = h.data.definitions[0]!
+  const edited = await h.service.edit(created.id, definition.revision, { ...definition.input, scheduledAt: revisedAt })
+  assert.deepEqual(edited.input.dataRange, dataRange)
+  assert.ok(edited.plan)
+  await h.service.confirm(edited.id, edited.revision)
+  h.advance(revisedAt)
+  await h.service.scan()
+  assert.deepEqual(h.data.occurrences[0], old)
+  assert.deepEqual(old.resolvedDataRange, { from: Date.parse('2026-12-04T16:00:00Z'), until: Date.parse('2026-12-05T16:00:00Z') })
+  assert.deepEqual(h.data.occurrences[1]?.resolvedDataRange, { from: Date.parse('2026-12-05T16:00:00Z'), until: Date.parse('2026-12-06T16:00:00Z') })
 })
 test('missing and deleted scheduled definitions return distinct public messages', async () => {
   const h = harness()

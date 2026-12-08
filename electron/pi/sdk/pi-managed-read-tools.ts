@@ -8,6 +8,24 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { decodeToolText } from './pi-text-encoding'
 import { isScheduledSkillAlias, type bindScheduledSkills } from './pi-scheduled-skill-read'
 
+export async function readManagedFileContents(path: string, limit: number, requireCanonical = false): Promise<Buffer> {
+  // Check frozen grants with the same canonicalizer used to create them (Windows short names).
+  const canonical = requireCanonical ? realpathSync(path) : await realpath(path)
+  if (requireCanonical && path !== canonical) throw new Error('File changed.')
+  const before = await lstat(canonical, { bigint: true })
+  if (!before.isFile() || before.nlink !== 1n || before.ino === 0n || before.size > limit) throw new Error('Unsupported file.')
+  const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const info = await handle.stat({ bigint: true })
+    if (info.dev !== before.dev || info.ino !== before.ino || info.nlink !== 1n || info.size > limit ||
+        (requireCanonical ? realpathSync(path) : await realpath(path)) !== canonical) throw new Error('File changed.')
+    const buffer = Buffer.alloc(Number(info.size) + 1)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    if (BigInt(bytesRead) !== info.size) throw new Error('File changed.')
+    return buffer.subarray(0, bytesRead)
+  } finally { await handle.close() }
+}
+
 export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: ReturnType<typeof bindScheduledSkills>['resolve']) {
   const cwd = config.workspaceDir
   const policy = config.toolPolicy!
@@ -15,23 +33,6 @@ export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: Re
     const path = managedFilePath(input, policy)
     if (path) return path
     throw new Error('File access denied by task policy.')
-  }
-  async function contents(path: string, limit: number, requireCanonical = false) {
-    // Check frozen grants with the same canonicalizer used to create them (Windows short names).
-    const canonical = requireCanonical ? realpathSync(path) : await realpath(path)
-    if (requireCanonical && path !== canonical) throw new Error('File changed.')
-    const before = await lstat(canonical, { bigint: true })
-    if (!before.isFile() || before.nlink !== 1n || before.ino === 0n || before.size > limit) throw new Error('Unsupported file.')
-    const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    try {
-      const info = await handle.stat({ bigint: true })
-      if (info.dev !== before.dev || info.ino !== before.ino || info.nlink !== 1n || info.size > limit ||
-          (requireCanonical ? realpathSync(path) : await realpath(path)) !== canonical) throw new Error('File changed.')
-      const buffer = Buffer.alloc(Number(info.size) + 1)
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-      if (BigInt(bytesRead) !== info.size) throw new Error('File changed.')
-      return buffer.subarray(0, bytesRead)
-    } finally { await handle.close() }
   }
   async function* walk(path: string, glob: string, signal?: AbortSignal) {
     const pending = [checked(path)]
@@ -63,7 +64,7 @@ export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: Re
       signal?.throwIfAborted()
       let bytes: Buffer
       try {
-        bytes = await contents(target.path, 24 * 1024 * 1024, true)
+        bytes = await readManagedFileContents(target.path, 24 * 1024 * 1024, true)
         const current = resolveSkill(input.path)
         if (!current || current === 'unavailable' || current.path !== target.path ||
           (target.sha256 && createHash('sha256').update(bytes).digest('hex') !== target.sha256)) throw new Error('Skill changed.')
@@ -89,7 +90,7 @@ export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: Re
     const path = checkedRead()
     const tool = createReadToolDefinition(cwd, { operations: {
       access: async () => { checkedRead() },
-      readFile: async () => contents(checkedRead(), 24 * 1024 * 1024, !!outside),
+      readFile: async () => readManagedFileContents(checkedRead(), 24 * 1024 * 1024, !!outside),
     } })
     return tool.execute(id, { ...input, path }, signal, onUpdate, ctx)
   } }), defineTool(createLsToolDefinition(cwd, { operations: {
@@ -112,7 +113,7 @@ export function managedReadTools(config: PiAgentSessionConfig, resolveSkill?: Re
     let searched = 0
     for await (const file of walk(path, input.glob ?? '*', signal)) {
       if (searched++ >= 256) break
-      const bytes = await contents(checked(file), 512 * 1024).catch(() => null)
+      const bytes = await readManagedFileContents(checked(file), 512 * 1024).catch(() => null)
       if (!bytes || bytes.includes(0)) continue
       const lines = decodeToolText(bytes).split(/\r?\n/)
       for (let index = 0; index < lines.length; index++) {

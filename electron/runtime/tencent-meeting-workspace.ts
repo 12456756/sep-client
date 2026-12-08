@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ConnectorState } from '../../src/shared/connectors'
 import type { ConnectorStore } from '../data/connector-store'
+import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
 import type { ConnectorBinding, ConnectorCommandBinding, ConnectorCommandResult, ConnectorRuntimePort } from '../domain/connectors'
@@ -58,7 +59,7 @@ export class TencentMeetingWorkspaceRuntime implements ConnectorRuntimePort {
         return { id: 'tmeet', status: 'error', error: '腾讯会议授权已失效，请重新连接。' }
       }
       return { id: 'tmeet', status: 'connected', coverage: 'meetings', connectedAt: record.connectedAt }
-    } catch { return { id: 'tmeet', status: 'error', error: '无法读取腾讯会议授权，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'tmeet', status: 'error', error: connectorStorageMessage(error, '本地腾讯会议授权数据格式异常，请重新连接。') } }
   }
   private invalidate(scope: TaskOwnerScope): void {
     this.leases.get(key(scope))?.abort(); this.leases.delete(key(scope))

@@ -6,6 +6,7 @@ import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { mcpToolName, type McpRuntime, type McpToolResult } from './pi-mcp-client'
 
 const executeInput = z.object({ args: z.array(z.string()).min(2).max(128) }).strict()
+const toolPrefix = (id: string): string => id.replaceAll('-', '_')
 
 export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution,
   registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']): McpRuntime {
@@ -44,7 +45,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
   })
   const tools = (binding.commands ?? []).flatMap(provider => {
     const tool = (kind: 'reference' | 'schema' | 'execute', execute: (params: Record<string, unknown>, signal?: AbortSignal, scheduled?: true) => Promise<ConnectorCommandResult>) => {
-      const name = `${provider.id}_${kind}`
+      const name = `${toolPrefix(provider.id)}_${kind}`
       permissions.set(name, kind === 'execute' ? 'confirm-each' : 'auto-approve')
       if (scheduled && kind === 'execute') scheduledConnectorExecutors.add(name)
       const field = kind === 'execute' ? 'args' : 'path'
@@ -96,7 +97,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
     ]
   })
   return { ...runtime, tools: [...remoteTools, ...tools], permissions, scheduledConnectorExecutors, evaluateConnectorCommand(toolName, input) {
-    const provider = binding.commands?.find(command => `${command.id}_execute` === toolName)
+    const provider = binding.commands?.find(command => `${toolPrefix(command.id)}_execute` === toolName)
     const parsed = executeInput.safeParse(input)
     if (parsed.success) return provider?.evaluateCommand?.(parsed.data.args)
   } }

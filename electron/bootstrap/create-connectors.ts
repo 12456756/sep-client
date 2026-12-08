@@ -60,6 +60,10 @@ export function createConnectorRegistry(options: {
       const { QQMailWorkspaceRuntime } = await import('../runtime/qq-mail-workspace')
       return new QQMailWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'qqmail'), currentScope })
     },
+    'mail-assistant': async () => {
+      const { MailAssistantWorkspaceRuntime } = await import('../runtime/mail-assistant-workspace')
+      return new MailAssistantWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'mail-assistant'), currentScope })
+    },
     tmeet: async () => {
       const { TencentMeetingWorkspaceRuntime } = await import('../runtime/tencent-meeting-workspace')
       return new TencentMeetingWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'tmeet'), currentScope, open })
@@ -94,6 +98,17 @@ export function createConnectorRegistry(options: {
         binary: asset.binary,
         currentScope, open,
       }), asset.dependency)
+    },
+    douyin: async () => {
+      const { DouyinWorkspaceRuntime } = await import('../runtime/douyin-workspace')
+      const { createDouyinAssets } = await import('../runtime/douyin-assets')
+      const { DouyinCredentials } = await import('../data/douyin-credentials')
+      const asset = createDouyinAssets(userDataDir, options.request)
+      const runtime = new DouyinWorkspaceRuntime({
+        credentials: new DouyinCredentials(userDataDir, new ConnectorStore(userDataDir, encryption, 'douyin')),
+        binary: asset?.binary, currentScope,
+      })
+      return asset ? managed(runtime, asset.dependency) : runtime
     },
   })
 }

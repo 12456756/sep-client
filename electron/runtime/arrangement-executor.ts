@@ -101,6 +101,7 @@ export interface ArrangementExecutionOptions {
   arrangementDiagnostics?: WorkFailureCapture
   knowledgeSearch?: KnowledgeSearchPort
   attachmentInputs?: AttachmentInputPort
+  workspaceXlsx?: import('../domain/xlsx-analysis').RunXlsxQuery
 }
 
 export interface ArrangementNodeEvent {
@@ -729,6 +730,8 @@ export class ArrangementExecutor {
       const originals = runtimeOriginalFiles(toolPolicy, attachmentInputs?.attachments ?? [])
       toolPolicy.originalFiles = originals.bindings
       prompt += originals.prompt
+      const workspaceXlsx = plan.scheduledOrigin && toolPolicy.allowedTools.includes('read') ? this.options.workspaceXlsx : undefined
+      if (workspaceXlsx) prompt += '\n\n【Excel 原表】需要读取已授权的 .xlsx 时，使用 xlsx_file 查看工作表、读取范围和统计。统计以原表工具回执为准，说明实际范围、排除项和可能过期的公式缓存。'
       const scheduledTextDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
         ? (executionNode.deliverables ?? []).filter(file => (!file.artifact || file.artifact.source === 'workspace') &&
             file.artifact?.kind !== 'image' && file.artifact?.kind !== 'video' && isManagedTextPath(file.path) && matchesDeliveryPath(file, file.path, true))
@@ -852,6 +855,12 @@ export class ArrangementExecutor {
         context: {
           taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,
           scheduledTools: this.options.scheduledTools,
+          workspaceXlsx: workspaceXlsx ? async (bytes, query, toolSignal) => {
+            checkControl()
+            const result = await workspaceXlsx(bytes, query, toolSignal ? AbortSignal.any([toolSignal, signal]) : signal)
+            checkControl()
+            return result
+          } : undefined,
           sendWechat: sendWechatInNode,
           browserProfileScopeDir: this.options.scheduledTools && this.options.scope && !localOnly
             ? this.options.taskRunStore?.getBrowserProfileScopeDir(this.options.scope) : undefined,

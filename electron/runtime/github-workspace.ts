@@ -5,6 +5,7 @@ import type { ConnectorStore } from '../data/connector-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort } from '../domain/connectors'
+import { ConnectorStorageError, connectorStorageMessage } from '../errors/connector-storage-error'
 import { GITHUB_ENDPOINT, GITHUB_READ_TOOLS, gitHubHttpFailure, gitHubMcpFetch, gitHubTools, verifyGitHub } from './github-api'
 
 const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), credentials: gitHubCredentialsSchema, login: z.string().min(1).max(39).regex(/^[A-Za-z0-9-]+$/), tools: z.array(z.string()).max(32) })
@@ -29,7 +30,7 @@ export class GitHubWorkspaceRuntime implements ConnectorRuntimePort {
       if (!record || !this.current(scope) || epoch !== this.epoch) return { id: 'github', status: 'disconnected' }
       if (this.versions.has(key(scope)) && this.versions.get(key(scope)) !== record.revision) return { id: 'github', status: 'error', error: 'GitHub 连接已失效，请重新连接。' }
       return { id: 'github', status: 'connected', coverage: 'development', connectedAt: record.connectedAt, accountLabel: record.login, readOnly: record.credentials.readOnly }
-    } catch { return { id: 'github', status: 'error', error: '无法读取 GitHub 连接，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'github', status: 'error', error: connectorStorageMessage(error, '本地 GitHub 授权数据格式异常，请重新连接。') } }
   }
   async connect(scope: TaskOwnerScope, credentials?: ConnectorCredentials): Promise<void> {
     const parsed = gitHubCredentialsSchema.safeParse(credentials)
@@ -43,7 +44,11 @@ export class GitHubWorkspaceRuntime implements ConnectorRuntimePort {
     try {
       await this.writes.run(key(scope), async () => {
         if (!valid()) throw new ConnectorInputError('GitHub 连接已取消。')
-        const previous = await this.read(scope)
+        const previous = await this.read(scope).catch(error => {
+          // Only a verified replacement may overwrite an unreadable credential record.
+          if (error instanceof z.ZodError || (error instanceof ConnectorStorageError && ['decrypt', 'envelope', 'payload'].includes(error.reason))) return undefined
+          throw error
+        })
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
         const verified = await verifyGitHub(parsed.data, signal, async (input, init) => {
           if (!valid()) throw new ConnectorInputError('GitHub 连接已取消。')
@@ -56,7 +61,7 @@ export class GitHubWorkspaceRuntime implements ConnectorRuntimePort {
         if (!valid()) { await this.options.store.write(scope, previous ?? null); throw new ConnectorInputError('GitHub 连接已取消。') }
         this.invalidate(scope); this.versions.set(key(scope), revision)
       })
-    } catch (error) { throw error instanceof ConnectorInputError ? error : new ConnectorInputError('GitHub 连接未完成，请检查网络和系统安全存储后重试。') }
+    } catch (error) { throw error instanceof ConnectorInputError ? error : new ConnectorInputError(connectorStorageMessage(error, 'GitHub 连接未完成，请检查网络后重试。')) }
     finally { if (this.attempts.get(key(scope)) === controller) this.attempts.delete(key(scope)) }
   }
   async disconnect(scope: TaskOwnerScope): Promise<void> {

@@ -4,8 +4,10 @@ export const composerConnectorNames: Record<ConnectorId, string> = {
   dingtalk: '钉钉',
   feishu: '飞书',
   wecom: '企业微信',
+  douyin: '抖音',
   tmeet: '腾讯会议',
   qqmail: 'QQ 邮箱',
+  'mail-assistant': '邮件助手',
   kdocs: '金山文档',
   github: 'GitHub',
 }

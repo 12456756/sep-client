@@ -8,8 +8,9 @@ import { AttachmentStore } from '../data/attachment-store'
 import type { AttachmentStorePort } from '../data/attachment-store'
 import { createHash, randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
-import type { AttachmentExtractor } from '../domain/attachment-extraction'
+import { ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES, type AttachmentExtractor } from '../domain/attachment-extraction'
 import type { BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attachment-input'
+import { PDF_MEDIA_TYPE, type RunPdfPage } from '../domain/pdf-page'
 import type { RunXlsxQuery, XlsxQuery } from '../domain/xlsx-analysis'
 import { selectedAttachmentOriginal } from '../data/attachment-original'
 import { AppError } from '../errors/app-error'
@@ -40,22 +41,39 @@ export class AttachmentService {
   private readonly folderPreviews = new Map<string, { id: string; scope: TaskOwnerScope; expiresAt: number; entries: AttachmentFolderEntry[] }>()
 
   readonly queryTaskXlsx?: (scope: TaskOwnerScope, taskId: string, ref: AttachmentRef, query: XlsxQuery, signal?: AbortSignal) => ReturnType<RunXlsxQuery>
+  readonly renderTaskPdfPage?: (scope: TaskOwnerScope, taskId: string, ref: AttachmentRef, page: number, signal?: AbortSignal) => ReturnType<RunPdfPage>
   private epoch = 0
 
   constructor(private readonly store: AttachmentStorePort, private readonly scopeProvider?: () => TaskOwnerScope | null,
-    runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>) {
+    runXlsx?: (...args: [...Parameters<RunXlsxQuery>, validate: () => void]) => ReturnType<RunXlsxQuery>,
+    runPdfPage?: (...args: [...Parameters<RunPdfPage>, validate: () => void]) => ReturnType<RunPdfPage>) {
     if (runXlsx) this.queryTaskXlsx = async (scope, taskId, ref, query, signal) => {
-      const epoch = this.epoch
-      const validate = () => {
-        signal?.throwIfAborted()
-        if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
-      }
+      const validate = this.taskAttachmentGuard(scope, signal)
       validate()
-      const { bytes } = await this.readTaskAttachment(taskId, ref.attachmentId, ref.sha256, XLSX_MEDIA_TYPE)
+      const { bytes } = await this.readTaskAttachment(taskId, ref.attachmentId, ref.sha256, { mediaType: XLSX_MEDIA_TYPE, typeError: 'XLSX_INVALID_REQUEST' })
       validate()
       const result = await runXlsx(bytes, query, signal, validate)
       validate()
       return result
+    }
+    if (runPdfPage) this.renderTaskPdfPage = async (scope, taskId, ref, page, signal) => {
+      const validate = this.taskAttachmentGuard(scope, signal)
+      validate()
+      const { bytes } = await this.readTaskAttachment(taskId, ref.attachmentId, ref.sha256, {
+        mediaType: PDF_MEDIA_TYPE, typeError: 'Choose a PDF attachment.', maxBytes: ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES,
+      })
+      validate()
+      const result = await runPdfPage(bytes, page, signal, validate)
+      validate()
+      return result
+    }
+  }
+
+  private taskAttachmentGuard(scope: TaskOwnerScope, signal?: AbortSignal) {
+    const epoch = this.epoch
+    return () => {
+      signal?.throwIfAborted()
+      if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
     }
   }
 
@@ -298,12 +316,14 @@ export class AttachmentService {
     return this.require(scope, sessionId)
   }
 
-  private async readTaskAttachment(taskId: string, attachmentId: string, sha256: string, expectedMediaType?: string) {
+  private async readTaskAttachment(taskId: string, attachmentId: string, sha256: string,
+    expected?: { mediaType: string; typeError: string; maxBytes?: number }) {
     const scope = this.currentScope()
     const metadata = await this.store.readTaskMetadata(scope, taskId)
     const item = metadata.items.find(candidate => candidate.attachmentId === attachmentId && candidate.sha256 === sha256)
     if (!item) throw new Error('ATTACHMENT_REFERENCE_INVALID')
-    if (expectedMediaType && item.mediaType !== expectedMediaType) throw new Error('XLSX_INVALID_REQUEST')
+    if (expected && item.mediaType !== expected.mediaType) throw new Error(expected.typeError)
+    if (expected?.maxBytes !== undefined && item.byteLength > expected.maxBytes) throw new Error('This PDF exceeds the 20 MiB page rendering limit.')
     if (item.byteLength > attachmentImportLimits.maxFileBytes) throw new Error('ATTACHMENT_TOO_LARGE')
     const bytes = await this.store.readTask(scope, taskId, attachmentId)
     if (bytes.byteLength !== item.byteLength || createHash('sha256').update(bytes).digest('hex') !== sha256) {
@@ -380,7 +400,7 @@ export class AttachmentService {
     return refs.flatMap(ref => {
       const item = items.get(ref.attachmentId)
       if (!item || item.sha256 !== ref.sha256) return []
-      return [{ attachmentId: item.attachmentId, sha256: item.sha256, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength, width: item.width, height: item.height, extractionStatus: item.extractionStatus, readPath: this.store.taskReadPath?.(scope, taskId, item.attachmentId), originalFile: this.selectedOriginals.get(this.selectedOriginalKey(scope, item)) }]
+      return [{ attachmentId: item.attachmentId, sha256: item.sha256, displayName: item.displayName, mediaType: item.mediaType, byteLength: item.byteLength, width: item.width, height: item.height, extractionStatus: item.extractionStatus, extractionWarnings: item.warnings, readPath: this.store.taskReadPath?.(scope, taskId, item.attachmentId), originalFile: this.selectedOriginals.get(this.selectedOriginalKey(scope, item)) }]
     })
   }
 

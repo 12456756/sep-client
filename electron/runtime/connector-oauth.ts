@@ -9,6 +9,7 @@ import { z } from 'zod'
 import type { ConnectorState } from '../../src/shared/connectors'
 import type { ConnectorStore } from '../data/connector-store'
 import type { TaskOwnerScope } from '../data/scope-path'
+import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { ConnectorBinding, ConnectorRuntimePort } from '../domain/connectors'
 import { WriteChain } from '../data/write-chain'
 import { connectorOAuthSuccessPage, connectorOAuthSuccessPolicy } from './connector-oauth-page'
@@ -61,7 +62,7 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
     try {
       const record = await this.read(scope)
       return record ? { id: 'dingtalk', status: 'connected', connectedAt: record.connectedAt } : { id: 'dingtalk', status: 'disconnected' }
-    } catch { return { id: 'dingtalk', status: 'error', error: '无法读取本机授权，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'dingtalk', status: 'error', error: connectorStorageMessage(error, '本地钉钉授权数据格式异常。') } }
   }
   private async read(scope: TaskOwnerScope): Promise<RecordData | undefined> {
     const raw = await this.options.store.read(scope)

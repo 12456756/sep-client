@@ -4,6 +4,7 @@ import type { AttachmentExtraction } from '../domain/attachment-extraction'
 import { LEGACY_WORD_MIME } from '../common/legacy-word-format'
 import { readLegacyWordText } from './legacy-word-text'
 import { loadXlsxWorkbook } from './xlsx-workbook'
+import { extractPdfText } from './pdf-text-extractor'
 
 const maxText = 100000
 const parser = new XMLParser({ removeNSPrefix: true, parseTagValue: false, processEntities: false })
@@ -28,6 +29,7 @@ function paragraphText(value: unknown): string {
 }
 
 export async function extractAttachment(mediaType: string, bytes: Uint8Array): Promise<AttachmentExtraction> {
+  if (mediaType === 'application/pdf') return extractPdfText(bytes, maxText)
   const warnings: string[] = []
   if (mediaType.startsWith('image/')) return { status: 'not-required', text: '', warnings: [] }
   try {
@@ -53,6 +55,7 @@ export async function extractAttachment(mediaType: string, bytes: Uint8Array): P
       const { workbook } = await loadXlsxWorkbook(bytes)
       let cells = 0
       for (const sheet of workbook.worksheets) {
+        if (sheet.state !== 'visible') continue
         text += `\n[${sheet.name}]\n`
         sheet.eachRow(row => {
           if (text.length > maxText) return
@@ -66,23 +69,8 @@ export async function extractAttachment(mediaType: string, bytes: Uint8Array): P
         if (text.length > maxText) break
       }
       warnings.push('FORMULAS_NOT_EXECUTED')
-    } else if (mediaType === 'application/pdf') {
-      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-      const loading = pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: false, disableFontFace: true })
-      const document = await loading.promise
-      try {
-        const pages = Math.min(document.numPages, 200)
-        for (let index = 1; index <= pages && text.length <= maxText; index++) {
-          const page = await document.getPage(index)
-          const content = await page.getTextContent()
-          text += `\n[Page ${index}]\n${content.items.map(item => 'str' in item ? item.str : '').join(' ')}\n`
-          page.cleanup()
-        }
-        if (document.numPages > pages) warnings.push('PAGE_LIMIT_REACHED')
-        if (!text.replace(/\[Page \d+\]/g, '').trim()) warnings.push('NO_TEXT_OCR_UNAVAILABLE')
-      } finally { await document.destroy() }
     } else return { status: 'unsupported', text: '', warnings: ['UNSUPPORTED_ATTACHMENT_TYPE'] }
     if (text.length > maxText) warnings.push('TEXT_TRUNCATED')
-    return { status: warnings.includes('TEXT_TRUNCATED') || warnings.includes('PAGE_LIMIT_REACHED') || warnings.includes('NO_TEXT_OCR_UNAVAILABLE') ? 'partial' : 'ready', text: text.slice(0, maxText), warnings }
+    return { status: warnings.includes('TEXT_TRUNCATED') ? 'partial' : 'ready', text: text.slice(0, maxText), warnings }
   } catch { return { status: 'failed', text: '', warnings: ['EXTRACTION_FAILED'] } }
 }

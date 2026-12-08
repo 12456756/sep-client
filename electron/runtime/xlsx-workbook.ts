@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { DOMParser, XMLSerializer, onErrorStopParsing } from '@xmldom/xmldom'
 import { unzipSync, zipSync } from 'fflate'
+import type { WorkbookModel, Worksheet } from 'exceljs'
 
 const require = createRequire(import.meta.url)
 const spreadsheetNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -47,11 +48,27 @@ function normalizeExcelJsParts(bytes: Uint8Array): Uint8Array | undefined {
   return changed ? zipSync(files, { level: 0 }) : undefined
 }
 
-export async function loadXlsxWorkbook(bytes: Uint8Array, options?: Partial<import('exceljs').XlsxReadOptions>) {
+export async function loadXlsxWorkbook(bytes: Uint8Array, options?: Partial<import('exceljs').XlsxReadOptions>, readMergeRanges = false) {
   // Use the standalone bundle: the Node entry also loads streaming dependencies we do not need.
   const ExcelJS = require('exceljs/dist/exceljs.min.js') as typeof import('exceljs')
+  const mergeRanges = new Map<string, readonly string[]>()
   const load = async (source: Uint8Array) => {
     const workbook = new ExcelJS.Workbook()
+    if (readMergeRanges) {
+      const modelProperty = Object.getOwnPropertyDescriptor(ExcelJS.Workbook.prototype, 'model')
+      const applyModel = modelProperty?.set
+      if (!applyModel) throw new Error('XLSX_WORKBOOK_MODEL_UNAVAILABLE')
+      // Capture merges before ExcelJS allocates a cell for every position in each range.
+      Object.defineProperty(workbook, 'model', { ...modelProperty, set(model: WorkbookModel) {
+        mergeRanges.clear()
+        const worksheets = (model.worksheets as Array<Worksheet & { mergeCells?: string[] }>).map(sheet => {
+          const { mergeCells, ...unmerged } = sheet
+          if (mergeCells) mergeRanges.set(sheet.name, mergeCells)
+          return unmerged as Worksheet
+        })
+        applyModel.call(this, { ...model, worksheets })
+      } })
+    }
     await workbook.xlsx.load(Buffer.from(source) as unknown as Parameters<typeof workbook.xlsx.load>[0], options)
     return workbook
   }
@@ -62,5 +79,5 @@ export async function loadXlsxWorkbook(bytes: Uint8Array, options?: Partial<impo
     if (!normalized) throw error
     workbook = await load(normalized)
   }
-  return { workbook, formulaType: ExcelJS.ValueType.Formula }
+  return { workbook, formulaType: ExcelJS.ValueType.Formula, mergeRanges }
 }

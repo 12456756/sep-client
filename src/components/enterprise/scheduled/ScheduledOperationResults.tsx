@@ -6,6 +6,7 @@ import { TERMINAL_RUNS } from '../../../features/enterprise/scheduled-task-model
 const operationNames: Record<string, string> = {
   [WECHAT_SEND_TOOL]: '微信投递',
   dingtalk_execute: '钉钉操作', qqmail_execute: 'QQ 邮件', feishu_execute: '飞书操作', wecom_execute: '企业微信操作',
+  mail_assistant_execute: '邮件助手',
   kdocs_execute: '金山文档操作', tencent_meeting_execute: '腾讯会议操作',
   mcp__playwright__browser_submit_scheduled_form: '网页表单',
   mcp__playwright__browser_navigate: '网页导航',

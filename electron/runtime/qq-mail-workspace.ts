@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { qqMailCredentialsSchema, type ConnectorState, type QQMailCredentials } from '../../src/shared/connectors'
 import type { ConnectorStore } from '../data/connector-store'
+import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorCommandBinding, type ConnectorCommandResult, type ConnectorRuntimePort } from '../domain/connectors'
@@ -52,7 +53,7 @@ export class QQMailWorkspaceRuntime implements ConnectorRuntimePort {
       if (!record || !this.current(scope) || epoch !== this.epoch) return { id: 'qqmail', status: 'disconnected' }
       if (this.versions.has(key(scope)) && this.versions.get(key(scope)) !== record.revision) return { id: 'qqmail', status: 'error', error: '邮箱连接已失效，请重新连接。' }
       return { id: 'qqmail', status: 'connected', coverage: 'mail', connectedAt: record.connectedAt, accountLabel: record.credentials.email }
-    } catch { return { id: 'qqmail', status: 'error', error: '无法读取邮箱连接，请检查系统安全存储。' } }
+    } catch (error) { return { id: 'qqmail', status: 'error', error: connectorStorageMessage(error, '本地邮箱授权数据格式异常，请重新连接。') } }
   }
   private invalidate(scope: TaskOwnerScope): void { this.leases.get(key(scope))?.abort(); this.leases.delete(key(scope)); this.versions.set(key(scope), randomUUID()) }
   async connect(scope: TaskOwnerScope, credentials?: QQMailCredentials): Promise<void> {
@@ -74,7 +75,7 @@ export class QQMailWorkspaceRuntime implements ConnectorRuntimePort {
         if (!valid()) throw new ConnectorInputError('邮箱连接已取消。')
         const revision = randomUUID()
         try { await this.options.store.write(scope, { revision, connectedAt: Date.now(), credentials: parsed.data }) }
-        catch { throw new ConnectorInputError('无法安全保存邮箱连接，请检查系统安全存储后重试。') }
+        catch (error) { throw new ConnectorInputError(connectorStorageMessage(error, '无法安全保存邮箱连接，请重试。')) }
         if (!valid()) { await this.options.store.write(scope, previous ?? null); throw new ConnectorInputError('邮箱连接已取消。') }
         this.invalidate(scope)
         this.versions.set(key(scope), revision); this.attempts.delete(key(scope))
