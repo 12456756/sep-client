@@ -532,7 +532,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       await wait(() => approvals.length === 1, 'the assembled task should reach approval')
       const firstRunAt = Date.parse('2026-11-25T06:40:00Z')
       assert.deepEqual(approvals[0]!.input, { title, goal: `${contextualTask.goal}\n\nDeliverables:\n- ${contextualTask.deliverables[0]}`,
-        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', delivery: '仅在 CSEP 交付，不发送到微信。', fullFileAccess: true })
+        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', fullFileAccess: true })
       const pending = await storage.read(scope)
       assert.equal(pending.creations?.length, 1)
       assert.equal(pending.creations?.[0]?.id, awaiting.draft.id)
@@ -567,7 +567,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
     assert.equal(submissions[1]!.requestId, awaiting.draft.id)
     assert.equal(submissions[1]!.expectedRevision, awaiting.draft.revision)
     assert.deepEqual(approvals.at(-1)!.input, { title, goal: `${original}\n\nDeliverables:\n- ${taskSpec.deliverables[0]}`,
-      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', delivery: '仅在 CSEP 交付，不发送到微信。', fullFileAccess: true })
+      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', fullFileAccess: true })
     assert.deepEqual((await storage.read(scope)).definitions, [])
     assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: scenario !== 'deny' }), true)
     await idle()
@@ -608,7 +608,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       await wait(() => approvals.length === approvalCount + 2, 'content change should request approval')
       const goal = original.input.goal.replaceAll('report.txt', 'report.md')
       assert.deepEqual(approvals.at(-1)!.input, { id: original.id, title: '黄金日报', newGoal: goal, timezone: 'Asia/Shanghai', enabled: true,
-        nextRunAt: original.nextRunAt, delivery: '仅在 CSEP 交付，不发送到微信。' })
+        nextRunAt: original.nextRunAt })
       assert.deepEqual((await storage.read(scope)).definitions, [updated])
       assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: true }), true)
       await idle()

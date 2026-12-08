@@ -69,6 +69,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
       const canResume = !terminal && !!resume
       const enables = canResume && !!creation.fromConversation && (uncertain ? uncertain.request.resumeFromProgress === 'retry' : action === 'retry')
       const timingId = enables ? `${deleteHintPrefix}-${creation.id}-timing` : undefined
+      const delivery = enables ? scheduledWechatDeliveryPreview(scheduledWechatRequestText(creation.messages)) : undefined
       const deleteHint = cancelling ? '正在取消创建，暂时无法删除。'
         : working ? '创建中暂不可删除，可等待完成或取消创建。'
           : uncertain?.sending ? '请求提交中，暂时无法删除。'
@@ -83,7 +84,7 @@ export function ScheduledCreationList({ model, onResume, onOpen }: {
         {creation.interpretation?.reasons.map(reason => <p key={reason.code} className="ent-sch-help">{reason.message}</p>)}
         {creation.error ? <p className="ent-sch-modal-error" role="alert">{creation.error}</p> : null}
         {uncertain?.error ? <p className="ent-sch-modal-error" role="alert">{uncertain.error}</p> : null}
-        {enables && <p id={timingId} className="ent-sch-help">{scheduleSummary(creation)}<br />{scheduledWechatDeliveryPreview(scheduledWechatRequestText(creation.messages))}</p>}
+        {enables && <p id={timingId} className="ent-sch-help">{scheduleSummary(creation)}{delivery && <><br />{delivery}</>}</p>}
         <footer className="ent-sch-actions">
           {creation.stage === 'completed' && creation.definitionId ? <button type="button" className="ent-btn sm" onClick={() => onOpen(creation.definitionId!)}>查看执行记录<ArrowRight size={14} /></button> : null}
           {!terminal ? <button type="button" className="ent-btn ghost sm" disabled={cancelling} onClick={() => void model.cancelCreation(creation)}><X size={14} />{cancelling ? '正在取消…' : '取消创建'}</button> : null}

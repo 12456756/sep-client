@@ -206,7 +206,7 @@ test('conversation review and saved schedule agree on sending the generated file
   try {
     const receipt = await h.creation.submitConversation({ ...request, message: '在今天16:37生成一份文档，正文内容为“测试”，将文档保存为可发送的文件，并将该文件发送到微信。' }, {
       candidate, conversationId: 'chat', receivedAt: Date.parse('2026-10-21T08:00Z'), signal: new AbortController().signal,
-      approve: async input => { reviewedGoal = input.goal; assert.match(scheduledWechatDeliveryPreview(input.goal), /^发送到绑定微信：一份成果文件$/); return true },
+      approve: async input => { reviewedGoal = input.goal; assert.equal(scheduledWechatDeliveryPreview(input.goal), '发送到绑定微信：一份成果文件'); return true },
     })
     assert.equal(receipt.status, 'created', 'message' in receipt ? receipt.message : undefined)
     const definition = h.data.definitions[0]!

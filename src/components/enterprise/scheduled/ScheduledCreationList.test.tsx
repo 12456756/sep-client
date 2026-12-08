@@ -30,7 +30,7 @@ function render(stage: ScheduledCreation['stage'], options: Partial<Pick<Schedul
 test('conversation drafts use an explicit enable button for retries and keep clarification separate', () => {
   const retry = render('failed')
   assert.doesNotMatch(retry, /aria-label="继续创建：/)
-  assert.match(retry, /预计首次执行：待校验；频率：待校验/)
+  assert.match(retry, /预计首次执行：待校验；频率：待校验<\/p>/)
   assert.match(retry, /<button[^>]*aria-describedby="[^"]+-timing"[^>]*>.*继续创建并启用<\/button>/)
   for (const stage of ['needs_input', 'blocked'] as const) {
     const html = render(stage)

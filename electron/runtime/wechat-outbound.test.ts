@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { EmployeeWorkPlan, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
-import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
+import { previewScheduledWechatIntent, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { ScheduledOperations, scheduledOperationIssue } from '../service/scheduled-operations'
 import { WechatOutboundUncertainError, WechatOutboundUnavailableError } from '../errors/wechat-outbound-error'
@@ -61,6 +61,14 @@ test('scheduled WeChat delivery understands direct requests without treating quo
   assert.deepEqual(previewScheduledWechatIntent('Generate a report. Send "Report ready" to my WeChat.'), { intent: { text: { literal: 'Report ready' } } })
   assert.deepEqual(previewScheduledWechatIntent('Send report.pdf to my WeChat.'), { intent: { file: { name: 'report.pdf', single: true } } })
   assert.deepEqual(previewScheduledWechatIntent('请把 xlsx 文件发到当前绑定微信。'), { intent: { file: { extensions: ['xlsx'] } } })
+})
+
+test('schedule review only shows a WeChat delivery preview for a direct request', () => {
+  for (const goal of ['生成并保存日报。', '生成 Markdown 文件，并将该文件发送到邮箱 report@example.com。', '生成日报，不要发到微信。']) {
+    assert.equal(scheduledWechatDeliveryPreview(goal), undefined, goal)
+  }
+  assert.equal(scheduledWechatDeliveryPreview('将该文件发送到绑定微信。'), '发送到绑定微信：一份成果文件')
+  assert.equal(scheduledWechatDeliveryPreview('发送到我的微信账号。'), '微信投递待明确：请补充要发送的正文或文件。')
 })
 
 test('scheduled file delivery recognizes the bound recipient without sending the quoted file contents', () => {
