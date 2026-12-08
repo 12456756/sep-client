@@ -16,7 +16,7 @@
     "package": "npm run package:local:stable",
     "package:native-chat-candidate": "node scripts/package-native-chat-candidate.mjs",
     "typecheck": "tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "lint": "eslint . --ext .ts,.tsx",
+    "lint": "eslint \"electron/**/*.ts\" \"src/**/*.ts\" \"src/**/*.tsx\"",
     "auth:smoke": "bash scripts/test-auth-flow.sh",
     "check:boundaries": "tsx scripts/check-boundaries.ts",
     "test:renderer": "tsx --test src/features/enterprise/*.test.ts src/features/knowledge/*.test.ts src/features/speech/*.test.ts src/shared/*.test.ts src/components/ToolApprovalDialog.test.tsx src/components/workspace/WorkspaceComposer.test.tsx src/components/enterprise/arrange/*.test.tsx src/components/enterprise/scheduled/*.test.tsx src/features/update/*.test.ts src/components/enterprise/UpdateNotice.test.tsx src/components/enterprise/update-restart.test.ts src/pages/enterprise/WorkDetailPage.test.tsx src/pages/enterprise/EmployeesPage.test.tsx src/pages/enterprise/EmployeeDetailPage.test.tsx src/components/enterprise/AppSideNav.test.tsx src/components/enterprise/DefaultWorkspaceSettings.test.tsx src/pages/enterprise/WorkListPane.test.tsx src/pages/enterprise/WorkListActions.test.tsx src/features/skill-import/*.test.ts src/pages/SkillImportPage.test.tsx",
