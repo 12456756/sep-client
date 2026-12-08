@@ -46,6 +46,7 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
     events,
     planning,
     cancellable,
+    cancelling,
     start,
     cancel,
     requestEmployeeAccess,
@@ -158,6 +159,8 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
   };
 
   const intentStepById = useMemo(() => new Map((draft?.intentAnalysis?.steps ?? []).map(step => [step.id, step])), [draft?.intentAnalysis]);
+  const cancelButtonLabel = cancelling === 'requesting' ? '正在发送取消请求…' : cancelling === 'waiting' ? '正在取消…' : '取消编排';
+  const cancelStatus = cancelling === 'requesting' ? '正在发送取消请求。' : '取消请求已受理，正在等待当前编排步骤结束。';
   if (recordId && !draft) return <div className="ent-auto-arrange" role="status">{loadFailed ? <button type="button" className="ent-arr-second" onClick={() => void reload()}><RefreshCw size={14} aria-hidden />重新读取</button> : '正在读取规划记录'}</div>;
 
   return (
@@ -261,7 +264,14 @@ export function AutoArrange({ employees, busy, onStart, onPlanningStart, setting
           </footer>
         </AutoArrangeAnimation>
       ) : null}
-      {planning && draft ? <button type="button" className="ent-arr-second" disabled={!cancellable} onClick={() => void cancel()}><X size={14} aria-hidden />取消编排</button> : null}
+      {planning && draft ? <>
+        <button type="button" className="ent-arr-second" disabled={!cancellable || Boolean(cancelling)} onClick={() => void cancel()}>
+          <X size={14} aria-hidden />{cancelButtonLabel}
+        </button>
+        {cancelling ? <p className="ent-arr-cancel-status" role="status" aria-live="polite">
+          {cancelStatus}
+        </p> : null}
+      </> : null}
     </div>
   );
 }

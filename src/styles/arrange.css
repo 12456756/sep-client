@@ -99,6 +99,7 @@
 .ent-arr-second { border: 1px solid var(--ent-line); color: var(--ent-ink-2); background: var(--ent-panel); }
 .ent-arr-second:hover:not(:disabled) { border-color: var(--arr-card-hover); color: var(--ent-brand-ink); }
 .ent-arr-second:disabled { color: var(--ent-ink-3); cursor: not-allowed; }
+.ent-arr-cancel-status { align-self: center; margin: 8px 0 0; color: var(--ent-ink-3); font-size: 13px; line-height: 1.5; text-align: center; }
 .ent-arr-ghost { min-height: 38px; padding: 0 12px; border: 0; color: var(--ent-ink-2); background: transparent; }
 .ent-arr-ghost:hover { color: var(--ent-brand-ink); background: var(--ent-brand-softer); }
 

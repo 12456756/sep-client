@@ -12,6 +12,7 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
   const [localId, setLocalId] = useState<string | null>(null)
   const id = recordId ?? localId
   const [submitting, setSubmitting] = useState(false)
+  const [cancelling, setCancelling] = useState<'requesting' | 'waiting' | null>(null)
   const submittingRef = useRef(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const { capture } = useOperationFeedback(bindingKey)
@@ -24,6 +25,9 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
   const events = snapshot?.progress?.events ?? EMPTY_EVENTS
   const planning = submitting || draft?.status === 'planning'
   const cancellable = draft?.status === 'planning' && Boolean(draft.lastPlanning?.planningId)
+  useEffect(() => {
+    if (!cancellable) setCancelling(null)
+  }, [cancellable, draft?.lastPlanning?.planningId])
   const reload = useCallback(async () => {
     if (!id || !controller) return
     const notice = capture()
@@ -60,13 +64,15 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
     finally { submittingRef.current = false; if (notice.isCurrent()) setSubmitting(false) }
   }
   const cancel = async (): Promise<void> => {
-    if (!draft?.lastPlanning || draft.status !== 'planning') return
+    if (!draft?.lastPlanning || draft.status !== 'planning' || cancelling) return
     const notice = capture()
+    setCancelling('requesting')
     try {
       const result = await window.electronAPI.cancelArrangementPlanning({ draftId: draft.id, planningId: draft.lastPlanning.planningId })
       if (!result.success) throw responseError(result, 'cancel')
+      setCancelling(result.cancelled ? 'waiting' : null)
       await controller?.load(draft.id)
-    } catch (error) { notice.fail(error, 'cancel') }
+    } catch (error) { setCancelling(null); notice.fail(error, 'cancel') }
   }
   const recheckDraft = async (target: ArrangementDraft, modelId: string): Promise<void> => {
     if (submittingRef.current || !controller) return
@@ -96,7 +102,7 @@ export function useAutoPlanning(bindingKey = '', recordId?: string, onRecorded?:
       if (!await recoverDraftRevisionConflict(error, () => controller?.load(draft.id) ?? Promise.resolve(), cause => notice.fail(cause, 'read'))) notice.fail(error, 'request')
     }
   }
-  return { draft, setDraft, events, planning, cancellable, start, cancel, loadFailed, reload,
+  return { draft, setDraft, events, planning, cancellable, cancelling, start, cancel, loadFailed, reload,
     requestEmployeeAccess: (stepId: string, employeeId: string) => access({ stepId, employeeId }),
     refreshEmployeeAccess: (requestId: string) => access({ requestId }),
     recheck: async () => { if (draft) await recheckDraft(draft, draft.planningModelId ?? snapshot?.progress?.modelId ?? '') },
