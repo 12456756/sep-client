@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { X509Certificate } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -14,9 +14,12 @@ const foundation = 'http://schemas.microsoft.com/appx/manifest/foundation/window
 function validateWindowsShareManifest(manifest) {
   const parser = new SaxesParser({ xmlns: true })
   let depth = 0
+  let packageRoot = false
   let identity
+  parser.on('doctype', () => { throw new Error('Unexpected Windows share target manifest DTD') })
   parser.on('opentag', tag => {
     depth++
+    if (depth === 1) packageRoot = tag.uri === foundation && tag.local === 'Package'
     if (depth !== 2 || tag.uri !== foundation || tag.local !== 'Identity') return
     if (identity) throw new Error('Duplicate Windows share target package identity')
     identity = tag.attributes
@@ -24,15 +27,15 @@ function validateWindowsShareManifest(manifest) {
   parser.on('closetag', () => { depth-- })
   parser.write(manifest).close()
   const version = identity?.Version?.value
-  if (identity?.Name?.value !== 'YuanjiAI.ShareTarget.Dev' || identity.Publisher?.value !== publisher
+  if (!packageRoot || identity?.Name?.value !== 'YuanjiAI.ShareTarget.Dev' || identity.Publisher?.value !== publisher
     || identity.ProcessorArchitecture?.value !== 'x64' || !/^\d{1,5}(\.\d{1,5}){3}$/.test(version ?? '')) {
     throw new Error('Windows share target package identity, publisher or architecture does not match CSEP')
   }
   return version
 }
 
-async function inspectPackage(file, env) {
-  if (process.platform !== 'win32' || !env.SystemRoot || !isAbsolute(env.SystemRoot)) throw new Error('Windows share target signing must be verified on Windows')
+async function inspectPackage(file, env, unsigned = false) {
+  if (process.platform !== 'win32' || !env.SystemRoot || !isAbsolute(env.SystemRoot)) throw new Error('Windows share target package must be verified on Windows')
   const powershell = join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'))
   const command = `
@@ -42,9 +45,13 @@ async function inspectPackage(file, env) {
     try {
       $manifests = @($archive.Entries | Where-Object FullName -CEQ 'AppxManifest.xml')
       $signatures = @($archive.Entries | Where-Object FullName -CEQ 'AppxSignature.p7x')
-      if ($manifests.Count -ne 1 -or $manifests[0].Length -gt 65536 -or $signatures.Count -ne 1 -or $signatures[0].Length -le 0) {
-        throw 'MSIX must contain a manifest and its own signature'
+      if ($manifests.Count -ne 1 -or $manifests[0].Length -gt 65536 -or
+        ${unsigned ? `$signatures.Count -ne 0 -or @($archive.Entries | Where-Object FullName -IEQ 'AppxSignature.p7x').Count -ne 0` : '$signatures.Count -ne 1 -or $signatures[0].Length -le 0'}) {
+        throw '${unsigned ? 'Expected an unsigned MSIX with exactly one manifest' : 'MSIX must contain a manifest and its own signature'}'
       }
+      ${unsigned ? `foreach ($name in @('AppxBlockMap.xml', '[Content_Types].xml', 'YuanjiAI.ShareTarget.exe')) {
+        if (@($archive.Entries | Where-Object { $_.FullName -ceq $name -and $_.Length -gt 0 }).Count -ne 1) { throw 'Missing unsigned share target package part' }
+      }` : ''}
       $reader = [IO.StreamReader]::new($manifests[0].Open())
       try {
         $buffer = New-Object 'char[]' 65537
@@ -67,7 +74,24 @@ async function inspectPackage(file, env) {
 
 export async function afterWindowsSharePack(context, { env = process.env, inspect = inspectPackage } = {}) {
   const source = env.SEP_WINDOWS_SHARE_TARGET_DIR?.trim()
-  if (context.electronPlatformName !== 'win32' || context.arch !== 1 || !source) return
+  const unsigned = env.SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX?.trim()
+  if (context.electronPlatformName !== 'win32' || context.arch !== 1 || (!source && !unsigned)) return
+  if (source && unsigned) throw new Error('Choose exactly one Windows share target signing mode')
+  const destination = join(context.appOutDir, 'resources', 'windows-share-target')
+  if (unsigned) {
+    if (!isAbsolute(unsigned) || !unsigned.toLowerCase().endsWith('.msix')) throw new Error('SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX must be an absolute MSIX path')
+    const msix = await readFile(unsigned)
+    if (!msix.length || msix.length > 2 * 1024 * 1024) throw new Error('Unexpected unsigned Windows share target size')
+    const details = await inspect(unsigned, env, true)
+    if (details.status !== 'NotSigned' || details.subject) throw new Error('Local signing requires a genuinely unsigned Windows share target')
+    const version = validateWindowsShareManifest(details.manifest)
+    if (!(await readFile(unsigned)).equals(msix)) throw new Error('Windows share target changed during verification')
+    await mkdir(destination, { recursive: true })
+    await writeFile(join(destination, 'YuanjiAI.ShareTarget.unsigned.msix'), msix, { flag: 'wx' })
+    await writeFile(join(destination, 'unsigned-sha256.txt'), `${createHash('sha256').update(msix).digest('hex')}\n`, { flag: 'wx' })
+    await writeFile(join(destination, 'version.txt'), `${version}\n`, { flag: 'wx' })
+    return
+  }
   if (!isAbsolute(source)) throw new Error('SEP_WINDOWS_SHARE_TARGET_DIR must be absolute')
   const sourceMsix = join(source, msixName)
   const msix = await readFile(sourceMsix)
@@ -86,7 +110,6 @@ export async function afterWindowsSharePack(context, { env = process.env, inspec
   if (signer.status !== 'Valid' && !(leaf && signer.code === '800B0109')) throw new Error('Windows share target signature verification failed')
   if (!(await readFile(sourceMsix)).equals(msix)) throw new Error('Windows share target changed during verification')
 
-  const destination = join(context.appOutDir, 'resources', 'windows-share-target')
   await mkdir(destination, { recursive: true })
   await writeFile(join(destination, msixName), msix, { flag: 'wx' })
   if (certificate) await writeFile(join(destination, certificateName), certificate, { flag: 'wx' })

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -64,4 +65,33 @@ test('never ships a digest mismatch or an untrusted signer without the matching 
     await assert.rejects(afterWindowsSharePack(context, { env, inspect: async () => ({ ...signer, status: 'UnknownError', code }) }), /signature verification failed/)
   }
   await assert.rejects(afterWindowsSharePack(context, { env, inspect: async () => ({ ...signer, subject: 'CN=Other' }) }), /unexpected.*signer/)
+})
+
+const unsignedFixture = (xml = manifest) => zipSync(Object.fromEntries([
+  ['AppxManifest.xml', xml], ['AppxBlockMap.xml', 'blockmap'], ['[Content_Types].xml', 'types'], ['YuanjiAI.ShareTarget.exe', 'receiver'],
+].map(([name, text]) => [name, strToU8(text)])))
+
+test('explicit local signing mode copies the unsigned candidate and its digest, not a certificate', async t => {
+  const { context, output, source, bytes } = await fixture(t, unsignedFixture())
+  await afterWindowsSharePack(context, { env: { SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX: join(source, msixName) }, inspect: async (_file, _env, unsigned) => {
+    assert.equal(unsigned, true)
+    return { manifest, status: 'NotSigned' }
+  } })
+  const dest = join(output, 'resources', 'windows-share-target')
+  assert.deepEqual(await readFile(join(dest, 'YuanjiAI.ShareTarget.unsigned.msix')), Buffer.from(bytes))
+  assert.equal((await readFile(join(dest, 'unsigned-sha256.txt'), 'utf8')).trim(), createHash('sha256').update(bytes).digest('hex'))
+  assert.equal((await readFile(join(dest, 'version.txt'), 'utf8')).trim(), '1.0.0.0')
+  await assert.rejects(readFile(join(dest, msixName)), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(dest, 'YuanjiAI.ShareTarget.cer')), { code: 'ENOENT' })
+})
+
+test('local signing refuses a signed candidate, a mismatched identity and conflicting configuration', async t => {
+  const { context, source, env } = await fixture(t)
+  const localEnv = { SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX: join(source, msixName) }
+  await assert.rejects(afterWindowsSharePack(context, { env: { ...env, ...localEnv } }), /exactly one/)
+  await assert.rejects(afterWindowsSharePack(context, { env: localEnv, inspect: async () => signer }), /genuinely unsigned/)
+  await assert.rejects(afterWindowsSharePack(context, { env: localEnv, inspect: async () => ({ status: 'NotSigned', manifest: manifest.replace(publisher, 'CN=Other') }) }), /identity/)
+  if (process.platform === 'win32') {
+    await assert.rejects(afterWindowsSharePack(context, { env: { ...process.env, ...localEnv } }), /Expected an unsigned MSIX/)
+  }
 })

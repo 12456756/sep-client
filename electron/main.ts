@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { installFileLogging } from './common/file-log';
 import { createRequestContext } from './controller/request-context';
 import { registerRoutes } from './controller/router';
+import { cleanExpiredMacWechatShares, discardMacWechatShare, receiveMacWechatShare } from './runtime/mac-wechat-share';
 import { receiveWindowsWechatShare } from './runtime/windows-wechat-share';
 import { listeners, routes } from './controller/routes';
 import {
@@ -53,6 +54,7 @@ const deepLinks = installSkillImportDeepLinks(app, {
   trustedInstances: new Set(resolveSkillImportInstances(process.env['SEP_SKILL_IMPORT_INSTANCES']).map(instance => instance.instanceId)),
   focus: focusMainWindow,
   windowsShare: process.platform === 'win32',
+  macShare: process.platform === 'darwin' && app.isPackaged,
 });
 
 /**
@@ -137,14 +139,26 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     });
     if (deepLinks.hasPendingLinks()) openMainWindow(backend.speech, skillImport, false);
     else openMainWindow(backend.speech, skillImport);
+    function showWechatShare(): void {
+      if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport);
+      focusMainWindow();
+      bridge.wechatShareAvailable();
+    }
     deepLinks.attachWindowsShare((id, cold) => {
       void backend.attachments.wechatShares.receive(cold, consume => receiveWindowsWechatShare(id, consume)).then(accepted => {
-        if (!accepted) return;
-        if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport);
-        focusMainWindow();
-        bridge.wechatShareAvailable();
+        if (accepted) showWechatShare();
       });
     });
+    if (process.platform === 'darwin' && app.isPackaged && !isIsolatedNativeCandidate) {
+      const inbox = join(app.getPath('appData'), 'YuanjiAI', 'WechatShare', 'Inbox');
+      void cleanExpiredMacWechatShares(inbox);
+      deepLinks.attachMacShare((id, cold) => {
+        void backend.attachments.wechatShares.receive(cold, consume => receiveMacWechatShare(id, inbox, consume)).then(async accepted => {
+          if (accepted) showWechatShare();
+          else await discardMacWechatShare(id, inbox);
+        });
+      });
+    }
     deepLinks.attach(async link => {
       if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport, false);
       await skillImport.open(link);

@@ -30,6 +30,21 @@ test('Windows share uses the existing single instance entry for cold and warm ac
   assert.equal(received.length, 2)
 })
 
+test('Mac share URLs are delivered through cold and warm single-instance activation', () => {
+  const coldId = 'c'.repeat(32), warmId = 'd'.repeat(32)
+  const app = new FakeApp()
+  const received: unknown[] = []
+  const entry = installSkillImportDeepLinks(app as never, {
+    argv: [], trustedInstances: new Set(), focus() {}, macShare: true,
+  })
+  app.emit('open-url', { preventDefault() {} }, `yuanji-wechat-share://receive/${coldId}`)
+  entry.attachMacShare((...args) => { received.push(args) })
+  app.emit('open-url', { preventDefault() {} }, `yuanji-wechat-share://receive/${warmId}`)
+  app.emit('open-url', { preventDefault() {} }, `yuanji-wechat-share://receive/${'e'.repeat(32)}?path=/untrusted`)
+  assert.deepEqual(received, [[coldId, true], [warmId, false]])
+  entry.dispose()
+})
+
 test('Windows named pipe handles split headers and rejects extra bytes or invalid lengths', { skip: process.platform !== 'win32' }, async () => {
   const payload = Buffer.alloc(28, 0x42)
   const header = Buffer.alloc(4)
@@ -110,9 +125,10 @@ test('candidate keeps its single-instance behavior without consuming official de
   const app = new FakeApp()
   let focused = 0
   const entry = installSkillImportDeepLinks(app as never, {
-    argv: ['app', url('startup')], trustedInstances: new Set(['test']), acceptLinks: false, focus() { focused++ },
+    argv: ['app', url('startup')], trustedInstances: new Set(['test']), acceptLinks: false, macShare: true, focus() { focused++ },
   })
   const received: string[] = []
+  entry.attachMacShare(() => assert.fail('isolated candidate must not receive macOS shares'))
   entry.attach(async link => { received.push(link.sessionId) })
   app.emit('open-url', { preventDefault() {} }, url('event'))
   app.emit('second-instance', {}, ['app', url('second')])

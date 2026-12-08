@@ -1,13 +1,14 @@
 import type { App } from 'electron'
 import { parseSkillImportLink } from '../common/skill-import-link'
 import { logger } from '../common/logger'
+import { parseMacWechatShareUrl } from '../runtime/mac-wechat-share'
 import { parseWindowsWechatShareArg } from '../runtime/windows-wechat-share'
 
 export type SkillImportLink = { instanceId: string; sessionId: string }
 
 /** Register synchronously, before whenReady, so macOS cold-start URLs cannot be lost. */
 export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'removeListener' | 'requestSingleInstanceLock' | 'quit'>,
-  options: { argv: readonly string[]; trustedInstances: ReadonlySet<string>; focus(): void; windowsShare?: boolean; acceptLinks?: boolean }) {
+  options: { argv: readonly string[]; trustedInstances: ReadonlySet<string>; focus(): void; windowsShare?: boolean; macShare?: boolean; acceptLinks?: boolean }) {
   const acceptLinks = options.acceptLinks !== false
   const queue: SkillImportLink[] = []
   let consume: ((link: SkillImportLink) => Promise<void>) | undefined
@@ -15,12 +16,21 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
   let disposed = false
   let onShare: ((id: string, cold: boolean) => void) | undefined
   let earlyShare: { id: string; cold: boolean; at: number } | undefined
+  let onMacShare: ((id: string, cold: boolean) => void) | undefined
+  let earlyMacShare: { id: string; cold: boolean; at: number } | undefined
   const shareFrom = (argv: readonly string[], cold: boolean) => {
     if (!options.windowsShare || disposed) return false
     const ids = argv.map(parseWindowsWechatShareArg).filter((id): id is string => id !== undefined)
     if (ids.length !== 1) return false
     if (onShare) onShare(ids[0], cold)
     else earlyShare ??= { id: ids[0], cold, at: Date.now() }
+    return true
+  }
+  const macShareFromUrl = (raw: string, cold: boolean) => {
+    const id = acceptLinks && options.macShare ? parseMacWechatShareUrl(raw) : undefined
+    if (!id || disposed) return false
+    if (onMacShare) onMacShare(id, cold)
+    else earlyMacShare ??= { id, cold, at: Date.now() }
     return true
   }
   const log = logger.child('skill-import-link')
@@ -43,7 +53,10 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
     queue.push(link)
     void drain()
   }
-  const onUrl = (event: { preventDefault(): void }, url: string) => { event.preventDefault(); enqueue(url) }
+  const onUrl = (event: { preventDefault(): void }, url: string) => {
+    event.preventDefault()
+    if (!macShareFromUrl(url, !onMacShare)) enqueue(url)
+  }
   const onSecondInstance = (_event: unknown, argv: string[]) => {
     const links = argv.filter(arg => arg.startsWith('sep-import:'))
     if (!shareFrom(argv, false) && !links.length) options.focus()
@@ -67,12 +80,20 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
       earlyShare = undefined
       if (!disposed && item && Date.now() - item.at < 25_000) handler(item.id, item.cold)
     },
+    attachMacShare(handler: (id: string, cold: boolean) => void): void {
+      onMacShare = handler
+      const item = earlyMacShare
+      earlyMacShare = undefined
+      if (!disposed && item && Date.now() - item.at < 25_000) handler(item.id, item.cold)
+    },
     hasPendingLinks(): boolean { return queue.length > 0 },
     attach(handler: (link: SkillImportLink) => Promise<void>): void { consume = handler; void drain() },
     dispose(): void {
       disposed = true
       earlyShare = undefined
+      earlyMacShare = undefined
       onShare = undefined
+      onMacShare = undefined
       queue.length = 0
       application.removeListener('open-url', onUrl)
       application.removeListener('second-instance', onSecondInstance)

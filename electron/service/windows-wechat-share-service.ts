@@ -5,9 +5,10 @@ const busyStatus: WindowsWechatShareStatus = { status: 'busy', installed: false,
 
 export interface WindowsWechatShareInstallerPort {
   inspect(): Promise<WindowsWechatShareStatus>
-  install(): Promise<WindowsWechatShareStatus>
+  install(finishLocalSigning?: boolean): Promise<WindowsWechatShareStatus>
   uninstall(): Promise<WindowsWechatShareStatus>
   openCertificate(): Promise<boolean>
+  cancelSigning?(): Promise<WindowsWechatShareStatus>
 }
 
 /** Explicit opt-in only. Construction and status reads never install or trust anything. */
@@ -21,8 +22,8 @@ export class WindowsWechatShareService {
     return this.busy ? Promise.resolve(busyStatus) : this.installer.inspect()
   }
 
-  async enable(): Promise<WindowsWechatShareStatus> {
-    return this.change(() => this.installer.install())
+  async enable(finishLocalSigning?: boolean): Promise<WindowsWechatShareStatus> {
+    return this.change(() => this.installer.install(finishLocalSigning))
   }
 
   async disable(): Promise<WindowsWechatShareStatus> {
@@ -31,7 +32,14 @@ export class WindowsWechatShareService {
 
   async openCertificate(): Promise<boolean> {
     requireScope(this.scope)
-    return !this.busy && this.installer.openCertificate()
+    if (this.busy) return false
+    this.busy = true
+    try { return await this.installer.openCertificate() }
+    finally { this.busy = false }
+  }
+
+  async cancelSigning(): Promise<WindowsWechatShareStatus> {
+    return this.change(() => this.installer.cancelSigning?.() ?? this.installer.inspect())
   }
 
   private async change(action: () => Promise<WindowsWechatShareStatus>): Promise<WindowsWechatShareStatus> {

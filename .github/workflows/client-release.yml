@@ -167,6 +167,17 @@ jobs:
           FFMPEG_BUILD_JOBS: 3
         run: bash scripts/build-local-media-mac.sh "$TARGET_ARCH"
       - run: npm run package:ci:stable:mac -- dmg zip --${{ matrix.arch }}
+      - name: Verify embedded WeChat Share Extension
+        shell: bash
+        run: |
+          shopt -s nullglob
+          product=$(node -p 'require("./package.json").build.productName')
+          apps=(dist/local/stable/mac*/"$product.app")
+          test "${#apps[@]}" = 1
+          extension="${apps[0]}/Contents/PlugIns/YuanjiAIWechatShare.appex"
+          test -x "$extension/Contents/MacOS/YuanjiAIWechatShare"
+          /usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$extension/Contents/Info.plist" | grep -Fx 'com.apple.share-services'
+          codesign --verify --strict "$extension"
       - name: Exercise signed bundled Python (macOS)
         shell: bash
         run: |

@@ -279,9 +279,12 @@ test('macOS packaging declares microphone purpose and signed audio input access'
   }
 })
 
-test('local and signed installers preserve the Skills import system protocol', () => {
+test('local and signed installers preserve both local import protocols', () => {
   const build = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).build
-  assert.deepEqual(build.protocols, [{ name: 'SEP Skills Import', schemes: ['sep-import'] }])
+  assert.deepEqual(build.protocols, [
+    { name: 'SEP Skills Import', schemes: ['sep-import'] },
+    { name: 'YuanjiAI WeChat Share', schemes: ['yuanji-wechat-share'] },
+  ])
   assert.deepEqual(createBuilderConfig(build, 'stable').protocols, build.protocols)
   const signed = createBuilderConfig(build, 'stable', { signed: true, platform: 'darwin', env: { SEP_MAC_TEAM_ID: 'ABCDE12345', APPLE_KEYCHAIN_PROFILE: 'test-profile' } })
   assert.deepEqual(signed.protocols, build.protocols)

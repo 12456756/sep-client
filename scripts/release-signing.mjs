@@ -40,6 +40,7 @@ export function signingConfiguration(env = process.env, platform = process.platf
       forceCodeSigning: true,
       mac: {
         type: 'distribution',
+        sign: 'scripts/mac-wechat-share-sign.cjs',
         identity: team,
         hardenedRuntime: true,
         entitlements: 'build/entitlements.mac.plist',

@@ -35,9 +35,10 @@ const trusted = { trustedMainFrame: true } as const
 
 export const systemRoutes = [
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.status() }), trusted),
-  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.enable() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, z.boolean().optional(), async (ctx, finishLocalSigning) => ({ success: true, data: await ctx.windowsWechatShare.enable(finishLocalSigning) }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.disable() }), trusted),
   route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.openCertificate() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_CANCEL_SIGNING, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.cancelSigning() }), trusted),
   route(INVOKE_CHANNELS.WINDOW_CLOSE, windowCloseCommand, async (ctx, input) => {
     const window = ctx.window()
     if (!window || !ctx.windowClose) throw appError('INVALID_STATE')

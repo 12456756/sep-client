@@ -33,6 +33,7 @@ test('signed-out clients cannot install or remove the share target', async () =>
   await assert.rejects(service.enable(), unauthorized)
   await assert.rejects(service.disable(), unauthorized)
   await assert.rejects(service.openCertificate(), unauthorized)
+  await assert.rejects(service.cancelSigning(), unauthorized)
 })
 
 test('a pending install blocks duplicate enable and disable; a failure allows a later explicit retry', async () => {

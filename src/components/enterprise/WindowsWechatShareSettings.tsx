@@ -6,7 +6,7 @@ import { useOperationFeedback } from '../feedback/use-operation-feedback'
 import '../../styles/windows-wechat-share-settings.css'
 
 function statusLabel(status: WindowsWechatShareStatus['status']): string {
-  return { enabled: '已启用', disabled: '未启用', unavailable: '当前版本未包含', repair: '需要修复', update: '有可用更新', busy: '处理中', error: '需要重试', untrusted: '需要确认证书', conflict: '存在注册冲突' }[status]
+  return { enabled: '已启用', disabled: '未启用', unavailable: '当前版本未包含', external: '本机已安装', repair: '需要修复', update: '有可用更新', busy: '处理中', error: '需要重试', untrusted: '需要确认证书', conflict: '存在注册冲突' }[status]
 }
 
 export function WindowsWechatShareSettings() {
@@ -14,7 +14,7 @@ export function WindowsWechatShareSettings() {
   const { capture } = useOperationFeedback()
   const confirmation = useRef<AbortController | null>(null)
   const [state, setState] = useState<WindowsWechatShareStatus | null>(null)
-  const [operation, setOperation] = useState<'loading' | 'enabling' | 'disabling' | 'certificate' | null>('loading')
+  const [operation, setOperation] = useState<'loading' | 'enabling' | 'disabling' | 'certificate' | 'canceling' | null>('loading')
   const [error, setError] = useState<string | null>(null)
   const load = useCallback(async () => {
     const scope = capture()
@@ -38,14 +38,17 @@ export function WindowsWechatShareSettings() {
   const change = async (enabled: boolean) => {
     if (operation || confirmation.current) return
     const scope = capture()
-    if (enabled) {
+    const preparing = enabled && state?.localSigning && state.status !== 'untrusted'
+    if (enabled && !(state?.localSigning && state.status === 'untrusted')) {
       const pending = new AbortController()
       confirmation.current = pending
       const accepted = await feedback.ask({
         key: 'enable-windows-wechat-share',
         title: state?.status === 'update' ? '更新微信分享' : '启用微信分享',
-        message: '继续后，Windows 将尝试安装微信分享组件并注册分享入口。内测组件可能需要管理员确认证书。取消或跳过均不影响元机AI的正常使用。',
-        actionLabel: '安装分享组件',
+        message: preparing
+          ? '将下载约 46 MB 的签名工具，为此设备生成有效期 14 天的临时签名。安装前需要管理员确认 Windows 对证书的信任。取消不影响元机AI的其他功能。'
+          : '继续后，Windows 将尝试安装分享组件并注册分享入口。未能安装不影响元机AI的其他功能。',
+        actionLabel: preparing ? '生成临时签名' : '安装分享组件',
         signal: pending.signal,
       })
       confirmation.current = null
@@ -54,7 +57,7 @@ export function WindowsWechatShareSettings() {
     setOperation(enabled ? 'enabling' : 'disabling')
     setError(null)
     try {
-      const result = enabled ? await window.electronAPI.enableWindowsWechatShare() : await window.electronAPI.disableWindowsWechatShare()
+      const result = enabled ? await window.electronAPI.enableWindowsWechatShare(state?.localSigning === true && state.status === 'untrusted') : await window.electronAPI.disableWindowsWechatShare()
       if (!scope.isCurrent()) return
       if (result.success && result.data) setState(result.data)
       else setError(result.error?.message || '微信分享入口操作失败，请重试。')
@@ -65,6 +68,23 @@ export function WindowsWechatShareSettings() {
     }
   }
   const busy = operation !== null
+  const awaitingTrust = state?.status === 'untrusted' && state.localSigning
+  const cancelSigning = async () => {
+    if (busy || confirmation.current || !awaitingTrust) return
+    const scope = capture()
+    setError(null)
+    setOperation('canceling')
+    try {
+      const result = await window.electronAPI.cancelWindowsWechatShareSigning()
+      if (!scope.isCurrent()) return
+      if (result.success && result.data) setState(result.data)
+      else setError(result.error?.message || '无法取消签名，请重试。')
+    } catch {
+      if (scope.isCurrent()) setError('无法取消签名，请重试。')
+    } finally {
+      if (scope.isCurrent()) setOperation(null)
+    }
+  }
   const openCertificate = async () => {
     if (busy || confirmation.current || state?.status !== 'untrusted' || !state.certificateAvailable) return
     const scope = capture()
@@ -72,9 +92,9 @@ export function WindowsWechatShareSettings() {
     setOperation('certificate')
     try {
       const result = await window.electronAPI.openWindowsWechatShareCertificate()
-      if (scope.isCurrent() && (!result.success || !result.data)) setError('无法打开内测证书，请联系管理员。')
+      if (scope.isCurrent() && (!result.success || !result.data)) setError('无法打开分享组件签名证书，请重试。')
     } catch {
-      if (scope.isCurrent()) setError('无法打开内测证书，请联系管理员。')
+      if (scope.isCurrent()) setError('无法打开分享组件签名证书，请重试。')
     } finally {
       if (scope.isCurrent()) setOperation(null)
     }
@@ -83,10 +103,19 @@ export function WindowsWechatShareSettings() {
     <div className="windows-wechat-share-heading"><MessageSquareShare size={19} aria-hidden /><strong>微信分享组件</strong></div>
     <div className="windows-wechat-share-status" role="status"><span className={`windows-wechat-share-dot ${busy ? 'busy' : state?.status ?? 'error'}`} aria-hidden />{operation === 'loading' ? '正在读取状态' : busy ? '处理中' : state ? statusLabel(state.status) : '状态未知'}{state?.packageVersion ? ` · ${state.packageVersion}` : ''}</div>
     <p className="windows-wechat-share-message" aria-live="polite">{error || state?.message || (busy ? '正在读取微信分享入口状态。' : '')}</p>
+    {awaitingTrust && <div className="windows-wechat-share-guide">
+      <ol aria-label="证书导入步骤">
+        <li>打开签名证书后，在 Windows 窗口点<strong>「安装证书」</strong>。</li>
+        <li>在向导第一页选<strong>「本地计算机」</strong>，不要选「当前用户」。如有管理员提示，请确认。</li>
+        <li>选<strong>「将所有的证书都放入下列存储」</strong>，点「浏览」，选择<strong>「受信任的人」</strong>，然后完成导入。</li>
+      </ol>
+      <p>导入成功后，回到这里点<strong>「已信任，安装组件」</strong>。取消启用不影响元机AI，也不会移除已导入的证书。</p>
+    </div>}
     <div className="windows-wechat-share-actions">
-      {state?.status !== 'enabled' && <button type="button" className="ent-btn" disabled={busy || !state || ['unavailable', 'busy', 'conflict'].includes(state.status)} onClick={() => { void change(true) }}><ShieldCheck size={15} aria-hidden />{operation === 'enabling' ? '处理中…' : state?.status === 'update' ? '更新微信分享' : '启用微信分享'}</button>}
-      {state?.installed && <button type="button" className="ent-btn" disabled={busy} onClick={() => { void change(false) }}><X size={15} aria-hidden />{operation === 'disabling' ? '正在关闭…' : '关闭入口'}</button>}
-      {state?.status === 'untrusted' && state.certificateAvailable && <button type="button" className="ent-btn" disabled={busy} onClick={() => { void openCertificate() }}><FileKey size={15} aria-hidden />查看内测证书</button>}
+      {state?.status === 'untrusted' && state.certificateAvailable && <button type="button" className={awaitingTrust ? 'ent-btn primary' : 'ent-btn'} disabled={busy} onClick={() => { void openCertificate() }}><FileKey size={15} aria-hidden />打开签名证书</button>}
+      {state?.status !== 'enabled' && state?.status !== 'external' && <button type="button" className="ent-btn" disabled={busy || !state || ['unavailable', 'busy', 'conflict'].includes(state.status)} onClick={() => { void change(true) }}><ShieldCheck size={15} aria-hidden />{operation === 'enabling' ? '处理中…' : awaitingTrust ? '已信任，安装组件' : state?.status === 'update' ? '更新微信分享' : '启用微信分享'}</button>}
+      {awaitingTrust && <button type="button" className="ent-btn" disabled={busy} onClick={() => { void cancelSigning() }}><X size={15} aria-hidden />取消启用</button>}
+      {state?.installed && state.status !== 'external' && !awaitingTrust && <button type="button" className="ent-btn" disabled={busy} onClick={() => { void change(false) }}><X size={15} aria-hidden />{operation === 'disabling' ? '正在关闭…' : '关闭入口'}</button>}
       <button type="button" className="ent-settings-icon" disabled={busy} onClick={() => { void load() }} aria-label="刷新微信分享入口状态" title="刷新状态"><RefreshCw size={15} aria-hidden /></button>
     </div>
   </section>

@@ -223,13 +223,14 @@ class BackendRuntime {
     const devShareResources = app.isPackaged ? '' : process.env.SEP_WINDOWS_SHARE_TARGET_DEV_RESOURCES?.trim() ?? ''
     const devShareEnabled = process.defaultApp === true && isAbsolute(devShareResources)
     const shareResourcesRoot = devShareEnabled ? devShareResources : process.resourcesPath
-    const shareSupported = process.platform === 'win32' && process.arch === 'x64' && (app.isPackaged || devShareEnabled)
+    const shareMode = process.platform !== 'win32' || process.arch !== 'x64' ? 'unsupported'
+      : app.isPackaged || devShareEnabled ? 'manage' : process.defaultApp === true ? 'inspect' : 'unsupported'
     const shareProtocolClient = devShareEnabled ? {
       isDefaultProtocolClient: (protocol: string) => app.isDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
       setAsDefaultProtocolClient: (protocol: string) => app.setAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
       removeAsDefaultProtocolClient: (protocol: string) => app.removeAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
     } : app
-    this.windowsWechatShare = new WindowsWechatShareService(this, createWindowsWechatShareInstaller(shareProtocolClient, shareResourcesRoot, shareSupported, path => shell.openPath(path)))
+    this.windowsWechatShare = new WindowsWechatShareService(this, createWindowsWechatShareInstaller(shareProtocolClient, shareResourcesRoot, shareMode, path => shell.openPath(path)))
     this.modelTraces = new ModelTraceStore(join(userDataDir, 'model-logs'))
     this.renderer = renderer
     this.isEncryptionAvailable = isEncryptionAvailable

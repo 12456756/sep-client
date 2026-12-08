@@ -438,9 +438,10 @@ export interface ElectronAPI {
   dismissWechatShare: (input: WechatShareOwner & { shareId: string }) => Promise<IpcCommandResult>
   finishWechatShare: (input: WechatShareOwner & { sessionId: string; composerId: string; previewId: string; add: boolean }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
   getWindowsWechatShareStatus: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
-  enableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  enableWindowsWechatShare: (finishLocalSigning?: boolean) => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
   disableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
   openWindowsWechatShareCertificate: () => Promise<IpcCommandResult & { data?: boolean }>
+  cancelWindowsWechatShareSigning: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
   selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession | AttachmentView[] }>
   previewAttachmentFolder: (input: { sessionId: string; composerId: string; pasteId: string }) => Promise<IpcCommandResult & { data?: AttachmentFolderPreview }>
   importAttachmentFolder: (input: { sessionId: string; previewId: string; candidateIds: string[] }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
