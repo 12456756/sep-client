@@ -37,6 +37,6 @@ function ScopedScheduledTasksPage({ workspace, scopeKey }: { workspace: Enterpri
     {model.data && <ScheduledTaskHome workspace={workspace} model={model} selectedDefinition={definition} defaultDirectory={defaultDirectory} onCreate={create} />}
     {editor && model.data && (route.view === 'new' || definition) ? definition?.plan?.kind === 'arrangement' && definition.plan.source
       ? <WorkScheduleDialog key={definition.id} definition={definition} scopeKey={scopeKey ?? 'local'} onClose={() => workspace.replaceRoute({ name: 'scheduled', taskId: definition.id, view: 'configuration' })} onCreated={saved => { void model.refresh(); workspace.replaceRoute({ name: 'scheduled', taskId: saved.id, view: 'configuration' }) }} />
-      : <ScheduledTaskEditor key={route.taskId ?? 'new'} definition={route.view === 'edit' ? definition : undefined} workspace={workspace} model={model} defaultDirectory={defaultDirectory} /> : null}
+      : <ScheduledTaskEditor key={route.taskId ?? 'new'} definition={route.view === 'edit' ? definition : undefined} workspace={workspace} model={model} defaultDirectory={defaultDirectory} openDataRange={route.editSection === 'data-range'} /> : null}
   </div>
 }

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
@@ -13,9 +13,10 @@ import { resolveTaskModel } from '../../../shared/model-preferences'
 import { ScheduledExecutionFields } from './ScheduledExecutionFields'
 import { ScheduledTimeSettings } from './ScheduledTimeSettings'
 import { ComposerResizeHandle } from '../ComposerResizeHandle'
-import { scheduledDataBasisSchema, scheduledDataRangeSchema, scheduledDataUnitSchema, type ScheduledDataRange } from '../../../shared/scheduled-data-range'
+import { describeScheduledDataRange, scheduledDataBasisSchema, scheduledDataUnitSchema } from '../../../shared/scheduled-data-range'
+import { inferScheduledDataRange, initialScheduledRangeFields, parseScheduledRangeFields } from '../../../features/enterprise/scheduled-data-range-form'
 
-interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; defaultDirectory?: string }
+interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; defaultDirectory?: string; openDataRange?: boolean }
 
 export function ScheduledTaskEditor(props: Props) {
   const [parsing, setParsing] = useState(false)
@@ -25,14 +26,14 @@ export function ScheduledTaskEditor(props: Props) {
   const close = () => props.workspace.replaceRoute(props.definition ? { name: 'scheduled', taskId: props.definition.id, view: 'configuration' } : { name: 'scheduled' })
   const busy = props.model.taskCommands.get(scheduledSaveTarget(requestId, props.definition?.id))?.pending || parsing
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close() }}>
-    <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content ref={panel} className="ent-sch-modal" aria-describedby={undefined} onOpenAutoFocus={event => { event.preventDefault(); panel.current?.querySelector<HTMLInputElement>('.ent-sch-title-input')?.focus() }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy || panel.current?.querySelector(':is(.ent-model-trigger, .ent-chat-whobtn)[aria-expanded="true"]')) event.preventDefault() }}>
+    <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content ref={panel} className="ent-sch-modal" aria-describedby={undefined} onOpenAutoFocus={event => { event.preventDefault(); (props.openDataRange && panel.current?.querySelector<HTMLSelectElement>('#scheduled-range-kind') || panel.current?.querySelector<HTMLInputElement>('.ent-sch-title-input'))?.focus() }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy || panel.current?.querySelector(':is(.ent-model-trigger, .ent-chat-whobtn)[aria-expanded="true"]')) event.preventDefault() }}>
       <Dialog.Title className="sr-only">{props.definition ? '编辑定时任务' : '新建定时任务'}</Dialog.Title>
       <ScheduledTaskEditorForm {...props} requestId={requestId} onClose={close} parsing={parsing} onParsingChange={setParsing} />
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>
 }
 
-export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', requestId, onClose, parsing = false, onParsingChange = () => {} }: Props & { requestId: string; onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
+export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', openDataRange = false, requestId, onClose, parsing = false, onParsingChange = () => {} }: Props & { requestId: string; onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
   const input = useRef<HTMLTextAreaElement>(null)
   // Freeze the revision so polling cannot silently replace the draft during editing.
   const [original] = useState(definition)
@@ -51,14 +52,18 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
   const [mode, setMode] = useState<ScheduledTaskDraft['mode']>(original && original.input.mode !== 'empty-text' ? original.input.mode ?? 'employee' : prefill?.mode === 'employee' || prefill?.mode === 'auto' ? prefill.mode : 'general')
   const [employeeId, setEmployeeId] = useState(original?.input.subscriptionId ?? prefill?.subscriptionId ?? '')
   const [timing, setTiming] = useState(() => initialTiming(original?.input))
-  const initialRange = original?.input.dataRange
-  const [rangeKind, setRangeKind] = useState<ScheduledDataRange['kind'] | ''>(initialRange?.kind ?? '')
-  const [rangeFrom, setRangeFrom] = useState(initialRange?.kind === 'fixed' ? initialRange.from : '')
-  const [rangeThrough, setRangeThrough] = useState(initialRange?.kind === 'fixed' ? initialRange.through : '')
-  const [rangeBasis, setRangeBasis] = useState(initialRange && initialRange.kind !== 'fixed' ? initialRange.basis : 'reference')
-  const [rangeUnit, setRangeUnit] = useState(initialRange?.kind === 'calendar' ? initialRange.unit : 'day')
-  const [rangePeriods, setRangePeriods] = useState(initialRange?.kind === 'calendar' ? String(-initialRange.offset) : '1')
-  const [rangeHours, setRangeHours] = useState(initialRange?.kind === 'rolling' ? String(initialRange.hours) : '24')
+  const storedRange = original?.input.dataRange
+  const canInferRange = !original || (!storedRange && !retired && goal.trim() !== original.input.goal)
+  const inferred = useMemo(() => canInferRange ? inferScheduledDataRange(goal) : undefined, [canInferRange, goal])
+  const [rangeOverride, setRangeOverride] = useState<ReturnType<typeof initialScheduledRangeFields>>()
+  const [rangeOpen, setRangeOpen] = useState(openDataRange)
+  const rangeControl = useRef<HTMLSelectElement>(null)
+  const rangeToggle = useRef<HTMLButtonElement>(null)
+  const rangeFields = rangeOverride ?? initialScheduledRangeFields(storedRange ?? (inferred?.kind === 'range' ? inferred.range : undefined))
+  const range = parseScheduledRangeFields(rangeFields)
+  const ambiguousRange = !rangeOverride && inferred?.kind === 'ambiguous'
+  const showRange = rangeOpen || Boolean(rangeOverride || rangeFields.kind || ambiguousRange)
+  useEffect(() => { if (rangeOpen) rangeControl.current?.focus() }, [rangeOpen])
   const [draftSettings, setSettings] = useState<RunSettings>(() => ({ ...defaultRunSettings(), workDir: original?.input.workDir ?? prefill?.settings.workDir ?? '', modelId: original?.input.modelId ?? prefill?.settings.modelId ?? '', permissions: scheduledPermissionsForPreset(original ? (hasScheduledFullFileAccess(original.input.permissions) ? 'full-local' : 'workspace-edit') : prefill?.settings.permissions.preset ?? 'full-local') }))
   const [error, setError] = useState<string | null>(null)
   const [outputDirectory, setOutputDirectory] = useState(original?.input.outputDirectory?.path ?? '')
@@ -89,10 +94,13 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     if (requiresImageCounts && !clientImages) { setError(scheduledClientImagesMissing); return }
     if (clientImages && !scheduledClientImagesSchema.safeParse(clientImages).success) { setError('客户端图片交付总数不得超过 32 张。'); return }
     if (!clientImages && original?.input.clientImages && goal.trim() === original.input.goal) { setError('取消客户端图片交付时，请同时修改工作目标。'); return }
-    const range = scheduledDataRangeSchema.optional().safeParse(rangeKind === 'fixed' ? { kind: rangeKind, from: rangeFrom, through: rangeThrough }
-      : rangeKind === 'calendar' ? { kind: rangeKind, basis: rangeBasis, unit: rangeUnit, offset: rangePeriods === '' ? NaN : -Number(rangePeriods) }
-      : rangeKind === 'rolling' ? { kind: rangeKind, basis: rangeBasis, hours: Number(rangeHours) } : undefined)
-    if (!range.success) { setError('请检查数据日期范围：结束日期不得早于开始日期，周期与小时须填写有效整数。'); return }
+    if (ambiguousRange) {
+      setError('工作目标中的数据日期不明确，请补充或确认数据范围。')
+      if (rangeOpen) rangeControl.current?.focus()
+      else rangeToggle.current?.focus()
+      return
+    }
+    if (!range.success) { setRangeOpen(true); setError('请检查数据日期范围：结束日期不得早于开始日期，周期与小时须填写有效整数。'); return }
     const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), ...(range.data ? { dataRange: range.data } : {}), permissions: scheduledPermissionsForPreset(settings.permissions.preset), modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
     if (!input.success) { setError('请检查标题、工作目录、执行设置和时间。'); return }
     submitting.current = true
@@ -110,7 +118,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
     <div className="ent-sch-editor-body"><fieldset disabled={busy}>
       <label className="sr-only" htmlFor="scheduled-title">任务名称</label><input id="scheduled-title" className="ent-sch-title-input" value={name} maxLength={160} required onChange={event => setName(event.target.value)} placeholder="定时任务标题" />
       <div className="ent-sch-composer">
-        <label className="sr-only" htmlFor="scheduled-goal">工作目标</label><textarea id="scheduled-goal" ref={input} value={goal} maxLength={16000} required rows={5} onChange={event => setGoal(event.target.value)} placeholder="描述要完成的工作及需要交付的文件" />
+        <label className="sr-only" htmlFor="scheduled-goal">工作目标</label><textarea id="scheduled-goal" ref={input} value={goal} maxLength={16000} required rows={5} onChange={event => { setGoal(event.target.value); if (ambiguousRange) { setError(null); setRangeOpen(false) } }} placeholder="描述要完成的工作及需要交付的文件" />
         <ScheduledExecutionFields value={{ goal, mode, subscriptionId: employeeId, settings }} employees={workspace.myEmployees} onChange={patch => { if (patch.mode) setMode(patch.mode); if (patch.subscriptionId !== undefined) setEmployeeId(patch.subscriptionId); if (patch.settings) setSettings(value => ({ ...value, ...patch.settings })) }} action={<ComposerResizeHandle inputRef={input} />} onChooseFolder={async path => { try { return await workspace.chooseFolder(path) } catch { setError('无法选择目录，请重试。'); return null } }} />
       </div>
       {(requiresImageCounts || original?.input.clientImages || !!imageCounts.generate || !!imageCounts.edit) && <div className="ent-sch-repeat" role="group" aria-label="客户端图片交付">
@@ -123,25 +131,29 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       <div className="ent-sch-time-row"><span>产出目录</span><button type="button" className="ent-btn" onClick={() => void workspace.chooseFolder(outputDirectory || settings.workDir).then(path => { if (path) setOutputDirectory(path) }, () => setError('无法选择产出目录。'))}>{outputDirectory || '选择产出目录'}</button>
         {outputDirectory && <button type="button" className="ent-btn" onClick={() => setOutputDirectory('')}>清除</button>}</div>
       <ScheduledTimeSettings value={timing} onChange={setTiming} employeeId={employeeId} modelId={settings.modelId} model={model} allowTimeInterpretation={!general} onParsingChange={onParsingChange} />
-      <div className="ent-sch-repeat ent-sch-data-range" role="group" aria-label="数据日期设置">
-        <div className="ent-sch-time-row"><label htmlFor="scheduled-range-kind">数据日期</label><select id="scheduled-range-kind" className="feedback-field" value={rangeKind} onChange={event => { const value = event.target.value; if (value === '' || value === 'fixed' || value === 'calendar' || value === 'rolling') setRangeKind(value) }}>
+      {showRange && <div className="ent-sch-repeat ent-sch-data-range" role="group" aria-label="数据日期设置">
+        <div className="ent-sch-time-row"><span className="ent-sch-range-summary" aria-live="polite">{ambiguousRange ? '要查询哪个日期或时间段？' : range.success && range.data ? <>数据日期：{describeScheduledDataRange(range.data)}</> : range.success ? '数据日期：仅按工作目标' : '数据日期：待填写'}</span><button type="button" ref={rangeToggle} className="ent-btn sm" aria-expanded={rangeOpen} aria-controls="scheduled-range-fields" onClick={() => setRangeOpen(!rangeOpen)}>{rangeOpen ? '收起数据日期' : ambiguousRange ? '确认数据日期' : '修改数据日期'}</button></div>
+        <div id="scheduled-range-fields" hidden={!rangeOpen}>{rangeOpen && <>
+        <div className="ent-sch-time-row"><label htmlFor="scheduled-range-kind">数据日期</label><select ref={rangeControl} id="scheduled-range-kind" className="feedback-field" value={rangeFields.kind} onChange={event => { const kind = event.target.value; if (kind === '' || kind === 'fixed' || kind === 'calendar' || kind === 'rolling') { setError(null); setRangeOverride({ ...rangeFields, kind }) } }}>
           <option value="">不单独设置</option><option value="fixed">固定日期</option><option value="calendar">相对自然周期</option><option value="rolling">过去若干小时</option>
         </select></div>
-        {rangeKind === 'fixed' && <>
-          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-from">开始日期</label><input id="scheduled-range-from" className="feedback-field" type="date" required value={rangeFrom} onChange={event => setRangeFrom(event.target.value)} /></div>
-          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-through">结束日期（含）</label><input id="scheduled-range-through" className="feedback-field" type="date" required min={rangeFrom || undefined} value={rangeThrough} onChange={event => setRangeThrough(event.target.value)} /></div>
+        {rangeFields.kind === 'fixed' && <>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-from">开始日期</label><input id="scheduled-range-from" className="feedback-field" type="date" required value={rangeFields.from} onChange={event => setRangeOverride({ ...rangeFields, from: event.target.value })} /></div>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-through">结束日期（含）</label><input id="scheduled-range-through" className="feedback-field" type="date" required min={rangeFields.from || undefined} value={rangeFields.through} onChange={event => setRangeOverride({ ...rangeFields, through: event.target.value })} /></div>
         </>}
-        {rangeKind === 'calendar' && <>
-          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-unit">自然周期</label><select id="scheduled-range-unit" className="feedback-field" value={rangeUnit} onChange={event => setRangeUnit(scheduledDataUnitSchema.parse(event.target.value))}>
+        {rangeFields.kind === 'calendar' && <>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-unit">自然周期</label><select id="scheduled-range-unit" className="feedback-field" value={rangeFields.unit} onChange={event => setRangeOverride({ ...rangeFields, unit: scheduledDataUnitSchema.parse(event.target.value) })}>
             <option value="day">日</option><option value="week">周（周一开始）</option><option value="month">月</option>
           </select></div>
-          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-periods">向前推几个周期（0 为本期）</label><input id="scheduled-range-periods" className="feedback-field" type="number" required min={0} max={366} value={rangePeriods} onChange={event => setRangePeriods(event.target.value)} /></div>
+          <div className="ent-sch-time-row"><label htmlFor="scheduled-range-periods">向前推几个周期（0 为本期）</label><input id="scheduled-range-periods" className="feedback-field" type="number" required min={0} max={366} value={rangeFields.periods} onChange={event => setRangeOverride({ ...rangeFields, periods: event.target.value })} /></div>
         </>}
-        {rangeKind === 'rolling' && <div className="ent-sch-time-row"><label htmlFor="scheduled-range-hours">过去小时数</label><input id="scheduled-range-hours" className="feedback-field" type="number" required min={1} max={8760} value={rangeHours} onChange={event => setRangeHours(event.target.value)} /></div>}
-        {(rangeKind === 'calendar' || rangeKind === 'rolling') && <div className="ent-sch-time-row"><label htmlFor="scheduled-range-basis">计算基准</label><select id="scheduled-range-basis" className="feedback-field" value={rangeBasis} onChange={event => setRangeBasis(scheduledDataBasisSchema.parse(event.target.value))}>
+        {rangeFields.kind === 'rolling' && <div className="ent-sch-time-row"><label htmlFor="scheduled-range-hours">过去小时数</label><input id="scheduled-range-hours" className="feedback-field" type="number" required min={1} max={8760} value={rangeFields.hours} onChange={event => setRangeOverride({ ...rangeFields, hours: event.target.value })} /></div>}
+        {(rangeFields.kind === 'calendar' || rangeFields.kind === 'rolling') && <div className="ent-sch-time-row"><label htmlFor="scheduled-range-basis">计算基准</label><select id="scheduled-range-basis" className="feedback-field" value={rangeFields.basis} onChange={event => setRangeOverride({ ...rangeFields, basis: scheduledDataBasisSchema.parse(event.target.value) })}>
           <option value="reference">计划时间 / 重跑提交时间</option><option value="started">本轮开始准备</option>
         </select></div>}
-      </div>
+        {ambiguousRange && <div className="ent-sch-time-row"><button type="button" className="ent-btn sm" onClick={() => { setRangeOverride(initialScheduledRangeFields()); setError(null); setRangeOpen(false); rangeToggle.current?.focus() }}>仅保留工作目标原文</button></div>}
+        </>}</div>
+      </div>}
     </fieldset>
     {original && <p className="ent-sch-help">保存后任务不会自动调度，请在任务配置中确认计划并启用。</p>}
     {error || saveError ? <p className="ent-sch-modal-error" role="alert">{error || saveError}</p> : null}</div>
