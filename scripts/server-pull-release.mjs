@@ -129,14 +129,14 @@ export async function runRemote(context, request, { timeoutMs = 25 * 60 * 1000, 
   })
 }
 
-export async function githubRequest(path, env, redirect = 'follow') {
+export async function githubRequest(path, env, redirect = 'follow', acceptedStatuses = []) {
   assert(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(env.GITHUB_REPOSITORY ?? '') && env.GH_TOKEN, 'GitHub repository or workflow token unavailable')
   const response = await fetch(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}${path}`, { headers: { Authorization: `Bearer ${env.GH_TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, redirect, signal: AbortSignal.timeout(30000) })
-  assert(response.ok || response.status === 302, `GitHub artifact request failed (HTTP ${response.status})`)
+  assert(response.ok || response.status === 302 || acceptedStatuses.includes(response.status), `GitHub artifact request failed (HTTP ${response.status})`)
   return response
 }
 
-export async function publishByServerPull(id, bundle, env = process.env, { api = githubRequest, remote = runRemote, ssh = withSshContext } = {}) {
+export async function publishByServerPull(id, bundle, env = process.env, { api = githubRequest, remote = runRemote, ssh = withSshContext, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const identity = artifactIdentity(env)
   assert(/^[1-9]\d*$/.test(id), 'invalid artifact ID')
   const metadata = await (await api(`/actions/artifacts/${id}`, env)).json()
@@ -150,7 +150,15 @@ export async function publishByServerPull(id, bundle, env = process.env, { api =
     let ready = false
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       console.log(`Server artifact download: attempt ${attempt}/4 (cached bytes are retained)`)
-      const response = await api(`/actions/artifacts/${id}/zip`, env, 'manual')
+      let response
+      for (let urlAttempt = 1; urlAttempt <= 4; urlAttempt += 1) {
+        response = await api(`/actions/artifacts/${id}/zip`, env, 'manual', [404])
+        if (response.status !== 404) break
+        assert(urlAttempt < 4, 'GitHub artifact download URL remained unavailable after 4 attempts')
+        const delayMs = 1000 * 2 ** (urlAttempt - 1)
+        console.log(`GitHub artifact is not available yet (HTTP 404); retrying in ${delayMs / 1000}s`)
+        await sleep(delayMs)
+      }
       assert.equal(response.status, 302, 'GitHub artifact download did not provide a temporary URL')
       const url = validateDownloadUrl(response.headers.get('location'))
       const result = await remote(context, { ...request, mode: 'download', url }, { timeoutMs: 7 * 60 * 1000 })

@@ -119,6 +119,9 @@ test('GitHub requests use the workflow token only for the GitHub API and keep re
     return new Response(null, { status: 302 })
   }
   assert.equal((await githubRequest('/actions/artifacts/77/zip', { ...env, GH_TOKEN: 'secret' }, 'manual')).status, 302)
+  globalThis.fetch = async () => new Response(null, { status: 404 })
+  assert.equal((await githubRequest('/actions/artifacts/77/zip', { ...env, GH_TOKEN: 'secret' }, 'manual', [404])).status, 404)
+  await assert.rejects(githubRequest('/actions/artifacts/77/zip', { ...env, GH_TOKEN: 'secret' }, 'manual'), /HTTP 404/)
   globalThis.fetch = async () => new Response('private response must not be logged', { status: 403 })
   await assert.rejects(githubRequest('/actions/artifacts/77', { ...env, GH_TOKEN: 'secret' }), error => error.message.includes('HTTP 403') && !error.message.includes('private response'))
   await assert.rejects(githubRequest('/actions/artifacts/77', { ...env, GITHUB_REPOSITORY: '../unsafe' }), /repository/)
@@ -171,10 +174,13 @@ test('download orchestration refreshes temporary URLs, waits for publication and
   const directory = await mkdtemp(join(tmpdir(), 'sep-pull-orchestrate-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'server-pull-plan.json'), JSON.stringify({ ...artifactIdentity(env), version: '1.2.3' }))
-  let urls = 0, downloads = 0, publications = 0
+  let urls = 0, downloads = 0, publications = 0, unavailableZipResponses = 1
+  const retryDelays = []
   const metadata = { id: 77, name: artifactIdentity(env).artifactName, expired: false, size_in_bytes: 100, digest: `sha256:${'b'.repeat(64)}`, workflow_run: { id: 1234, head_sha: env.GITHUB_SHA } }
   const api = async path => path.endsWith('/zip')
-    ? { status: 302, headers: new Headers({ location: `https://productionresultssa1.blob.core.windows.net/a?sig=${++urls}` }) }
+    ? unavailableZipResponses-- > 0
+      ? { status: 404, headers: new Headers() }
+      : { status: 302, headers: new Headers({ location: `https://productionresultssa1.blob.core.windows.net/a?sig=${++urls}` }) }
     : { json: async () => metadata }
   const remote = async (_context, request) => {
     assert(!JSON.stringify(request).includes('github-secret'))
@@ -186,8 +192,9 @@ test('download orchestration refreshes temporary URLs, waits for publication and
     publications += 1
     return { status: 'published', version: '1.2.3', verifiedInstallers: 5, verifiedComponents: 9 }
   }
-  const options = { api, remote, ssh: async (_env, action) => action({}) }
+  const options = { api, remote, ssh: async (_env, action) => action({}), sleep: async ms => retryDelays.push(ms) }
   assert.equal((await publishByServerPull('77', directory, { ...env, GH_TOKEN: 'github-secret' }, options)).status, 'published')
+  assert.deepEqual(retryDelays, [1000])
   assert.equal(urls, 2)
   assert.equal(publications, 1)
   publications = 0
