@@ -59,6 +59,27 @@ export function smokePythonRuntime(resources, target, runtimeDirectory = join(re
   return interpreter
 }
 
+export async function cleanupPythonStage(stage, root, {
+  resolvePath = realpath,
+  remove = rm,
+  delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+} = {}) {
+  const actual = await resolvePath(stage).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  if (!actual || dirname(actual) !== root) return
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await remove(stage, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (!['EBUSY', 'EACCES', 'EPERM'].includes(error.code) || attempt === 4) throw error
+      await delay(250 * (attempt + 1))
+    }
+  }
+}
+
 async function standardLibrary(root, entries, prefix = '') {
   for (const item of await readdir(join(root, prefix), { withFileTypes: true })) {
     const relative = `${prefix}${item.name}`
@@ -113,7 +134,7 @@ export async function stagePythonRuntime(resources, target, cache = process.env.
     process.stdout.write(`Bundled WASI Python ${spec.python.version} / Wasmtime ${spec.version} (${target})\n`)
     return destination
   } finally {
-    if (dirname(await realpath(stage)) === root) await rm(stage, { recursive: true, force: true })
+    await cleanupPythonStage(stage, root)
   }
 }
 
