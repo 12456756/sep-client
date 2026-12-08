@@ -128,6 +128,20 @@ export function candidatePackConfig(base, outputDirectory, afterPack, internalSt
   }
 }
 
+export function standardProbePackConfig(base, outputDirectory, afterPack) {
+  const build = structuredClone(base)
+  return {
+    ...build,
+    publish: null,
+    directories: { ...build.directories, output: outputDirectory },
+    win: { icon: build.win.icon, target: ['dir'], signAndEditExecutable: false },
+    npmRebuild: false,
+    forceCodeSigning: false,
+    afterPack,
+    afterSign: undefined,
+  }
+}
+
 function within(parent, path) {
   const rel = relative(parent, path)
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`))
@@ -141,7 +155,10 @@ export async function candidateBuilderProject(output, alias) {
   return join(alias, 'builder-project')
 }
 
-async function packageCandidate(input, manifest, output, internalStartup, scheduledSmoke) {
+async function packageCandidate(input, manifest, output, mode) {
+  const standardProbe = mode === '--standard-probe'
+  const scheduledSmoke = mode === '--internal-scheduled-smoke'
+  const internalStartup = mode === '--internal-startup' || scheduledSmoke
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Native chat candidate packaging requires Windows x64.')
   if (![input, manifest, output].every(isAbsolute)) throw new Error('Specify absolute resource, manifest and new output paths.')
   input = resolve(input)
@@ -181,12 +198,19 @@ async function packageCandidate(input, manifest, output, internalStartup, schedu
       bundle: true, format: 'esm', platform: 'node', packages: 'external',
       define: {
         __dirname: JSON.stringify(root),
-        'process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD': '"1"',
-        'process.env.SEP_NATIVE_CHAT_CANDIDATE_PINS': JSON.stringify(pinsPath),
+        'process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD': standardProbe ? 'undefined' : '"1"',
+        'process.env.SEP_STANDARD_SCRIPT_STAGE': 'undefined',
+        'process.env.SEP_NATIVE_CHAT_CANDIDATE_PINS': standardProbe ? 'undefined' : JSON.stringify(pinsPath),
         'process.env.SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE': scheduledSmoke ? '"1"' : 'undefined',
       },
     })
     await writeFile(configFile, `import config from './repo-config.mjs';\n` +
+      (standardProbe ? `config.main.define.__SEP_STANDARD_SCRIPT_IMAGES__ = ${JSON.stringify(JSON.stringify(pins))};\n` : '') +
+      // The packaged-runtime probe locates this chunk by name. A shared chunk can contain the worker
+      // even when Rollup picks a different name; preserve the actual worker chunk's name here.
+      `config.main.build.rollupOptions.output = { ...config.main.build.rollupOptions.output,\n` +
+      String.raw`  chunkFileNames: chunk => chunk.moduleIds.some(id => id.replaceAll('\\', '/').endsWith('/electron/pi/sdk/pi-task-worker.ts'))` +
+      ` ? 'chunks/pi-task-worker-[hash].js' : 'chunks/[name]-[hash].js' };\n` +
       `config.renderer.cacheDir = ${JSON.stringify(join(output, 'vite-cache'))};\nexport default config;\n`, { flag: 'wx' })
     const electronVite = await import('electron-vite')
     await electronVite.build({ root: output, configFile, build: { outDir: bundle }, logLevel: 'warn' })
@@ -194,15 +218,16 @@ async function packageCandidate(input, manifest, output, internalStartup, schedu
     await unlink(moduleLink)
   }
   const entry = internalStartup ? internalEntry : blockedEntry
-  await writeFile(join(packProject, entry), scheduledSmoke ? scheduledSmokeSource : internalStartup ? internalSource : blockedSource, { flag: 'wx' })
+  if (!standardProbe) await writeFile(join(packProject, entry), scheduledSmoke ? scheduledSmokeSource : internalStartup ? internalSource : blockedSource, { flag: 'wx' })
   const baseHook = (await import(pathToFileURL(join(root, base.afterPack)).href)).default
   const { build, Platform, Arch } = await import('electron-builder')
-  const config = candidatePackConfig(base, dist, async context => {
+  const afterPack = async context => {
     if (context.electronPlatformName !== 'win32') throw new Error('Unexpected candidate packaging platform.')
-    await baseHook(context)
+    await baseHook(context, {})
     // afterPack avoids electron-builder's extraResources EXE signing transformer.
     await stageCandidateResources(input, join(context.appOutDir, 'resources', resourceName), pins)
-  }, internalStartup)
+  }
+  const config = standardProbe ? standardProbePackConfig(base, dist, afterPack) : candidatePackConfig(base, dist, afterPack, internalStartup)
   config.beforePack = join(root, base.beforePack)
   config.win.icon = join(root, base.win.icon)
   config.electronDist = join(dirname(require.resolve('electron/package.json')), 'dist')
@@ -220,13 +245,43 @@ async function packageCandidate(input, manifest, output, internalStartup, schedu
   } finally {
     await unlink(projectResources)
   }
-  const verified = await verifyCandidatePackage(join(dist, 'win-unpacked', 'resources'), pins, pkg.main, internalStartup, scheduledSmoke)
+  const resources = join(dist, 'win-unpacked', 'resources')
+  const verified = standardProbe ? await verifyStandardProbePackage(resources, pins, pkg)
+    : await verifyCandidatePackage(resources, pins, pkg.main, internalStartup, scheduledSmoke)
   const receipt = {
-    kind: scheduledSmoke ? 'unsigned-internal-scheduled-smoke' : internalStartup ? 'unsigned-internal-unpacked' : 'unsigned-unpacked', runnable: internalStartup, verified,
-    ...(internalStartup ? { identity: internalIdentity } : {}),
+    kind: standardProbe ? 'unsigned-standard-entry-probe' : scheduledSmoke ? 'unsigned-internal-scheduled-smoke' : internalStartup ? 'unsigned-internal-unpacked' : 'unsigned-unpacked',
+    runnable: standardProbe || internalStartup, verified,
+    ...(standardProbe ? { identity: { name: pkg.name, productName: base.productName, appId: base.appId }, releaseEligible: false }
+      : internalStartup ? { identity: internalIdentity } : {}),
   }
   await writeFile(join(output, 'candidate-receipt.json'), `${JSON.stringify(receipt)}\n`, { flag: 'wx' })
-  console.log(`Verified ${verified} native resources in the unpacked Windows candidate.`)
+  console.log(`Verified ${verified} native resources in the ${standardProbe ? 'standard-entry probe' : 'unpacked Windows candidate'}.`)
+}
+
+export async function verifyStandardProbePackage(resources, pins, pkg) {
+  const { extractFile, listPackage } = await import('@electron/asar')
+  const verified = await verifyCandidateResources(join(resources, resourceName), pins)
+  const asar = join(resources, 'app.asar')
+  const metadata = JSON.parse(extractFile(asar, 'package.json').toString())
+  const productName = pkg.build.productName
+  if (metadata.main !== pkg.main || metadata.name !== pkg.name ||
+      (metadata.productName !== undefined && metadata.productName !== productName)) {
+    throw new Error('Standard probe must preserve the application identity and main entry.')
+  }
+  // electron-builder uses build.productName for the executable, not necessarily ASAR metadata.
+  await regularPath(join(dirname(resources), `${productName}.exe`), false)
+  const entries = listPackage(asar)
+  if ([internalEntry, blockedEntry, scheduledSmokeMain].some(entry => entries.includes(sep + resolveAsarEntry(entry)))) {
+    throw new Error('Standard probe contains a candidate startup entry.')
+  }
+  const main = extractFile(asar, resolveAsarEntry(pkg.main)).toString()
+  if ([internalIdentity.profileDirectory, internalIdentity.appId].some(marker => main.includes(marker))) {
+    throw new Error('Standard probe must not configure the candidate profile or app ID.')
+  }
+  if (!Object.entries(pins.files).every(([name, hash]) => main.includes(`"${name}": "${hash}"`))) {
+    throw new Error('Standard probe is missing its embedded native resource pins.')
+  }
+  return verified
 }
 
 export async function verifyCandidatePackage(resources, pins, mainEntry, internalStartup = false, scheduledSmoke = false) {
@@ -268,10 +323,10 @@ function resolveAsarEntry(name) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const [input, manifest, output, mode, ...extra] = process.argv.slice(2)
-    if (!input || !manifest || !output || extra.length || (mode !== undefined && !['--internal-startup', '--internal-scheduled-smoke'].includes(mode))) {
-      throw new Error('Usage: node scripts/package-native-chat-candidate.mjs <resources> <pins.json> <new-output> [--internal-startup|--internal-scheduled-smoke]')
+    if (!input || !manifest || !output || extra.length || (mode !== undefined && !['--internal-startup', '--internal-scheduled-smoke', '--standard-probe'].includes(mode))) {
+      throw new Error('Usage: node scripts/package-native-chat-candidate.mjs <resources> <pins.json> <new-output> [--internal-startup|--internal-scheduled-smoke|--standard-probe]')
     }
-    await packageCandidate(input, manifest, output, mode !== undefined, mode === '--internal-scheduled-smoke')
+    await packageCandidate(input, manifest, output, mode)
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1

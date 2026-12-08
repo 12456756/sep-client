@@ -99,11 +99,12 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
   return defineTool({
     name: toolName,
     label: `运行 ${language}`,
+    executionMode: 'sequential',
     description: `Run ${language} in a temporary workspace using ${isPython ? 'the bundled runtime' : 'Windows PowerShell'}. Use ordinary file APIs and use scratch/ for intermediate files. ${limitations} Check the execution result and save receipt before claiming delivery.` +
       (canRead ? ' Import permitted files with inputs and permitted workspace directories with inputDirs as editable {path,name} copies under inputs/<name>. Directories preserve bytes. Changes to imported copies are not written back.' +
         (isPython ? ' Use inputs mode raw for original bytes. Legacy Office inputs or mode office-compat use uncompressed ZIP copies.' : ' PowerShell imports files as original bytes.') : ' This run cannot import host files.') +
       (canWrite ? ` Use this instead of write for new UTF-8 files larger than 128 KiB. Generate the content in ${language} or use an authorized input rather than embedding a large payload in code. This does not grant permission to overwrite existing files.` : '') +
-      (canWrite ? ` Set outputDir to an allowed workspace-relative directory ("." for the workspace root) and put final files under outputs/. Nested regular files are saved as bytes, without declaring each file or converting to text. Existing files are not overwritten by directory export. For a single file, output {name,path} maps outputs/<name> to its destination. For a recoverable export failure, use resumeExport with the returned receipt and the same destination, without code. Do not rerun ${language} to repair registration.` : ` This run cannot save results to host files; use ${isPython ? 'print()' : 'Write-Output'} to return results.`) +
+      (canWrite ? ` Set outputDir to an allowed workspace-relative directory ("." for the workspace root) and put final files under outputs/. Nested regular files are saved as bytes, without declaring each file or converting to text. Existing files are not overwritten by directory export. For a single file, output.name must exactly match the filename the code creates under outputs/, including its extension. output.path is the separate destination. Example: write outputs/report.txt and declare {"name":"report.txt","path":"results/report.txt"}. For a recoverable export failure, use resumeExport with the returned receipt and the same destination, without code. Do not rerun ${language} to repair registration.` : ` This run cannot save results to host files; use ${isPython ? 'print()' : 'Write-Output'} to return results.`) +
       (policy?.confirmFileWrites ? ' Each file saved to the host needs a fresh user approval, including in the workspace.' : '') +
       (canReplace ? ' Only when the user explicitly asks to modify the original DOCX, XLSX, PPTX or PDF, declare replaceOriginal {path: "@original/<attachmentId>", name: "document.<same-extension>"} instead of output. Read inputs/<name> and write the edited document to outputs/<name>. Office inputs are stored ZIP copies: use zipfile with ZIP_STORED and format-aware XML changes, preserving unmodified parts. Do not save extracted text as a document. State the precise intended changes in purpose. The host validates the result, applies the current write approval policy and keeps a backup.' : ''),
     parameters: Type.Object({
@@ -114,7 +115,10 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         inputDirs: Type.Optional(Type.Array(Type.Object(pathFields, { additionalProperties: false }), { maxItems: maxInputs })),
       } : {}),
       ...(canWrite ? {
-        output: Type.Optional(Type.Object(pathFields, { additionalProperties: false })), outputDir: Type.Optional(Type.String()),
+        output: Type.Optional(Type.Object({
+          name: Type.String({ description: 'Exact filename written by the script under outputs/, including its extension. Do not include outputs/.' }),
+          path: Type.String({ description: 'Destination where the host saves the declared file; not the script path.' }),
+        }, { additionalProperties: false })), outputDir: Type.Optional(Type.String()),
         resumeExport: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
       } : {}),
       ...(canReplace ? { replaceOriginal: Type.Optional(Type.Object({ name: Type.String(), path: Type.String() }, { additionalProperties: false })) } : {}),
@@ -217,7 +221,11 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
           inputs: files, inputDirectories: directories, binaryOutput: replaceOriginal?.name,
           visitOutputs: exporter && (async root => {
             try { exported = await exporter.store.collect(root) }
-            catch (error) { exported = failedExport(error) }
+            catch (error) {
+              exported = failedExport(output && error instanceof PythonFileError && error.code === 'NO_OUTPUT'
+                ? new PythonFileError('NO_OUTPUT', `${language} did not produce outputs/${output.name}. Match output.name to the filename the script writes, including its extension. output.path is only the destination.`)
+                : error)
+            }
           }),
         })
         checkLifetime()

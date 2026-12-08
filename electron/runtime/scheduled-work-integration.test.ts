@@ -66,6 +66,7 @@ test('native scheduled scripts require a matching host grant and expire with the
       getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {}, resolveEmployee: () => employee,
       authorizeScheduledEmployee: async () => employee,
       scheduledScriptBackends: backends,
+      conversationPythonBackend: () => assert.fail('Scheduled work must not use the interactive script backend'),
       createWorker: options => ({ async run() {
         context = options.context
         if (grant.name === 'allowed' || grant.name === 'full-local' || grant.name === 'reap-unknown') {

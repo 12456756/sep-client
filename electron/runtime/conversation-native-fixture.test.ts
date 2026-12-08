@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { it, type TestContext } from 'node:test'
-import type { ExtensionFactory, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { ExtensionFactory, ToolCallEventResult, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { TObject } from 'typebox'
 import { strToU8, zipSync } from 'fflate'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
@@ -26,7 +26,7 @@ import { bindConversationPythonBackend, bindConversationScriptBackend } from './
 import type { StagedScriptBroker } from './windows-script-broker'
 
 type Invoke = (input: unknown, signal?: AbortSignal) => Promise<unknown>
-type ToolContext = { invoke: Invoke; config: PiAgentSessionConfig; definition?: ToolDefinition }
+type ToolContext = { invoke: Invoke; execute: Invoke; config: PiAgentSessionConfig; definition?: ToolDefinition }
 const externalTarget = 'C:\\fixture\\outside\\sample.bin'
 
 function syntheticDocx(value: string): Buffer {
@@ -87,7 +87,7 @@ async function fixture(t: TestContext, prompt: (tools: ToolContext) => Promise<v
   let promptCalls = 0
   const adapter = new SharedPiSession({ async createSession(config) {
     const definitions = new Map<string, ToolDefinition>()
-    const hooks: Array<(event: { toolName: string }) => Promise<{ block?: boolean }>> = []
+    const hooks: Array<(event: { toolName: string }) => Promise<ToolCallEventResult | undefined>> = []
     const available = sessionToolOptions(config.toolPolicy, config.disableTools, [], [], [], false, false, false, true).tools ?? []
     if (config.executePowerShell) available.push(RUN_POWERSHELL_TOOL)
     const api = {
@@ -99,17 +99,20 @@ async function fixture(t: TestContext, prompt: (tools: ToolContext) => Promise<v
     for (const factory of buildExtensions(config, { tools: [], permissions: new Map(), dispose: async () => {} }, 'wasi-not-executed')) await factory(api)
     const toolName = options.powerShell ? RUN_POWERSHELL_TOOL : RUN_PYTHON_TOOL
     const definition = definitions.get(toolName)
-    const invoke: Invoke = async (input, signal) => {
+    const execute: Invoke = async (input, signal) => {
       assert.ok(definition)
+      return definition.execute('fixture', input, signal, undefined, {} as never)
+    }
+    const invoke: Invoke = async (input, signal) => {
       for (const hook of hooks) {
         const result = await hook({ toolName })
-        assert.notEqual(result?.block, true)
+        if (result?.block) throw new Error(result.reason ?? 'Tool call blocked by extension.')
       }
-      return definition.execute('fixture', input, signal, undefined, {} as never)
+      return execute(input, signal)
     }
     return { sessionId: 'synthetic', sessionFile: null, subscribe: () => () => {}, async abort() {}, async dispose() {}, async prompt() {
       promptCalls++
-      try { await prompt({ invoke, config, definition }) }
+      try { await prompt({ invoke, execute, config, definition }) }
       catch (error) { promptError = error; throw error }
     } }
   } })
@@ -268,13 +271,57 @@ it('propagates tool cancellation to the candidate and never publishes its output
   await assert.rejects(readdir(stage), { code: 'ENOENT' })
 })
 
-it('leaves non-interactive tasks on the original route even with the candidate available', async t => {
-  for (const options of [{ kind: 'legacy-task' }, { kind: 'scheduled' }] as const) {
+it('uses staged Python for ordinary legacy tasks without granting direct host access', async t => {
+  const bytes = Buffer.from([1, 0, 255])
+  let calls = 0
+  const chat = await fixture(t, async ({ config, invoke }) => {
+    assert.ok(config.executePython && config.scriptLifetime)
+    assert.equal(config.toolPolicy?.fileAccess, 'workspace')
+    assert.equal(config.executePowerShell, undefined)
+    const outside = await invoke({ purpose: 'Try outside save', code: 'pass', output: { name: 'test-output.bin', path: '../outside.bin' } })
+    assert.equal((outside as { details: { isError: boolean } }).details.isError, true)
+    assert.equal(calls, 0)
+    const response = await invoke({ purpose: 'Copy workspace bytes', code: 'pass',
+      inputs: [{ path: 'test-input.bin', name: 'seed.bin', mode: 'raw' }], outputDir: '.' })
+    assert.equal((response as { details: { isError: boolean } }).details.isError, false)
+  }, { kind: 'legacy-task', enabled: false, inputBytes: bytes,
+    async candidate(engine, _code, layout, assertActive, _signal, access) {
+      assertActive()
+      calls++
+      assert.equal(engine, 'python')
+      assert.equal(access, 'staged')
+      assert.deepEqual(await readFile(join(layout.inputs, 'seed.bin')), bytes)
+      await writeFile(join(layout.outputs, 'test-output.bin'), bytes)
+      return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
+    } })
+  await chat.settled()
+  assert.equal(calls, 1)
+  assert.deepEqual(chat.requests, [])
+  assert.deepEqual(await readFile(join(chat.workspace, 'test-output.bin')), bytes)
+  await assert.rejects(readFile(join(chat.workspace, '../outside.bin')), { code: 'ENOENT' })
+})
+
+it('keeps WASI for legacy tasks without native admission and for old scheduled tasks', async t => {
+  for (const options of [{ kind: 'legacy-task' }, { kind: 'scheduled', async candidate() { assert.fail('Unexpected candidate execution') } }] as const) {
     const chat = await fixture(t, async ({ config, definition }) => {
       assert.equal(config.executePython, undefined)
       assert.ok(definition && 'code' in (definition.parameters as TObject).properties)
-    }, { ...options, enabled: false, async candidate() { assert.fail('Unexpected candidate execution') } })
+    }, { ...options, enabled: false })
     await chat.settled()
+  }
+})
+
+it('keeps WASI available when managed path rules exclude the native backends', async t => {
+  for (const paths of [{ allowedPaths: ['input'] }, { deniedPaths: ['private'] }]) {
+    const chat = await fixture(t, async ({ config, definition }) => {
+      assert.equal(config.executePython, undefined)
+      assert.equal(config.executePowerShell, undefined)
+      assert.ok(definition && 'code' in (definition.parameters as TObject).properties)
+    }, { enabled: false, permission: { preset: 'workspace-edit', ...paths },
+      async candidate() { assert.fail('Unexpected candidate execution') } })
+    await chat.settled()
+    assert.deepEqual(chat.requests, [])
+    assert.deepEqual(chat.executions, [])
   }
 })
 
@@ -422,13 +469,16 @@ it('cannot select an external target from the tool call or request approval with
 })
 
 it('rejects a tool callback retained after its conversation turn has settled', async t => {
-  let staleInvoke: Invoke | undefined
-  const chat = await fixture(t, async ({ invoke }) => { staleInvoke = invoke })
+  let stale: ToolContext | undefined
+  const chat = await fixture(t, async tools => { stale = tools })
   await chat.settled()
-  assert.ok(staleInvoke)
-  await assert.rejects(staleInvoke(writeExternal), { name: 'AbortError' })
+  assert.ok(stale)
+  const entries = (await readdir(chat.workspace, { recursive: true })).sort()
+  await assert.rejects(stale.invoke(writeExternal), { message: '当前会话授权已失效，工具未执行。' })
+  await assert.rejects(stale.execute(writeExternal), { name: 'AbortError' })
   assert.deepEqual(chat.requests, [])
   assert.deepEqual(chat.executions, [])
+  assert.deepEqual((await readdir(chat.workspace, { recursive: true })).sort(), entries)
 })
 
 it('denies a late approval and never invokes the runner', async t => {

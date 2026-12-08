@@ -5,12 +5,15 @@ import { createRequire } from 'node:module'
 import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { finished } from 'node:stream/promises'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import {
   blockedEntry, blockedSource, candidateBuilderProject, candidatePackConfig, parseCandidatePins, stageCandidateResources,
   internalEntry, internalSource, scheduledSmokeSource, verifyCandidatePackage, verifyCandidateResources,
+  standardProbePackConfig, verifyStandardProbePackage,
 } from './package-native-chat-candidate.mjs'
+import { prepareWindowsScriptResources } from './prepare-windows-script-resources.mjs'
 
 const files = {
   'csep-script-broker.exe': 'synthetic broker',
@@ -53,6 +56,16 @@ test('rejects missing, unexpected or modified resources before staging', async t
       await assert.rejects(readFile(destination), { code: 'ENOENT' })
     })
   }
+})
+
+test('source preparation rejects missing or unpinned archives before creating output', { skip: process.platform !== 'win32' || process.arch !== 'x64' }, async t => {
+  const { root, destination } = await fixture(t)
+  const archive = join(root, 'python-3.14.0-embed-amd64.zip')
+  await assert.rejects(prepareWindowsScriptResources(destination, archive), { code: 'ENOENT' })
+  await writeFile(archive, 'not the official archive')
+  await assert.rejects(prepareWindowsScriptResources(destination, archive), /Archive SHA-256 mismatch/)
+  await assert.rejects(prepareWindowsScriptResources(destination, 'relative.zip'), /absolute input/)
+  await assert.rejects(readFile(destination), { code: 'ENOENT' })
 })
 
 test('rejects directory junctions even when their target contains the correct bytes', async t => {
@@ -110,6 +123,49 @@ test('builder alias cannot redirect the packager into a different directory', as
   }
 })
 
+test('standard probe keeps the release identity and protocols without installing or publishing', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  const original = structuredClone(pkg.build)
+  const hook = () => {}
+  const config = standardProbePackConfig(pkg.build, 'isolated-output', hook)
+  assert.deepEqual(pkg.build, original)
+  for (const key of ['appId', 'productName', 'protocols', 'files', 'extraMetadata']) {
+    assert.deepEqual(config[key], original[key])
+  }
+  assert.equal(config.publish, null)
+  assert.deepEqual(config.win.target, ['dir'])
+  assert.equal(config.afterPack, hook)
+  assert.equal(config.afterSign, undefined)
+})
+
+test('standard probe verification requires the normal entry and exact native resource pins', async t => {
+  const { createPackage } = await import('@electron/asar')
+  const pkg = { name: 'longsilicon', main: 'out/main/index.js', build: { productName: 'CSEP' } }
+  const main = `const images = ${JSON.stringify(pins, null, 2)};\n`
+  for (const [metadata, startup, message] of [
+    [{}, null, undefined],
+    [{ productName: undefined }, null, undefined],
+    [{ productName: 'Other app' }, null, /preserve the application identity/],
+    [{ main: internalEntry }, null, /preserve the application identity/],
+    [{}, internalEntry, /contains a candidate startup entry/],
+    [{}, 'missing-pins', /missing its embedded native resource pins/],
+    [{}, 'missing-executable', { code: 'ENOENT' }],
+  ]) {
+    const { root, source, destination } = await fixture(t)
+    const app = join(root, 'app')
+    await mkdir(join(app, 'out/main'), { recursive: true })
+    await mkdir(destination)
+    await stageCandidateResources(source, join(destination, 'native-chat-sandbox'), pins)
+    if (startup !== 'missing-executable') await writeFile(join(root, 'CSEP.exe'), 'synthetic Electron')
+    await writeFile(join(app, 'package.json'), JSON.stringify({ name: pkg.name, main: pkg.main, productName: pkg.build.productName, ...metadata }))
+    await writeFile(join(app, pkg.main), startup === 'missing-pins' ? 'const images = null;\n' : main)
+    if (startup === internalEntry) await writeFile(join(app, internalEntry), internalSource)
+    await finished(await createPackage(app, join(destination, 'app.asar')))
+    if (message) await assert.rejects(verifyStandardProbePackage(destination, pins, pkg), message)
+    else assert.equal(await verifyStandardProbePackage(destination, pins, pkg), 3)
+  }
+})
+
 test('rejects a package with production startup, shared identity, or different embedded pins', async t => {
   const { createPackage } = await import('@electron/asar')
   const mainEntry = 'out/main/index.js'
@@ -130,7 +186,7 @@ test('rejects a package with production startup, shared identity, or different e
     await writeFile(join(app, blockedEntry), blockedSource)
     const wrongPins = { ...pins, files: { ...pins.files, 'python/LICENSE.txt': hash } }
     await writeFile(join(app, mainEntry), `const SEP_NATIVE_CHAT_SANDBOX = ${JSON.stringify(wrongPins, null, 2)};\n`)
-    await createPackage(app, join(destination, 'app.asar'))
+    await finished(await createPackage(app, join(destination, 'app.asar')))
     await assert.rejects(verifyCandidatePackage(destination, pins, mainEntry), message)
   }
 })
@@ -162,7 +218,7 @@ test('internal startup requires an exact wrapper, isolated profile and explicit 
     await writeFile(join(app, 'package.json'), JSON.stringify({ ...config.extraMetadata, main: entry }))
     await writeFile(join(app, internalEntry), wrapper)
     await writeFile(join(app, mainEntry), `const SEP_NATIVE_CHAT_SANDBOX = ${JSON.stringify(pins, null, 2)};\nconst profile = '${profile}';\nconst appId = '${appId}';\n`)
-    await createPackage(app, join(destination, 'app.asar'))
+    await finished(await createPackage(app, join(destination, 'app.asar')))
     if (error) await assert.rejects(verifyCandidatePackage(destination, pins, mainEntry, true), error)
     else assert.equal(await verifyCandidatePackage(destination, pins, mainEntry, true), 3)
     await assert.rejects(verifyCandidatePackage(destination, pins, mainEntry), /unexpected startup entry/)
@@ -185,7 +241,7 @@ test('packaged scheduled fixture cannot be launched through a normal candidate e
   await writeFile(join(app, smokeEntry), images)
   const asar = join(destination, 'app.asar')
   await writeFile(join(app, internalEntry), internalSource)
-  await createPackage(app, asar)
+  await finished(await createPackage(app, asar))
   await assert.rejects(verifyCandidatePackage(destination, pins, mainEntry, true), /smoke entry does not match/)
   for (const [code, expected] of [[images, true], ['const unpinned = {};', false]]) {
     const resources = join(root, expected ? 'pinned-smoke' : 'unpinned-smoke')
@@ -193,7 +249,7 @@ test('packaged scheduled fixture cannot be launched through a normal candidate e
     await stageCandidateResources(source, join(resources, 'native-chat-sandbox'), pins)
     await writeFile(join(app, internalEntry), scheduledSmokeSource)
     await writeFile(join(app, smokeEntry), code)
-    await createPackage(app, join(resources, 'app.asar'))
+    await finished(await createPackage(app, join(resources, 'app.asar')))
     if (expected) assert.equal(await verifyCandidatePackage(resources, pins, mainEntry, true, true), 3)
     else await assert.rejects(verifyCandidatePackage(resources, pins, mainEntry, true, true), /smoke entry is missing.*pins/)
     await assert.rejects(verifyCandidatePackage(resources, pins, mainEntry, true), /unexpected startup entry/)

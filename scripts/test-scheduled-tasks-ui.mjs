@@ -17,6 +17,7 @@ const groupingOnly = process.argv.includes('--task-grouping')
 const defaultWorkspaceOnly = process.argv.includes('--default-workspace')
 const outputDirectoryOnly = process.argv.includes('--output-directory')
 const dataRangeOnly = process.argv.includes('--data-range')
+const permissionTiersOnly = process.argv.includes('--permission-tiers')
 const fixture = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -174,12 +175,58 @@ const screenshots = process.env.SCHEDULED_UI_OUTPUT_DIR || resolve(tmpdir(), 'se
 let browser
 try {
   browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || 'msedge' })
-  if (!groupingOnly && !historyLabelsOnly && !outputDirectoryOnly && !creationDeletionOnly) await mkdir(screenshots, { recursive: true })
+  if (!permissionTiersOnly && !groupingOnly && !historyLabelsOnly && !outputDirectoryOnly && !creationDeletionOnly) await mkdir(screenshots, { recursive: true })
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 620 }, { width: 1000, height: 760 }, { width: 760, height: 900 }, { width: 390, height: 844 }]) {
     const page = await browser.newPage({ viewport })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(`http://127.0.0.1:${server.address().port}${viewport.width === 1280 ? '/?dark' : ''}`)
+    if (permissionTiersOnly) {
+      for (const permissions of [{ preset: 'workspace-edit', approvalMode: 'confirm-each' },
+        { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true }]) {
+        await page.getByRole('button', { name: '手动设置', exact: true }).click()
+        const draft = page.getByRole('dialog', { name: '新建定时任务', exact: true })
+        const permission = draft.getByLabel('访问权限', { exact: true })
+        assert.deepEqual(await permission.locator('option').evaluateAll(options => options.map(option => option.value)), ['workspace-edit', 'full-local'])
+        await draft.getByLabel('任务名称', { exact: true }).fill(`Permission fixture ${permissions.preset}`)
+        await draft.getByLabel('工作目标', { exact: true }).fill('生成一份报告')
+        assert.equal(await draft.getByRole('button', { name: '执行员工', exact: true }).getAttribute('title'), '通用助手')
+        await draft.getByRole('button', { name: '选择目录', exact: true }).click()
+        await draft.getByLabel('重复频率').selectOption('once')
+        await permission.selectOption(permissions.preset === 'workspace-edit' ? 'full-local' : 'workspace-edit')
+        await permission.selectOption(permissions.preset)
+        await draft.getByRole('button', { name: '保存', exact: true }).click()
+        const saved = () => page.evaluate(() => window.testData.definitions.at(-1))
+        const editButton = page.getByRole('button', { name: '编辑任务配置', exact: true })
+        await editButton.waitFor()
+        const created = await saved()
+        assert.equal(created.input.mode, 'general')
+        assert.deepEqual(created.input.permissions, permissions)
+        const displayedPermission = permissions.preset === 'full-local' ? '完全访问（本机文件）' : '在工作目录内创建文件，不修改已有文件'
+        await page.getByRole('tabpanel', { name: '任务配置', exact: true }).getByText(displayedPermission, { exact: true }).waitFor()
+        await editButton.click()
+        const editor = page.getByRole('dialog', { name: '编辑定时任务', exact: true })
+        assert.equal(await editor.getByLabel('访问权限', { exact: true }).inputValue(), permissions.preset)
+        const nextTime = await page.evaluate(({ scheduledAt, timezone }) => new Intl.DateTimeFormat('sv-SE',
+          { timeZone: timezone, dateStyle: 'short', timeStyle: 'short' }).format(scheduledAt + 86400000).replace(' ', 'T'), created.input)
+        await editor.getByLabel('执行时间', { exact: true }).fill(nextTime)
+        await editor.getByRole('button', { name: '保存', exact: true }).click()
+        await editor.waitFor({ state: 'detached' })
+        const edited = await saved()
+        assert.equal(edited.id, created.id)
+        assert.ok(edited.input.scheduledAt > created.input.scheduledAt)
+        assert.deepEqual({ ...edited.input, scheduledAt: created.input.scheduledAt }, created.input)
+        await page.getByRole('tabpanel', { name: '任务配置', exact: true }).getByText(displayedPermission, { exact: true }).waitFor()
+        await page.getByRole('button', { name: '生成工作计划', exact: true }).click()
+        await page.getByRole('button', { name: '确认计划并启用', exact: true }).click()
+        await page.locator('.ent-sch-detail-head').getByText('已启用', { exact: true }).waitFor()
+        assert.deepEqual((await saved()).input.permissions, permissions)
+        await page.getByRole('button', { name: '返回首页', exact: true }).click()
+      }
+      assert.deepEqual(errors, [])
+      await page.close()
+      continue
+    }
     if (dataRangeOnly) {
       await page.getByRole('button', { name: '手动设置', exact: true }).click()
       const draft = page.getByRole('dialog', { name: '新建定时任务', exact: true })
@@ -1004,5 +1051,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

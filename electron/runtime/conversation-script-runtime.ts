@@ -86,10 +86,21 @@ function internalScriptBroker(options: InternalScriptOptions) {
   return windowsScriptBroker({ ...options, imagePins: options.imagePins })
 }
 
+function bindConversationScriptBackends(manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, launch: StagedScriptBroker) {
+  return { python: bindConversationPythonBackend(manager, launch), powershell: bindConversationScriptBackend(manager, launch, 'powershell') }
+}
+
+/** Called only after the bootstrap admits the packaged native runtime. */
+export function packagedScriptBackends(options: Parameters<typeof windowsScriptBroker>[0],
+  manager: Pick<TaskManager, 'allocateActiveScriptStaging'>, scheduled: boolean) {
+  const launch = windowsScriptBroker(options)
+  return { conversation: bindConversationScriptBackends(manager, launch), scheduled: scheduled ? bindScheduledScriptBackends(manager, launch) : undefined }
+}
+
 export function internalConversationScriptBackends(options: InternalScriptOptions,
   manager: Pick<TaskManager, 'allocateActiveScriptStaging'>): Record<ScriptEngine, ConversationScriptBackend> | undefined {
   const launch = internalScriptBroker(options)
-  return launch && { python: bindConversationPythonBackend(manager, launch), powershell: bindConversationScriptBackend(manager, launch, 'powershell') }
+  return launch && bindConversationScriptBackends(manager, launch)
 }
 
 export function internalConversationPythonBackend(options: Parameters<typeof internalConversationScriptBackends>[0],

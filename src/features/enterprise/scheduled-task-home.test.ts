@@ -85,7 +85,7 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     const wechat = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, workspaceIdentity: '1:2:3' },
     } }))
-    assert.doesNotMatch(wechat, /<option value="full-local"/)
+    assert.match(wechat, /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
     assert.doesNotMatch(fresh, /数据日期设置|id="scheduled-range-kind"/)
     const withRange = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, dataRange: { kind: 'calendar', unit: 'week', offset: -2, basis: 'started' } },

@@ -157,6 +157,7 @@ export class TaskRuntime {
   private readonly authorizeScheduledModel: NonNullable<TaskRuntimeOptions['authorizeScheduledModel']>
   private readonly scheduledOperations: TaskRuntimeOptions['scheduledOperations']
   private readonly scheduledScriptBackends: TaskRuntimeOptions['scheduledScriptBackends']
+  private readonly conversationPythonBackend: TaskRuntimeOptions['conversationPythonBackend']
   private scheduledScriptFailure?: Error
   private readonly wechatOutbound: TaskRuntimeOptions['wechatOutbound']
   private readonly scheduledConnectorBinding: TaskRuntimeOptions['scheduledConnectorBinding']
@@ -200,6 +201,7 @@ export class TaskRuntime {
 
   constructor(options: TaskRuntimeOptions) {
     this.scheduledScriptBackends = options.scheduledScriptBackends
+    this.conversationPythonBackend = options.conversationPythonBackend
     this.onConversationSettled = options.onConversationSettled
     this.createModelTrace = options.createModelTrace
     this.taskManager = options.taskManager
@@ -1099,6 +1101,11 @@ export class TaskRuntime {
       const grant = queued.scheduledNativeAdmission
       const backends = this.scheduledScriptBackends
       const origin = plan.scheduledOrigin
+      const interactivePython = this.conversationPythonBackend && !origin && !task.scheduledOrigin && !task.wechatOrigin &&
+        scope && plan.owner.memberId === scope.memberId && plan.owner.enterpriseId === scope.enterpriseId ? {
+          backend: this.conversationPythonBackend,
+          assertCurrent: this.taskManager.captureCurrentScopeAssertion(),
+        } : undefined
       const scheduledScripts = backends && origin && !origin.localOnly && grant && grant.taskId === taskId && grant.planHash === plan.planHash &&
         plan.planHash.startsWith(`${origin.occurrenceId}:`) && task.scheduledOrigin?.occurrenceId === origin.occurrenceId &&
         task.scheduledOrigin.definitionId === origin.definitionId && scope?.memberId === grant.owner.memberId && scope.enterpriseId === grant.owner.enterpriseId &&
@@ -1139,6 +1146,7 @@ export class TaskRuntime {
         ? this.wechatOutbound(scope, queued.signal) : undefined
       arrangement = new ArrangementExecutor({
         scheduledScripts,
+        interactivePython,
         fullFileAccess: queued.fullFileAccess,
         scheduledTools,
         wechatOutbound,

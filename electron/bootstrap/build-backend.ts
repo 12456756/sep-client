@@ -120,15 +120,20 @@ import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
 import type { ArrangementWorkPlan } from '../../src/shared/scheduled-tasks'
+import { nativeScriptAdmission } from './native-script-admission'
 
 declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
+declare const __SEP_STANDARD_SCRIPT_IMAGES__: unknown
 declare const __SEP_ISOLATED_NATIVE_CANDIDATE__: boolean
 const isolatedNativeCandidate = typeof __SEP_ISOLATED_NATIVE_CANDIDATE__ !== 'undefined' && __SEP_ISOLATED_NATIVE_CANDIDATE__
-const internalScriptImages = typeof __SEP_NATIVE_CHAT_SCRIPT_IMAGES__ === 'undefined' ? null : __SEP_NATIVE_CHAT_SCRIPT_IMAGES__
 
-function nativeScheduledCandidateEnabled(): boolean {
-  return isolatedNativeCandidate && app.isPackaged && process.platform === 'win32' && process.arch === 'x64'
-    && internalScriptImages != null && process.env.SEP_NATIVE_CHAT_SANDBOX === '1'
+function packagedNativeScripts() {
+  return nativeScriptAdmission({
+    packaged: app.isPackaged, platform: process.platform, arch: process.arch, candidate: isolatedNativeCandidate,
+    candidateOptIn: process.env.SEP_NATIVE_CHAT_SANDBOX,
+    candidatePins: typeof __SEP_NATIVE_CHAT_SCRIPT_IMAGES__ === 'undefined' ? null : __SEP_NATIVE_CHAT_SCRIPT_IMAGES__,
+    standardPins: typeof __SEP_STANDARD_SCRIPT_IMAGES__ === 'undefined' ? null : __SEP_STANDARD_SCRIPT_IMAGES__,
+  })
 }
 
 const log = logger.child('build-backend')
@@ -806,7 +811,7 @@ class BackendRuntime {
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
-      nativeScriptsForNewDefinitions: nativeScheduledCandidateEnabled(),
+      nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
@@ -1002,12 +1007,11 @@ class BackendRuntime {
       log.warn('safeStorage encryption is not available on this platform')
     }
     const { TaskRuntime } = await import('../runtime/task-runtime')
-    const scriptRuntime = internalScriptImages && process.env.SEP_NATIVE_CHAT_SANDBOX === '1'
-      ? await import('../runtime/conversation-script-runtime') : undefined
-    const scriptOptions = { optIn: process.env.SEP_NATIVE_CHAT_SANDBOX, platform: process.platform, arch: process.arch, packaged: app.isPackaged,
-      imagePins: internalScriptImages, systemRoot: process.env.SystemRoot, resourcesPath: process.resourcesPath, userDataDir: this.userDataDir }
-    const scriptBackends = scriptRuntime?.internalConversationScriptBackends(scriptOptions, this.taskManager)
-    const scheduledScriptBackends = scriptRuntime?.internalScheduledScriptBackends(scriptOptions, nativeScheduledCandidateEnabled(), this.taskManager)
+    const nativeScripts = packagedNativeScripts()
+    const scriptRuntime = nativeScripts ? await import('../runtime/conversation-script-runtime') : undefined
+    const brokerOptions = { imagePins: nativeScripts?.imagePins, systemRoot: process.env.SystemRoot,
+      resourcesPath: process.resourcesPath, userDataDir: this.userDataDir }
+    const scriptBackends = nativeScripts && scriptRuntime?.packagedScriptBackends(brokerOptions, this.taskManager, nativeScripts.scheduled)
     const mediaTarget = localMediaTarget(process.platform, process.arch)
     const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
@@ -1015,9 +1019,9 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
-      conversationPythonBackend: scriptBackends?.python,
-      conversationPowerShellBackend: scriptBackends?.powershell,
-      scheduledScriptBackends,
+      conversationPythonBackend: scriptBackends?.conversation.python,
+      conversationPowerShellBackend: scriptBackends?.conversation.powershell,
+      scheduledScriptBackends: scriptBackends?.scheduled,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,

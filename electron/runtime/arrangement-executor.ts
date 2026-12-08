@@ -77,6 +77,7 @@ export interface ArrangementExecutionResult {
 
 export interface ArrangementExecutionOptions {
   scheduledScripts?: { python: ConversationScriptBackend; powershell: ConversationScriptBackend; assertCurrent: () => void; invalidate: (error: Error) => void }
+  interactivePython?: { backend: ConversationScriptBackend; assertCurrent: () => void }
   scheduledTools?: import('../domain/connectors').ScheduledToolExecution
   wechatOutbound?: WechatOutboundPort
   resolveConnectorBinding?: import('../pi/sdk/pi-task-worker').PiTaskWorkerContext['resolveConnectorBinding']
@@ -540,7 +541,8 @@ export class ArrangementExecutor {
     let prompt = structured ? '开始你的工作。' : buildArrangementNodePrompt(plan, node, dependencies)
     let output = ''
     let worker: TaskWorkerPort | null = null
-    const scriptNode = this.options.scheduledScripts ? new AbortController() : undefined
+    const interactivePython = !plan.scheduledOrigin && plan.permissions.preset === 'workspace-edit' ? this.options.interactivePython : undefined
+    const scriptNode = this.options.scheduledScripts || interactivePython ? new AbortController() : undefined
     let scriptWorkerSettled = false
     const checkControl = () => { this.checkExecutionControl(); signal.throwIfAborted(); scriptNode?.signal.throwIfAborted() }
     const abortWorker = () => { void worker?.abort().catch(() => undefined) }
@@ -753,6 +755,17 @@ export class ArrangementExecutor {
         } }
       const executePython = scriptTurn && scripts?.python(scriptTurn)
       const executePowerShell = scriptTurn && scripts?.powershell(scriptTurn)
+      const interactiveScriptTurn = interactivePython && scriptNode && toolPolicy.fileAccess === 'workspace' ? {
+        policy: toolPolicy,
+        signal: AbortSignal.any([signal, scriptNode.signal]),
+        assertCurrent() {
+          interactivePython.assertCurrent()
+          checkControl()
+          if (scriptWorkerSettled) throw new Error('The arrangement script node has settled.')
+        },
+        onReapUnknown: () => scriptNode.abort(new Error('Could not confirm that the native script process stopped.')),
+      } : undefined
+      const executeInteractivePython = interactiveScriptTurn && interactivePython?.backend(interactiveScriptTurn)
       prompt += originals.prompt
       const workspaceXlsx = plan.scheduledOrigin && toolPolicy.allowedTools.includes('read') ? this.options.workspaceXlsx : undefined
       if (workspaceXlsx) prompt += '\n\n【Excel 原表】需要读取已授权的 .xlsx 时，使用 xlsx_file 查看工作表、读取范围和统计。统计以原表工具回执为准，说明实际范围、排除项和可能过期的公式缓存。'
@@ -899,6 +912,7 @@ export class ArrangementExecutor {
           gatewayUrl: employee.gatewayUrl, workspaceDir,
           pythonExportStateDir: paths ? join(paths.taskDir, 'python-exports') : undefined,
           ...(scriptLifetime && executePython && executePowerShell ? { scriptLifetime, executePython, executePowerShell } : {}),
+          ...(interactiveScriptTurn && executeInteractivePython ? { scriptLifetime: interactiveScriptTurn, executePython: executeInteractivePython } : {}),
           agentDir: paths?.agentDir ?? `${workspaceDir}/.pi-runs/${nodeRunId}`,
           sessionDir: paths?.sessionDir ?? `${workspaceDir}/.pi-sessions/${nodeRunId}`,
           ...(recovery ? { resumeSessionFile: recovery.sessionFile } : {}),

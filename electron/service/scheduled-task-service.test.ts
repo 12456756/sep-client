@@ -258,6 +258,34 @@ test('native policy is assigned only to new candidate two-tier definitions and i
   assert.equal((await candidate.service.create('unauthorized-full-local', unauthorizedFullLocal)).nativeScriptPolicy, undefined)
 })
 
+for (const permissions of [input.permissions, defaultScheduledPermissions]) {
+  test(`candidate scheduling preserves ${permissions.preset} through a time-only edit and dispatch`, async t => {
+    const folder = await realpath(await mkdtemp(join(tmpdir(), 'csep-scheduled-tier-')))
+    const repository = new ScheduledTaskStore(folder)
+    const scope = { memberId: 'm', enterpriseId: 'e' }
+    const admitted: ScheduledOccurrence[] = []
+    const h = harness({ async launch(run) { admitted.push(run) } }, { repository, nativeScriptsForNewDefinitions: true })
+    t.after(async () => { h.service.stop(); await rm(folder, { recursive: true, force: true }) })
+    const draft = await h.service.create('retime', { ...input, workDir: folder, permissions })
+    const edited = await h.service.edit(draft.id, draft.revision, { ...draft.input, scheduledAt: 3000 })
+    assert.deepEqual(edited.input.permissions, permissions)
+    const planned = await h.service.plan(edited.id, edited.revision)
+    const enabled = await h.service.confirm(planned.id, planned.revision)
+    h.advance(3000)
+    await h.service.scan()
+    const reloaded = await new ScheduledTaskStore(folder).read(scope)
+    assert.deepEqual(reloaded.definitions[0]?.input.permissions, permissions)
+    assert.equal(reloaded.occurrences.length, 1)
+    const [run] = reloaded.occurrences
+    assert.equal(run?.definitionId, enabled.id)
+    assert.equal(run?.revision, enabled.revision)
+    assert.equal(run?.scheduledAt, 3000)
+    assert.equal(run?.nativeScriptPolicy, 'windows-v1')
+    assert.deepEqual(run?.input.permissions, permissions)
+    assert.deepEqual(admitted.map(item => [item.id, item.input.permissions]), [[run?.id, permissions]])
+  })
+}
+
 for (const nativeScriptsForNewDefinitions of [false, true]) {
   test(`scheduled policy snapshot survives reload and manual retry (candidate: ${nativeScriptsForNewDefinitions})`, async t => {
     const folder = await mkdtemp(join(tmpdir(), 'csep-scheduled-policy-'))

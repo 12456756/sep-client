@@ -1,0 +1,82 @@
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { parseCandidatePins, stageCandidateResources, verifyStandardProbePackage } from './package-native-chat-candidate.mjs'
+import { prepareStandardWindowsScriptResources } from './prepare-windows-script-resources.mjs'
+
+const root = resolve(import.meta.dirname, '..')
+const stageKey = 'SEP_STANDARD_SCRIPT_STAGE'
+const require = createRequire(import.meta.url)
+
+export function stableBuildEnvironment(env, stage) {
+  const buildEnv = { ...env }
+  for (const key of [stageKey, 'SEP_INTERNAL_NATIVE_CHAT_BUILD', 'SEP_NATIVE_CHAT_CANDIDATE_PINS',
+    'SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE', 'SEP_NATIVE_CHAT_SANDBOX']) delete buildEnv[key]
+  if (stage !== undefined) buildEnv[stageKey] = stage
+  return buildEnv
+}
+
+async function standardPackInput(context, env) {
+  const stage = env[stageKey]
+  if (stage === undefined || context.electronPlatformName !== 'win32') return undefined
+  if (context.arch !== 1 || !isAbsolute(stage) || await realpath(stage) !== stage) throw new Error('Expected Windows x64 and an absolute, canonical script staging path.')
+  const file = join(stage, 'native-chat-sandbox.images.json')
+  const info = await lstat(file)
+  if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024) throw new Error('Invalid Windows script manifest file.')
+  const pins = parseCandidatePins(JSON.parse(await readFile(file, 'utf8')))
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  return { source: join(stage, 'native-chat-sandbox'), resources: join(await realpath(context.appOutDir), 'resources'), pins, pkg }
+}
+
+export async function afterStandardScriptPack(context, env = process.env) {
+  const input = await standardPackInput(context, env)
+  if (!input) return
+  const { source, resources, pins, pkg } = input
+  // Copy after all other afterPack resource transforms, then verify the exact bytes
+  // that the main bundle pins. The afterSign hook repeats this check for signed builds.
+  await stageCandidateResources(source, join(resources, 'native-chat-sandbox'), pins)
+  const verified = await verifyStandardProbePackage(resources, pins, pkg)
+  console.log(`Verified ${verified} pinned Windows script resources in the standard package.`)
+}
+
+export async function verifyStandardScriptPack(context, env = process.env) {
+  const input = await standardPackInput(context, env)
+  if (input) await verifyStandardProbePackage(input.resources, input.pins, input.pkg)
+}
+
+async function buildStable(mode, args) {
+  if (mode !== 'win' && mode !== 'native') throw new Error('Expected the win or native stable packaging mode.')
+  const windows = process.platform === 'win32'
+  if (mode === 'win' && (!windows || process.arch !== 'x64')) throw new Error('Stable Windows packaging must run on a Windows x64 host.')
+  if (mode === 'native' && windows && process.arch !== 'x64') throw new Error('Stable Windows packaging must run on a Windows x64 host.')
+  const temporary = windows ? await realpath(tmpdir()) : undefined
+  const buildRoot = windows && temporary && await mkdtemp(join(temporary, 'csep-stable-script-'))
+  const stage = buildRoot && join(buildRoot, 'images')
+  const buildEnv = stableBuildEnvironment(process.env, stage)
+  try {
+    if (stage) await prepareStandardWindowsScriptResources(stage, process.env.SEP_WINDOWS_SCRIPT_ARCHIVE_DIR)
+    const electronVite = join(dirname(require.resolve('electron-vite/package.json')), 'bin/electron-vite.js')
+    const electronBuilder = join(dirname(require.resolve('electron-builder/package.json')), 'cli.js')
+    const options = { cwd: root, env: buildEnv, stdio: 'inherit', windowsHide: true }
+    execFileSync(process.execPath, [electronVite, 'build'], options)
+    execFileSync(process.execPath, [electronBuilder, ...args], options)
+  } finally {
+    if (buildRoot && await realpath(buildRoot) === buildRoot && dirname(buildRoot) === temporary) {
+      await rm(buildRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
+    }
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    const [mode, ...args] = process.argv.slice(2)
+    if (!args.length) throw new Error('Usage: node scripts/stable-native-script-build.mjs win <electron-builder options>')
+    await buildStable(mode, args)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  }
+}

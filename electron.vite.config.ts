@@ -7,6 +7,10 @@ import { readBundledRelease } from './scripts/bundled-release';
 
 const candidatePins = process.env.SEP_NATIVE_CHAT_CANDIDATE_PINS;
 const scheduledSmoke = process.env.SEP_NATIVE_CHAT_CANDIDATE_SCHEDULED_SMOKE === '1';
+const standardStage = process.env.SEP_STANDARD_SCRIPT_STAGE;
+if (standardStage !== undefined && (!isAbsolute(standardStage) || process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD === '1' || candidatePins !== undefined || scheduledSmoke)) {
+  throw new Error('Standard script resources require an absolute staging path and cannot be mixed with a candidate build.');
+}
 if (candidatePins !== undefined && (process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD !== '1' || !isAbsolute(candidatePins))) {
   throw new Error('Native chat candidate pins require an absolute path and an internal build.');
 }
@@ -14,11 +18,14 @@ if (scheduledSmoke && candidatePins === undefined) throw new Error('Scheduled sm
 const internalScriptImages: unknown = process.env.SEP_INTERNAL_NATIVE_CHAT_BUILD === '1'
   ? JSON.parse(readFileSync(candidatePins ?? resolve(__dirname, '.release/native-chat-sandbox.images.json'), 'utf8'))
   : null;
+const standardScriptImages: unknown = standardStage === undefined ? null
+  : JSON.parse(readFileSync(resolve(standardStage, 'native-chat-sandbox.images.json'), 'utf8'));
 
 export default defineConfig({
   main: {
     define: {
       __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: JSON.stringify(internalScriptImages),
+      __SEP_STANDARD_SCRIPT_IMAGES__: JSON.stringify(standardScriptImages),
       __SEP_ISOLATED_NATIVE_CANDIDATE__: JSON.stringify(candidatePins !== undefined),
     },
     plugins: [externalizeDepsPlugin()],

@@ -566,11 +566,30 @@ export class ConversationExecutor {
           },
         }) : undefined
       const fixedWrite = fixture ? nativeFixtureExternalWriteSchema.safeParse({ operation: 'replace-existing', target: fixture.externalTarget }).data : undefined
-      const scriptTurn = assertConversationScope && !task.wechatOrigin && !queued.scheduleDraftAction && !draft && !scheduleContinuation
+      const scheduleDraftTurn = !!(queued.scheduleDraftAction || draft || scheduleContinuation)
+      const assertScriptChat = assertConversationScope && !task.wechatOrigin ? () => {
+        assertConversationScope()
+        if (!isActiveTurn()) throw new Error('The script chat turn is no longer active.')
+      } : undefined
+      const scriptTurn = assertScriptChat && !scheduleDraftTurn
+        ? { policy: toolPolicy, signal: mediaSignal, assertCurrent: assertScriptChat } : undefined
+      let scheduleContextActive = false
+      const scheduleContextScriptTurn = assertScriptChat && scheduleDraftTurn && conversationSchedule && !fixture && toolPolicy?.fileAccess === 'workspace'
         ? { policy: toolPolicy, signal: mediaSignal, assertCurrent: () => {
-          assertConversationScope()
-          if (!isActiveTurn()) throw new Error('The script chat turn is no longer active.')
+          if (!scheduleContextActive) throw new Error('This turn is not recovering schedule context.')
+          assertScriptChat()
         } } : undefined
+      // Old tasks may switch interpreters, but must not acquire direct host I/O or new tools.
+      const legacyScope = !queued.conversation && !task.scheduledOrigin && !task.wechatOrigin &&
+        !scheduleDraftTurn && !fixture && scope && toolPolicy?.fileAccess === 'workspace'
+        ? this.options.taskManager.captureCurrentScopeAssertion() : undefined
+      const legacyScriptTurn = legacyScope ? { policy: toolPolicy, signal: mediaSignal, assertCurrent: () => {
+        legacyScope()
+        if (!isActiveTurn()) throw new Error('The legacy script task is no longer active.')
+      } } : undefined
+      const compatibilityScriptTurn = legacyScriptTurn ?? scheduleContextScriptTurn
+      const pythonTurn = scriptTurn ?? compatibilityScriptTurn
+      const executePython = pythonTurn && this.options.conversationPythonBackend?.(pythonTurn)
       const fixedWorkspaceWrite = fixture?.workspaceTarget && dirname(fixture.workspaceTarget) === workspaceDir &&
         join(workspaceDir, basename(fixture.workspaceTarget)) === fixture.workspaceTarget
         ? nativeFixtureExternalWriteSchema.safeParse({ operation: 'replace-existing', target: fixture.workspaceTarget, location: 'workspace' }).data : undefined
@@ -624,7 +643,8 @@ export class ConversationExecutor {
           pythonExportStateDir: runPaths ? join(runPaths.taskDir, 'python-exports') : undefined,
           toolPolicy,
           nativeExecutionFixture,
-          executePython: scriptTurn && this.options.conversationPythonBackend?.(scriptTurn),
+          executePython,
+          ...(compatibilityScriptTurn && executePython ? { scriptLifetime: compatibilityScriptTurn } : {}),
           executePowerShell: scriptTurn && !fixture ? this.options.conversationPowerShellBackend?.(scriptTurn) : undefined,
           beginNativeDelivery: scope && interactiveConversation && toolPolicy?.preset === 'workspace-edit' && toolPolicy.fileAccess === 'workspace' ? async callId => {
             assertAttachmentScope()
@@ -773,9 +793,13 @@ export class ConversationExecutor {
         return
       }
       diagnosticPhase = 'model-execution'
-      if ((draft || scheduleContinuation || queued.scheduleDraftAction) && conversationSchedule) {
+      if (scheduleDraftTurn && conversationSchedule) {
         const receipt = await conversationSchedule()
-        if (receipt.status === 'needs_context') await worker.run(workerPrompt)
+        if (receipt.status === 'needs_context') {
+          scheduleContextActive = true
+          try { await worker.run(workerPrompt) }
+          finally { scheduleContextActive = false }
+        }
       }
       else if (queued.scheduleDraftAction) {
         await this.options.events.enqueue({ taskId, runId, subscriptionId: queued.subscriptionId, sequence: 0,

@@ -38,6 +38,50 @@ async function invoke(tool: ReturnType<typeof pythonTool>, input: unknown, id = 
   return JSON.parse(item.text) as { export: PythonExportResult; exportReceipt?: string }
 }
 
+test('both script tools opt into SDK serial execution and keep the shared workspace lock', async t => {
+  const { config, fake } = await fixture(t, false)
+  let markEntered!: () => void, release!: () => void
+  const entered = new Promise<void>(resolve => { markEntered = resolve })
+  const released = new Promise<void>(resolve => { release = resolve })
+  config.executePowerShell = fake
+  const python = pythonTool(config, '', async (...args) => {
+    markEntered()
+    await released
+    return fake(...args)
+  })
+  const powershell = powerShellTool(config, fake)
+  assert.equal(python.executionMode, 'sequential')
+  assert.equal(powershell.executionMode, 'sequential')
+  const code = { purpose: 'Exercise script scheduling', code: 'fixture' }
+  const first = invoke(python, code)
+  try {
+    await Promise.race([entered, first.then(() => assert.fail('Python returned before acquiring the workspace lock'))])
+    await assert.rejects(invoke(powershell, code), /already pending or running/)
+  } finally {
+    release()
+    await first
+  }
+  assert.equal((await invoke(powershell, code)).export.status, 'not_requested')
+})
+
+test('both script tools explain a missing guest filename without publishing the wrong file', async t => {
+  const { config, workspaceDir, guest, fake } = await fixture(t, false)
+  config.executePowerShell = fake
+  await writeFile(join(guest, 'report.txt'), 'result')
+  for (const [language, tool] of [['Python', pythonTool(config, '', fake)], ['PowerShell', powerShellTool(config, fake)]] as const) {
+    const path = `outputs/${language}.txt`
+    const result = await invoke(tool, { purpose: 'Save a report', code: 'fixture', output: { name: 'report', path } }, 'missing')
+    assert.equal(result.export.error?.code, 'NO_OUTPUT')
+    assert.match(result.export.error?.message ?? '', new RegExp(`^${language} did not produce outputs/report\\.`))
+    assert.match(result.export.error?.message ?? '', /including its extension/)
+    assert.equal(result.exportReceipt, undefined)
+    await assert.rejects(readFile(join(workspaceDir, path)), { code: 'ENOENT' })
+    const saved = await invoke(tool, { purpose: 'Save a report', code: 'fixture', output: { name: 'report.txt', path } }, 'correct')
+    assert.equal(saved.export.status, 'saved')
+    assert.equal(await readFile(join(workspaceDir, path), 'utf8'), 'result')
+  }
+})
+
 test('PowerShell exports raw bytes with the same read-only and workspace write approvals as Python', async t => {
   const { config, workspaceDir, root, guest, fake } = await fixture(t, false)
   config.executePowerShell = fake
