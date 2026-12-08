@@ -20,6 +20,18 @@ test('interactive execution bypasses generic tool approval without creating pend
   assert.equal(approvals.size, 0)
 })
 
+test('task tool approval denies pending work when its caller is cancelled', async () => {
+  let requestId = ''
+  const approvals = new ToolApprovals({ onRequest: request => { requestId = request.requestId } })
+  const controller = new AbortController()
+  const pending = approvals.requestTaskTool({ ...handoff, toolName: 'bash', input: {} }, undefined, false, undefined, controller.signal)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(requestId)
+  controller.abort()
+  assert.equal(await pending, false)
+  assert.equal(approvals.respond({ requestId, approved: true }), false)
+})
+
 test('existing consent and unattended execution do not inherit the interactive task default', async () => {
   let requestId = ''
   const approvals = new ToolApprovals({ onRequest: request => { requestId = request.requestId } })

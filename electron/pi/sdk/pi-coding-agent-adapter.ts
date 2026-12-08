@@ -900,6 +900,12 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
             operation: scheduledConnectorOperationKey(tool.name, input), outcome: result.details.connectorFailure ?? (result.details.isError ? 'failed' : 'succeeded') })
           return result
         } })
+      } else if (config.assertToolCurrent) {
+        pi.registerTool({ ...tool, ...(promptSnippet ? { promptSnippet } : {}), async execute(id, input, signal) {
+          signal?.throwIfAborted()
+          config.assertToolCurrent?.()
+          return tool.execute(id, input, signal)
+        } })
       } else pi.registerTool(promptSnippet ? { ...tool, promptSnippet } : tool)
     }
     pi.on('tool_result', async event => {

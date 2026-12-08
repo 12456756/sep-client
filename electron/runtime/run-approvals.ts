@@ -73,10 +73,11 @@ export class ToolApprovals {
 
   /** Called after the task's tool and resource policies have allowed the operation. */
   requestTaskTool(input: ApprovalInput, detection?: BrowserHandoffDetection, unattended = false,
-    confirm?: (input: ApprovalInput) => Promise<boolean>): Promise<boolean> {
+    confirm?: (input: ApprovalInput) => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false)
     if (input.toolName === NATIVE_FIXTURE_EXTERNAL_WRITE || input.toolName === MEDIA_QUOTE_CONFIRMATION) return Promise.resolve(false)
     if (!unattended && !detection && canExecuteDirectly(input)) return Promise.resolve(true)
-    return !detection && confirm ? confirm(input) : this.request(input, detection)
+    return !detection && confirm ? confirm(input) : this.request(input, detection, signal)
   }
 
   requestDecision(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection, signal?: AbortSignal): Promise<{ approved: boolean; reason: string }> {

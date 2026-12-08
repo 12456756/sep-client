@@ -35,7 +35,7 @@ import type { EmployeeAccessRequest, EmployeeAccessRequestInput } from '../commo
 import { TaskCreationGate } from './task-creation-gate'
 import { deliveryPlanIssues } from '../domain/arrangement-delivery'
 import type { ArrangementCheckpointStorePort } from '../data/arrangement-checkpoint-store'
-import type { ArrangementExecutionSnapshot, ArrangementMediaPhase, ArrangementMediaSummary } from '../../src/shared/types'
+import type { ArrangementExecutionSnapshot, ArrangementMediaPhase } from '../../src/shared/types'
 import type { ArrangementMediaLinkStorePort } from '../domain/arrangement-media'
 import type { ArrangementMediaAssetsPort } from '../domain/arrangement-media-runtime'
 import { videoSubmissionRejected, type VideoStorePort } from '../domain/video-media'
@@ -50,6 +50,7 @@ import { planningRecordSummary, type PlanningRecordChange, type PlanningProgress
 import type { ArrangementProgressStorePort } from '../data/arrangement-progress-store'
 import { WriteChain } from '../data/write-chain'
 import { listArrangementOutputFiles } from '../data/arrangement-output-files'
+import type { ArrangementDiscussionExecution } from '../domain/arrangement-discussion-context'
 
 export interface ArrangementServiceDependencies {
   scope: ScopeSource
@@ -436,20 +437,9 @@ export class ArrangementService {
   }
 
   async getExecution(taskId: string): Promise<ArrangementExecutionSnapshot | null> {
-    const scope = requireScope(this.deps.scope)
-    const generation = this.generation
-    if (!this.deps.arrangementCheckpoints) return null
-    const checkpoint = await this.deps.arrangementCheckpoints.get(scope, taskId)
-    if (!checkpoint) return null
-    const [media, outputFiles] = await Promise.all([
-      this.mediaSummary(scope, taskId, checkpoint.state),
-      this.deps.taskManager.getTask(taskId).then(task => {
-        this.assertPlanningScope(scope, generation)
-        return task?.ownerId === scope.memberId && task.ownerEnterpriseId === scope.enterpriseId
-          ? listArrangementOutputFiles(task) : []
-      }),
-    ])
-    this.assertPlanningScope(scope, generation)
+    const result = await this.readExecutionEvidence(taskId)
+    if (!result?.checkpoint) return null
+    const { checkpoint, media, outputFiles } = result
     return {
       activeRunId: checkpoint.activeRunId,
       status: checkpoint.state.status,
@@ -462,12 +452,39 @@ export class ArrangementService {
         ...(node.employeeReplacement ? { employeeReplacement: structuredClone(node.employeeReplacement) } : {}),
         finalFiles: node.delivery?.finalFiles ? structuredClone(node.delivery.finalFiles) : [],
       })),
-      ...(media.length ? { media } : {}),
+      ...(media.length ? { media: media.map(({ generationStatus: _generationStatus, saveStatus: _saveStatus, ...summary }) => summary) } : {}),
       outputFiles,
     }
   }
 
-  private async mediaSummary(scope: { memberId: string; enterpriseId: string }, taskId: string, state: ArrangementExecutionState): Promise<ArrangementMediaSummary[]> {
+  async getDiscussionExecution(taskId: string, planHash: string): Promise<ArrangementDiscussionExecution | null> {
+    const result = await this.readExecutionEvidence(taskId, planHash)
+    if (!result) return null
+    const { checkpoint, media, outputFiles } = result
+    return { status: checkpoint?.state.status ?? null, media, outputFiles,
+      nodes: checkpoint?.state.nodes.map(node => ({ nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) ?? [] }
+  }
+
+  private async readExecutionEvidence(taskId: string, discussionPlanHash?: string) {
+    const scope = requireScope(this.deps.scope)
+    const generation = this.generation
+    const forDiscussion = discussionPlanHash !== undefined
+    const stored = await this.deps.arrangementCheckpoints?.get(scope, taskId, forDiscussion ? { readOnly: true } : undefined)
+    const checkpoint = stored && (!forDiscussion || stored.planHash === discussionPlanHash) ? stored : null
+    if (!checkpoint && !forDiscussion) return null
+    const [media, outputFiles] = await Promise.all([
+      stored && !checkpoint ? [] : this.mediaSummary(scope, taskId, checkpoint?.state),
+      this.deps.taskManager.getTask(taskId).then(task => {
+        this.assertPlanningScope(scope, generation)
+        return task?.ownerId === scope.memberId && task.ownerEnterpriseId === scope.enterpriseId
+          ? listArrangementOutputFiles(task) : []
+      }),
+    ])
+    this.assertPlanningScope(scope, generation)
+    return { checkpoint, media, outputFiles }
+  }
+
+  private async mediaSummary(scope: { memberId: string; enterpriseId: string }, taskId: string, state?: ArrangementExecutionState): Promise<ArrangementDiscussionExecution['media']> {
     if (!this.deps.arrangementMediaLinks) return []
     const links = await this.deps.arrangementMediaLinks.list(scope, taskId)
     return Promise.all(links.map(async link => {
@@ -488,7 +505,7 @@ export class ArrangementService {
       const imageRejection = job && 'generationStatus' in job ? missingImageTargetFailure(job) : undefined
       const generation = job && ('generationStatus' in job ? imageRejection ? 'FAILED' : job.generationStatus : job.receipt?.status ??
         (job.submission === 'NOT_SENT' ? undefined : videoSubmissionRejected(job) ? 'FAILED' : 'SUBMISSION_UNKNOWN'))
-      const node = state.nodes.find(node => node.nodeId === link.nodeId)
+      const node = state?.nodes.find(node => node.nodeId === link.nodeId)
       const delivery = node?.delivery
       const materialization = link.materializations[link.materializations.length - 1]
       let phase: ArrangementMediaPhase
@@ -514,6 +531,8 @@ export class ArrangementService {
       return { nodeId: link.nodeId, nodeRunId: link.nodeRunId, kind: link.kind, operation: link.operation,
         jobId: link.jobId, phase, inputs: link.inputs.map(input => ({ artifactId: input.artifactId, ...(input.sourceNodeId ? { sourceNodeId: input.sourceNodeId } : {}) })),
         outputs, pendingActions,
+        ...(generation ? { generationStatus: generation } : {}),
+        ...(job ? { saveStatus: job.saveStatus } : {}),
         ...(issue ? { issue } : {}),
         ...(job?.lastQueriedAt === undefined ? {} : { lastQueriedAt: job.lastQueriedAt }),
         ...(job && 'providerWaitMs' in job ? { providerWaitMs: job.providerWaitMs } : {}),

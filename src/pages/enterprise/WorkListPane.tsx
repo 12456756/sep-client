@@ -6,6 +6,7 @@ import { WorkStatusIcon, WorkTypeTag, workStatusLabel, workTypeLabel } from '../
 import type { WorkItem } from '../../features/enterprise/types'
 import { countWorkRecordStatuses, countWorkRecordTypes, countUnresolvedWorkRecordTypes, type WorkRecordBucket, type WorkRecordFilterState, type WorkRecordTypeFilter } from '../../features/enterprise/work-record-filters'
 import { relativeTime } from '../../features/enterprise/vocabulary'
+import { workListActivityAt } from '../../features/enterprise/work-hub-state'
 import type { WorkListPagination } from '../../features/enterprise/use-work-list-pagination'
 import { PageSizeControl } from '../../components/enterprise/PageSizeControl'
 
@@ -70,7 +71,7 @@ export function WorkListPane({ works, records, pagination, selectedWorkId, filte
           onContextMenu={event => { event.preventDefault(); onWorkMenu(work.id, event.currentTarget, { x: event.clientX, y: event.clientY }) }}
           onKeyDown={event => { if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') { event.preventDefault(); onWorkMenu(work.id, event.currentTarget) } }}>
         <WorkStatusIcon work={work} focusable={false} />
-        <span className="ent-work-row-body"><span className="ent-work-row-title"><strong>{work.title || '未命名工作'}</strong>{work.pinnedAt ? <span className="ent-work-pinned" role="img" aria-label="已置顶"><Pin size={12} aria-hidden /></span> : null}<WorkTypeTag workType={work.workType} focusable={false} /></span>{summary ? <WorkSummary content={summary} /> : null}<span className="ent-work-row-meta"><span>{work.currentEmployeeName || '待分配员工'}</span><time>{relativeTime(work.updatedAt)}</time></span></span>
+        <span className="ent-work-row-body"><span className="ent-work-row-title"><strong>{work.title || '未命名工作'}</strong>{work.pinnedAt ? <span className="ent-work-pinned" role="img" aria-label="已置顶"><Pin size={12} aria-hidden /></span> : null}<WorkTypeTag workType={work.workType} focusable={false} /></span>{summary ? <WorkSummary content={summary} /> : null}<span className="ent-work-row-meta"><span>{work.currentEmployeeName || '待分配员工'}</span><time>{relativeTime(workListActivityAt(work))}</time></span></span>
         </button>
         <IconHint label="更多操作"><button type="button" className="ent-work-row-menu" aria-label={`更多操作：${work.title || '未命名工作'}`} aria-haspopup="menu" aria-expanded={menuWorkId === work.id} aria-controls={menuWorkId === work.id ? 'ent-work-context-menu' : undefined} onClick={event => onWorkMenu(work.id, event.currentTarget)}><MoreHorizontal size={16} aria-hidden /></button></IconHint>
       </div>})}

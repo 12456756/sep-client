@@ -237,7 +237,7 @@ export interface EnterpriseWorkspace extends SkillLibraryWorkspace {
   confirmStep: (workId: string) => Promise<void>;
   stopWork: (workId: string, reason: string) => Promise<boolean>;
   retryWork: (workId: string, nodeId?: string, inputReply?: import('../../shared/arrangement-input').ArrangementInputReply) => Promise<void>;
-  rerunWork: (workId: string) => Promise<void>;
+  rerunWork: (workId: string, inputStrategy?: 'current' | 'snapshot') => Promise<void>;
   requestReplacementAccess: (workId: string, nodeId: string, employeeId: string) => Promise<void>;
   renameWork: (workId: string, title?: string) => Promise<boolean>;
   setWorkPinned: (workId: string, pinned: boolean) => Promise<boolean>;
@@ -970,7 +970,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
   }, [run]);
 
   const rerunInFlight = useRef(new Set<string>());
-  const rerunWork = useCallback(async (workId: string) => {
+  const rerunWork = useCallback(async (workId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot') => {
     const work = works.find(item => item.id === workId);
     const rootTaskId = work?.executionGroup?.rootTaskId ?? workId;
     const key = JSON.stringify([scopeKey, rootTaskId]);
@@ -978,12 +978,12 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
     rerunInFlight.current.add(key);
     const notice = captureFeedback();
     try {
-      // The record menu uses the latest execution; the main process resolves scheduled origins.
-      const source = works.filter(item => (item.executionGroup?.rootTaskId ?? item.id) === rootTaskId)
+      // Scheduled reruns always refer to the selected occurrence, even from its conversation.
+      const source = work?.scheduledOrigin ? work : works.filter(item => (item.executionGroup?.rootTaskId ?? item.id) === rootTaskId)
         .sort((a, b) => (b.executionGroup?.number ?? 1) - (a.executionGroup?.number ?? 1))[0];
       const requestId = crypto.randomUUID();
       const submit = (quiet = false) => run(async () => {
-        const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId });
+        const result = await window.electronAPI.rerunTask({ taskId: source?.id ?? workId, requestId, inputStrategy });
         if (notice.isCurrent() && result.success) {
           if ('scheduledRetry' in result) {
             const { definitionId, runId } = result.scheduledRetry;
@@ -997,7 +997,8 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         return result;
       }, 'workRetry', quiet);
       if (source?.scheduledOrigin || work?.scheduledOrigin) {
-        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？本次使用当前已确认的配置和计划并立即启动；相对日期按本次提交时间计算，原历史记录和后续定时安排不变。发送或写入操作可能再次发生。',
+        const sourceDescription = inputStrategy === 'current' ? '本次会重新读取当前工作文件夹，不沿用原输入附件快照' : '本次沿用原输入附件快照';
+        await feedback.confirm({ key: `rerun:${key}`, message: `确认重新执行这项定时工作？${sourceDescription}，使用当前已确认的配置和计划并立即启动；原历史记录和后续定时安排不变。发送或写入操作可能再次发生。`,
           actionLabel: '重新执行', busyLabel: '正在提交',
           onConfirm: async () => {
             if (!notice.isCurrent()) return { success: false, message: operationFailure('workRetry') };

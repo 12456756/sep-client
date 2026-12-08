@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { applyWorkOrder, enterWorkHubRoute, refreshWorkOrder, workStatusIndicator } from './work-hub-state'
+import { applyWorkOrder, enterWorkHubRoute, refreshWorkOrder, workListActivityAt, workStatusIndicator } from './work-hub-state'
+import { resolveWorkListPage } from './use-work-list-pagination'
 import { resetWorkRecordFilters } from './work-record-filters'
 
 test('opening a work preserves filters and entering records restores its requested filters', () => {
@@ -48,4 +49,27 @@ test('pins precede ordinary work, survive streaming updates, and unpin restores 
   assert.deepEqual(refreshWorkOrder(unpinned, snapshot).ids, ['recent', 'older-pin', 'old'])
   assert.deepEqual(applyWorkOrder(works.filter(work => work.id !== 'old'), snapshot).map(work => work.id), ['older-pin', 'recent'])
   assert.deepEqual(applyWorkOrder(works.map(work => ({ ...work, pinnedAt: work.id === 'recent' ? 40 : work.pinnedAt })), snapshot).map(work => work.id), ['recent', 'old', 'older-pin'])
+})
+
+test('a saved discussion moves the selected arrangement from page three to page one without changing selection', () => {
+  const base = { status: 'completed' as const, currentEmployeeId: 'e', workType: { state: 'resolved' as const, kind: 'arrangement' as const } }
+  const topic = { ...base, id: 'arrangement', updatedAt: 1 }
+  const newer = Array.from({ length: 10 }, (_, i) => ({ ...base, id: `new-${i}`, updatedAt: 2 + i }))
+  const works = [topic, ...newer]
+  const before = refreshWorkOrder(works)
+  const context = { pageSize: 5, filterKey: 'all', selection: topic.id, listOpen: true, discussionAt: 0 }
+  const previous = { ...context, page: 3 }
+  assert.equal(before.ids.indexOf(topic.id), 10)
+  assert.equal(resolveWorkListPage(previous, context, 10, 3), 3)
+
+  const discussed = { ...topic, lastArrangementDiscussionAt: 40 }
+  const after = refreshWorkOrder([discussed, ...newer], before)
+  assert.equal(after.ids[0], topic.id)
+  assert.equal(workListActivityAt(discussed), 40)
+  const saved = { ...context, discussionAt: 40 }
+  assert.equal(resolveWorkListPage(previous, saved, after.ids.indexOf(topic.id), 3), 1)
+  assert.equal(resolveWorkListPage({ ...saved, page: 3 }, saved, 0, 3), 3, 'manual paging remains available')
+  assert.equal(resolveWorkListPage(previous, { ...context, selection: null }, -1, 3), 3, 'filtered-out work does not change the page')
+  const pinned = refreshWorkOrder([discussed, { ...newer[0]!, pinnedAt: 10 }, ...newer.slice(1)], after)
+  assert.deepEqual(pinned.ids.slice(0, 2), ['new-0', topic.id])
 })

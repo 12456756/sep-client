@@ -33,6 +33,12 @@ import { arrangementInputReplySchema, type ArrangementInputReply } from '../../s
 import { needsRunSkillDisplay, runSkillDisplay } from '../common/run-skill-display'
 import type { MediaStore } from '../data/media-store'
 import { ConversationContextStore } from '../domain/conversation-context'
+import type { ArrangementDiscussionStorePort } from '../data/arrangement-discussion-store'
+import { arrangementDiscussionIntentSchema, type ArrangementDiscussionIntent, type ArrangementDiscussionView } from '../../src/shared/arrangement-discussion'
+import type { ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
+import { terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { discussionExecutionDetails, discussionScheduledOperations, discussionToolAccess, type ArrangementDiscussionExecution, type ArrangementDiscussionInterpreterInput,
+  type ArrangementDiscussionToolAccess } from '../domain/arrangement-discussion-context'
 
 /**
  * 服务层用到的执行能力。实现由 `runtime/task-runtime.ts` 提供；
@@ -71,7 +77,15 @@ export interface TaskServiceDependencies {
   runSnapshots?: Pick<MediaStore, 'getSnapshot'>
   attachments?: AttachmentService
   conversationQueue?: import('./conversation-queue-service').ConversationQueueService
-  rerunScheduledRun?: (runId: string, requestId: string) => Promise<string>
+  rerunScheduledRun?: (runId: string, requestId: string, inputStrategy?: 'current' | 'snapshot') => Promise<string>
+  arrangementDiscussion?: {
+    store: ArrangementDiscussionStorePort
+    readExecution(taskId: string, planHash: string): Promise<ArrangementDiscussionExecution | null>
+    readScheduledRun?(occurrenceId: string): Promise<Pick<ScheduledOccurrence, 'id' | 'definitionId' | 'taskId' | 'status' | 'operations'> | undefined>
+    authorization?: () => { revision: number; signal: AbortSignal }
+    interpret(input: ArrangementDiscussionInterpreterInput, signal: AbortSignal, toolAccess: ArrangementDiscussionToolAccess | null,
+      owner: TaskOwnerScope, assertCurrent: () => void): Promise<ArrangementDiscussionIntent>
+  }
   releaseTaskResources?: (taskId: string, scope: TaskOwnerScope) => Promise<void>
 }
 
@@ -222,7 +236,7 @@ export class TaskService {
   }
 
   /** Retry scheduled work through the scheduler; otherwise start from the confirmed plan. */
-  async rerun(taskId: string, requestId: string): Promise<RerunTaskOutcome> {
+  async rerun(taskId: string, requestId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot'): Promise<RerunTaskOutcome> {
     const scope = this.scope()
     const source = await this.requireTask(taskId)
     if (source.wechatOrigin) throw new AppError('INVALID_STATE')
@@ -240,7 +254,7 @@ export class TaskService {
       const origin = source.scheduledOrigin ?? plan?.scheduledOrigin
       if (origin) {
         if (!this.deps.rerunScheduledRun) throw new AppError('SERVICE_UNAVAILABLE')
-        const runId = await this.deps.rerunScheduledRun(origin.occurrenceId, requestId)
+        const runId = await this.deps.rerunScheduledRun(origin.occurrenceId, requestId, inputStrategy)
         this.assertScope(scope)
         return { scheduledRetry: { definitionId: origin.definitionId, runId } }
       }
@@ -305,6 +319,95 @@ export class TaskService {
   async confirmArrangementNodes(taskId: string, nodeIds: string[]): Promise<void> {
     await this.requireTask(taskId)
     await (await this.deps.execution()).confirmArrangementNodes(taskId, nodeIds)
+  }
+
+  async arrangementDiscussion(taskId: string): Promise<ArrangementDiscussionView> {
+    const scope = this.scope()
+    await this.requireTask(taskId)
+    const metadata = await this.deps.taskMetadataStore.load(scope, taskId)
+    if (metadata?.kind !== 'arrangement') throw new AppError('INVALID_STATE')
+    this.assertScope(scope)
+    const rootTaskId = metadata.executionGroup?.rootTaskId ?? taskId
+    return this.deps.arrangementDiscussion?.store.get(scope, rootTaskId) ?? { taskId: rootTaskId, messages: [] }
+  }
+
+  async discussArrangement(input: { taskId: string; message: string; requestId: string }): Promise<ArrangementDiscussionView> {
+    const scope = this.scope()
+    const discussion = this.deps.arrangementDiscussion
+    if (!discussion) throw new AppError('INVALID_STATE')
+    const authorization = discussion.authorization?.()
+    const assertCurrent = () => {
+      authorization?.signal.throwIfAborted()
+      this.assertScope(scope)
+      if (authorization && discussion.authorization?.().revision !== authorization.revision) throw new AppError('AUTH_REQUIRED')
+    }
+    const task = await this.requireTask(input.taskId)
+    const metadata = await this.deps.taskMetadataStore.load(scope, input.taskId)
+    if (metadata?.kind !== 'arrangement' || task.activeRunId || task.status === 'running' || task.status === 'waiting_approval') throw new AppError('INVALID_STATE')
+    const rootTaskId = metadata.executionGroup?.rootTaskId ?? input.taskId
+    const plan = await this.deps.workPlans?.get(scope, input.taskId)
+    assertCurrent()
+    if (!plan || !plan.nodes.length) throw new AppError('INVALID_STATE')
+    const origin = task.scheduledOrigin ?? plan.scheduledOrigin
+    const scheduledRun = origin ? await discussion.readScheduledRun?.(origin.occurrenceId) : undefined
+    assertCurrent()
+    if (origin && (!scheduledRun || scheduledRun.id !== origin.occurrenceId ||
+      scheduledRun.definitionId !== origin.definitionId || scheduledRun.taskId !== task.id || !terminalScheduledRuns.has(scheduledRun.status))) {
+      throw new AppError('INVALID_STATE', { message: '本次定时执行尚未结束，或无法读取对应的执行记录。' })
+    }
+    let { subscriptionId } = plan.nodes[0]!
+    const { modelId } = plan.nodes[0]!
+    if (scheduledRun && plan.scheduledOrigin?.execution === 'general') {
+      subscriptionId = (await this.deps.employees.authorizeScheduledModel(modelId)).subscriptionId
+    } else if (scheduledRun) {
+      await this.deps.employees.authorizeScheduled(subscriptionId, modelId)
+    } else {
+      await this.requireAuthorizedEmployee(subscriptionId)
+    }
+    assertCurrent()
+    const current = await discussion.store.get(scope, rootTaskId)
+    assertCurrent()
+    const existing = current.messages.find(item => item.id === input.requestId)
+    if (existing) {
+      // A retry can repair the list timestamp without repeating the model or its tools.
+      const reply = current.messages.find(item => item.role === 'assistant' && item.id === `${input.requestId}-reply`)
+      if (reply) await this.deps.taskManager.recordArrangementDiscussionActivity(task.id, reply.createdAt, assertCurrent)
+      return current
+    }
+    const userMessage = { id: input.requestId, role: 'user' as const, content: input.message.trim(), createdAt: Date.now() }
+    const [members, execution] = await Promise.all([
+      this.executionMembers(scope, rootTaskId),
+      discussion.readExecution(task.id, plan.planHash),
+    ])
+    const runGroups = await Promise.all(members.map(async ({ task: member, metadata: memberMetadata }) => {
+      const records = await this.deps.taskRunStore.list(scope, member.id)
+      const fileNames = member.id !== task.id ? member.files.slice(0, 12).map(file => file.split(/[\\/]/).at(-1) ?? file) : undefined
+      return records.map(record => ({ taskId: member.id, number: memberMetadata?.executionGroup?.number ?? 1,
+        outcome: record.outcome, startedAt: record.startedAt, endedAt: record.endedAt,
+        ...(record.arrangementNodeId ? { nodeId: record.arrangementNodeId } : {}), ...(fileNames?.length ? { fileNames } : {}) }))
+    }))
+    const byRecency = runGroups.flat().sort((left, right) => right.startedAt - left.startedAt)
+    const selectedRuns = byRecency.filter(run => run.taskId === task.id).slice(0, 20)
+    const runs = [...selectedRuns, ...byRecency.filter(run => run.taskId !== task.id).slice(0, 20)]
+    assertCurrent()
+    const deadline = AbortSignal.timeout(180_000)
+    const signal = authorization ? AbortSignal.any([deadline, authorization.signal]) : deadline
+    const intent = arrangementDiscussionIntentSchema.parse(await discussion.interpret({ taskId: task.id, subscriptionId, modelId,
+      title: plan.title, goal: plan.goal, userMessage: userMessage.content,
+      selectedExecution: { taskId: task.id, number: metadata.executionGroup?.number ?? 1, status: scheduledRun?.status ?? execution?.status ?? task.status,
+        workspace: task.workDir ?? plan.workspace.path ?? null, ...discussionExecutionDetails(plan, execution),
+        ...(scheduledRun ? { scheduled: { operations: discussionScheduledOperations(scheduledRun.operations) } } : {}) },
+      history: current.messages.slice(-8).map(item => ({ role: item.role, content: item.content })), runs }, signal,
+    discussionToolAccess(plan, task.workDir ?? plan.workspace.path ?? null), scope, assertCurrent))
+    signal.throwIfAborted()
+    assertCurrent()
+    const response = intent.kind === 'clarify' ? intent.question : intent.response
+    const assistantMessage = { id: `${input.requestId}-reply`, role: 'assistant' as const, content: response, createdAt: Date.now(), action: intent }
+    const view = { taskId: rootTaskId, messages: [...current.messages, userMessage, assistantMessage].slice(-200) }
+    await discussion.store.save(scope, view)
+    assertCurrent()
+    await this.deps.taskManager.recordArrangementDiscussionActivity(task.id, assistantMessage.createdAt, assertCurrent)
+    return view
   }
 
   async pause(taskId: string): Promise<void> {

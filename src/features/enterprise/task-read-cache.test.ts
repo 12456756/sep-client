@@ -11,6 +11,13 @@ const task = (id = 'task-a'): ClientTask => ({
 const type: WorkTypeReadResult = { state: 'resolved', kind: 'arrangement' }
 
 describe('task query/event reconciliation', () => {
+  it('does not let older task snapshots erase saved discussion activity', () => {
+    const before = task()
+    const discussed = { ...before, lastArrangementDiscussionAt: 300 }
+    assert.equal(mergeTaskUpdate([discussed], before)[0]?.lastArrangementDiscussionAt, 300)
+    assert.equal(mergeTaskList([discussed], [{ ...before, lastArrangementDiscussionAt: 200 }])[0]?.lastArrangementDiscussionAt, 300)
+    assert.equal(mergeInitialTaskQuery([discussed], [before], new Set(), false)[0]?.lastArrangementDiscussionAt, 300)
+  })
   it('preserves complete execution lineage across raw events and initial query races', () => {
     const projected = { ...task(), executionGroup: { rootTaskId: 'root', number: 2 } }
     assert.deepEqual(mergeTaskUpdate([projected], task())[0]?.executionGroup, projected.executionGroup)

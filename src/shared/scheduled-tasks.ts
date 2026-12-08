@@ -291,7 +291,7 @@ export interface ScheduledAttempt {
   status: 'preparing' | 'admitted' | 'failed' | 'completed' | 'interrupted'; error: ScheduledIssue | null
 }
 export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdentity, definitionRevision: z.number().int().positive(),
-  kind: z.literal('rerun').optional(), referenceAt: z.number().int().min(0).max(8640000000000000).optional() }).strict()
+  kind: z.literal('rerun').optional(), inputStrategy: z.enum(['current', 'snapshot']).optional(), referenceAt: z.number().int().min(0).max(8640000000000000).optional() }).strict()
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {

@@ -251,15 +251,32 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
     assert.notEqual(copied.inputSnapshot!.snapshotId, snapshot.snapshotId)
     directories.push(copied.workspace.path!)
   }
+  let expectedExecutionCycles = 2
+  if (mode === 'single') {
+    await service.resume()
+    const sourceRun = (await service.list()).occurrences.at(-1)!
+    const currentInputRunId = await service.rerunScheduledRun(sourceRun.id, 'current-folder-rerun', 'current')
+    const deadline = Date.now() + 15000
+    let currentRun = (await service.list()).occurrences.find(run => run.id === currentInputRunId)!
+    while (Date.now() < deadline && !['completed', 'failed'].includes(currentRun.status)) {
+      await service.scan()
+      currentRun = (await service.list()).occurrences.find(run => run.id === currentInputRunId)!
+      if (!['completed', 'failed'].includes(currentRun.status)) await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(currentRun.status, 'completed')
+    assert.equal(currentRun.manualRetry?.inputStrategy, 'current')
+    assert.equal((await workPlans.get(scope, currentRun.taskId))?.inputSnapshot, undefined)
+    expectedExecutionCycles++
+  }
   assert.notEqual(directories[0], directories[1])
   await service.recover(); await service.scan()
-  assert.equal(executions, 2 * plan.nodes.length)
+  assert.equal(executions, expectedExecutionCycles * plan.nodes.length)
   authorized = false; now += 86400000
   await service.scan()
   const blocked = (await service.list()).occurrences.at(-1)!
   assert.equal(blocked.status, 'blocked')
   assert.equal(blocked.error?.code, 'EMPLOYEE_UNAVAILABLE')
   assert.equal(await tasks.getTask(blocked.taskId), null)
-  assert.equal(executions, 2 * plan.nodes.length)
+  assert.equal(executions, expectedExecutionCycles * plan.nodes.length)
   assert.equal((await service.list()).definitions[0]!.id, definition.id)
 })

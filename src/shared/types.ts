@@ -117,6 +117,8 @@ export interface ClientTask {
   title: string
   /** Local pin order timestamp; null means the task is not pinned. */
   pinnedAt?: number | null
+  /** Latest saved arrangement discussion turn, independent of execution lifecycle. */
+  lastArrangementDiscussionAt?: number
   prompt: string
   status: ClientTaskStatus
   workDir: string | null

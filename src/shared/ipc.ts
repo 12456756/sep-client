@@ -1,4 +1,5 @@
 import type { KnowledgeSelection } from './knowledge-selection'
+import type { ArrangementDiscussionView } from './arrangement-discussion'
 import type { NotificationPage, NotificationQuery, NotificationCategoryQuery, NotificationUpdate } from './notification-contracts'
 import type { AutoPlanningInput, PlanningRecordChange, PlanningRecordSnapshot, PlanningRecordSummary } from './auto-planning'
 import type {
@@ -490,7 +491,9 @@ export interface ElectronAPI {
   switchConversationModel: (input: SwitchConversationModelInput) => Promise<IpcCommandResult & { plan?: ArrangementPlanSnapshot }>
   getTaskMessages: (taskId: string) => Promise<TaskMessagesResult>
   retryTask: (input: string | RetryTaskInput) => Promise<IpcCommandResult>
-  rerunTask: (input: { taskId: string; requestId: string }) => Promise<({ success: true } & RerunTaskOutcome) | { success: false; error: IpcError }>
+  rerunTask: (input: { taskId: string; requestId: string; inputStrategy?: 'current' | 'snapshot' }) => Promise<({ success: true } & RerunTaskOutcome) | { success: false; error: IpcError }>
+  getArrangementDiscussion: (taskId: string) => Promise<IpcCommandResult & { discussion?: ArrangementDiscussionView }>
+  sendArrangementDiscussion: (input: { taskId: string; message: string; requestId: string }) => Promise<IpcCommandResult & { discussion?: ArrangementDiscussionView }>
   getTask: (taskId: string) => Promise<TaskResult>
   getAllTasks: () => Promise<TaskListResult>
   listTaskRuns: (taskId: string) => Promise<TaskRunListResult>

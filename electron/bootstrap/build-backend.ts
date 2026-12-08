@@ -61,6 +61,7 @@ import { EmployeeDirectory } from '../service/employee-directory'
 import { ConversationService } from '../service/conversation-service'
 import { ConversationQueueService } from '../service/conversation-queue-service'
 import { ConversationQueueStore } from '../data/conversation-queue-store'
+import { ArrangementDiscussionStore } from '../data/arrangement-discussion-store'
 import { runtimeFailureEvent } from '../errors/runtime-feedback'
 import { TaskService } from '../service/task-service'
 import { TaskCreationGate } from '../service/task-creation-gate'
@@ -155,6 +156,7 @@ export interface BackendOptions {
  */
 class BackendRuntime {
   private readonly selectScheduledOutputDirectory: BackendOptions['selectScheduledOutputDirectory']
+  private arrangementDiscussionLifetime = new AbortController()
   readonly connectors: ConnectorService
   readonly wechat: WechatBindingService
   private readonly scheduledOperations: ScheduledOperations
@@ -556,7 +558,33 @@ class BackendRuntime {
       onFailure: (taskId, entry, error, scope, subscriptionId) => this.renderer.taskEvent(runtimeFailureEvent({ taskId, runId: entry.runId, subscriptionId, owner: scope }, error)),
     })
     this.tasks = new TaskService({ ...shared, taskRunStore: this.taskRunStore, workPlans: this.workPlans, creationGate,
-      rerunScheduledRun: (runId, requestId) => this.scheduledTasks.rerunScheduledRun(runId, requestId),
+      rerunScheduledRun: (runId, requestId, inputStrategy) => this.scheduledTasks.rerunScheduledRun(runId, requestId, inputStrategy),
+      arrangementDiscussion: {
+        store: new ArrangementDiscussionStore(userDataDir),
+        readExecution: (id, planHash) => this.arrangements.getDiscussionExecution(id, planHash),
+        readScheduledRun: async id => (await this.scheduledTasks.list()).occurrences.find(run => run.id === id),
+        authorization: () => ({ revision: this.authSession.getSessionRevision(), signal: this.arrangementDiscussionLifetime.signal }),
+        interpret: async (input, signal, toolAccess, owner, assertCurrent) => {
+          const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
+          signal.throwIfAborted()
+          assertCurrent()
+          return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'arrangement-discussion'),
+            getRefreshToken: () => { signal.throwIfAborted(); assertCurrent(); return this.authSession.getRefreshToken() },
+            onAuthenticationRequired: () => {
+              try { signal.throwIfAborted(); assertCurrent() } catch { return }
+              this.invalidateAuthentication()
+            },
+            requestToolApproval: async (request, detection, approvalSignal) => {
+              const runtime = await this.getTaskRuntime()
+              approvalSignal.throwIfAborted()
+              assertCurrent()
+              return runtime.requestTaskToolApproval(request, detection, approvalSignal)
+            },
+            discussionTools: { assertCurrent, resolveConnectorBinding: () => this.connectors.binding(owner),
+              wechatOutbound: turnSignal => this.wechat.outbound(owner, turnSignal) } })
+            .interpretArrangementDiscussion(input, signal, toolAccess)
+        },
+      },
       releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
@@ -832,6 +860,8 @@ class BackendRuntime {
 
   /** 收干净所有在跑的 run。运行时没加载过就没有 run。 */
   async stopAll(options?: { forLogin: boolean }): Promise<void> {
+    const discussionLifetime = this.arrangementDiscussionLifetime
+    discussionLifetime.abort()
     this.attachments.wechatShares.changingWorkspace(options?.forLogin === true)
     this.connectorRuntime.peek()?.cancel()
     this.skills.cancelAllRewrites()
@@ -855,6 +885,7 @@ class BackendRuntime {
     await this.media.stopAll()
     await this.videoRuns?.stopAll()
     await this.runtime.peek()?.stopAll()
+    if (this.arrangementDiscussionLifetime === discussionLifetime) this.arrangementDiscussionLifetime = new AbortController()
   }
 
   /** Application shutdown/update includes import cleanup; consumer logout remains independent. */

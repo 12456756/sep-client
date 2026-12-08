@@ -145,9 +145,11 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       { id: run.taskId, origin: { definitionId: run.definitionId, occurrenceId: run.id } })
     guard()
     if (task.scheduledAdmission || task.activeRunId || task.status !== 'pending') throw new AppError('INVALID_STATE')
-    const inputSnapshot = template ? await this.options.source!.copyInputs(scope, template, task.id) : undefined
+    const useCurrentInputs = run.manualRetry?.kind === 'rerun' && run.manualRetry.inputStrategy === 'current'
+    const inputSnapshot = template && !useCurrentInputs ? await this.options.source!.copyInputs(scope, template, task.id) : undefined
     guard()
-    const plan: WorkPlan = { ...(template ? structuredClone(template) : {}), id: task.id, schemaVersion: template?.schemaVersion ?? 1, sourceDraftId: run.definitionId, sourceDraftRevision: run.revision,
+    const templateForRun = template && useCurrentInputs ? (({ inputSnapshot: _snapshot, ...rest }) => rest)(structuredClone(template)) : template ? structuredClone(template) : undefined
+    const plan: WorkPlan = { ...(templateForRun ?? {}), id: task.id, schemaVersion: template?.schemaVersion ?? 1, sourceDraftId: run.definitionId, sourceDraftRevision: run.revision,
       owner: scope, mode: template?.mode ?? (arrangement ? 'auto' : 'manual'), title: run.input.name, goal, conversation: null,
       nodes: workNodes,
       workspace: { mode: 'shared', path: directory }, permissions: template ? structuredClone(template.permissions) : effectivePermissionPolicy(run.input.permissions), confirmedInputs: template?.confirmedInputs ?? [],

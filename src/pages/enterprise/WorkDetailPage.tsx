@@ -9,6 +9,7 @@ import { Empty, StepStateChip } from '../../components/enterprise/atoms';
 import { EmployeeFace } from '../../components/enterprise/EmployeeFace';
 import { ArrangementTranscript } from '../../components/enterprise/arrange/ArrangementTranscript';
 import { WorkConversation } from '../../components/enterprise/WorkTalkDrawer';
+import { ArrangementDiscussion } from '../../components/enterprise/arrange/ArrangementDiscussion'
 import { WechatConversationAttachments } from '../../components/enterprise/WechatConversationAttachments';
 import { InlineFileApproval } from '../../components/enterprise/InlineFileApproval';
 import { IconHint } from '../../components/enterprise/IconHint';
@@ -246,6 +247,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           </section> : <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
             scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue ? undefined : openScheduledHistory}
             busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />}
+          {!isConversation && (!origin || over) && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
           {!origin && <InlineFileApproval taskId={work.id} />}
         </div>
 

@@ -23,14 +23,18 @@ export function workStatusIndicator(work: Pick<WorkItem, 'status' | 'queuedAt' |
   return work.status === 'running' ? 'running' : 'unstarted'
 }
 
-type OrderWork = Pick<WorkItem, 'id' | 'status' | 'isActive' | 'currentEmployeeId' | 'workType' | 'updatedAt' | 'pinnedAt'>
+type OrderWork = Pick<WorkItem, 'id' | 'status' | 'isActive' | 'currentEmployeeId' | 'workType' | 'updatedAt' | 'pinnedAt' | 'lastArrangementDiscussionAt'>
 export interface WorkOrderSnapshot { signature: string; ids: string[] }
+
+export function workListActivityAt(work: Pick<WorkItem, 'updatedAt' | 'lastArrangementDiscussionAt'>): number {
+  return Math.max(work.updatedAt, work.lastArrangementDiscussionAt ?? 0)
+}
 
 /** Message/token timestamps update previews without moving the row beneath the pointer. */
 export function refreshWorkOrder(works: readonly OrderWork[], previous?: WorkOrderSnapshot): WorkOrderSnapshot {
-  const signature = JSON.stringify([...works].sort((a, b) => a.id.localeCompare(b.id)).map(work => [work.id, work.status, work.isActive, work.currentEmployeeId, work.workType, work.pinnedAt ?? null]))
+  const signature = JSON.stringify([...works].sort((a, b) => a.id.localeCompare(b.id)).map(work => [work.id, work.status, work.isActive, work.currentEmployeeId, work.workType, work.pinnedAt ?? null, work.lastArrangementDiscussionAt ?? null]))
   if (previous?.signature === signature) return previous
-  return { signature, ids: [...works].sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || b.updatedAt - a.updatedAt).map(work => work.id) }
+  return { signature, ids: [...works].sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0) || workListActivityAt(b) - workListActivityAt(a)).map(work => work.id) }
 }
 
 export function applyWorkOrder<T extends { id: string; pinnedAt?: number | null }>(works: readonly T[], order: WorkOrderSnapshot): T[] {

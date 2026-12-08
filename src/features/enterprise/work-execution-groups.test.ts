@@ -30,3 +30,12 @@ test('missing legacy root keeps surviving executions reachable', () => {
   assert.equal(group.work.id, 'root')
   assert.equal(resolveExecutionSelection(group).detail?.id, 'second')
 })
+
+test('chatting from a historical execution updates the group without changing its representative', () => {
+  const discussedRoot = { ...work, lastArrangementDiscussionAt: 100 }
+  const group = groupWorkExecutions([second, discussedRoot])[0]!
+  assert.equal(group.work.lastArrangementDiscussionAt, 100)
+  assert.equal(group.work.updatedAt, second.updatedAt)
+  assert.equal(group.work.isActive, true)
+  assert.equal(resolveExecutionSelection(group, 'root').detail, discussedRoot)
+})

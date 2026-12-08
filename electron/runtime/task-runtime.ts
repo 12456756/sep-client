@@ -10,6 +10,7 @@ import { SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError, type Connector
 import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
 import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
+import type { BrowserHandoffDetection } from '../domain/browser-handoff'
 import { ToolApprovals } from './run-approvals'
 import { NATIVE_FIXTURE_EXTERNAL_WRITE } from '../../src/shared/tool-approval'
 import { PiTaskWorker, type PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
@@ -955,6 +956,11 @@ export class TaskRuntime {
 
   respondToApproval(response: { requestId: string; approved: boolean; reason?: string }): boolean {
     return this.approvals.respond(response)
+  }
+
+  requestTaskToolApproval(request: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection,
+    signal?: AbortSignal): Promise<boolean> {
+    return this.approvals.requestTaskTool(request, detection, false, undefined, signal)
   }
 
   pendingApproval(requestId: string): ToolAuthorizationRequest | undefined {

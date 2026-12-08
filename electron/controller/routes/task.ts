@@ -47,6 +47,7 @@ const retryInput = z.union([
 const rerunInput = z.object({
   taskId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  inputStrategy: z.enum(['current', 'snapshot']).optional(),
 }).strict()
 const deleteInput = z.union([taskId, z.object({ taskId, includeExecutions: z.literal(true) }).strict()])
 const updateTaskDetailsInput = z.object({
@@ -54,6 +55,7 @@ const updateTaskDetailsInput = z.object({
   title: z.string().trim().min(1).max(100).refine(value => !Array.from(value).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)).optional(),
   pinned: z.boolean().optional(),
 }).strict().refine(value => value.title !== undefined || value.pinned !== undefined)
+const discussionSendInput = z.object({ taskId, message: z.string().trim().min(1).max(4000), requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict()
 
 /** run 记录投影：只把渲染进程契约里声明的字段送出去。 */
 function toClientTaskRun(record: TaskRunRecord) {
@@ -92,8 +94,16 @@ export const taskRoutes = [
 
   route(INVOKE_CHANNELS.TASK_RERUN, rerunInput, async (ctx, input) => ({
     success: true,
-    ...await ctx.tasks.rerun(input.taskId, input.requestId),
+    ...await ctx.tasks.rerun(input.taskId, input.requestId, input.inputStrategy),
   }), { invalidMessage: '重新执行参数不合法。', trustedMainFrame: true }),
+
+  route(INVOKE_CHANNELS.ARRANGEMENT_DISCUSSION_GET, taskId, async (ctx, id) => ({
+    success: true, discussion: await ctx.tasks.arrangementDiscussion(id),
+  }), { invalidMessage: TASK_ID_INVALID }),
+
+  route(INVOKE_CHANNELS.ARRANGEMENT_DISCUSSION_SEND, discussionSendInput, async (ctx, input) => ({
+    success: true, discussion: await ctx.tasks.discussArrangement(input),
+  }), { invalidMessage: '编排会话消息不合法。', trustedMainFrame: true }),
 
   route(INVOKE_CHANNELS.TASK_PAUSE, taskId, async (ctx, id) => {
     await ctx.tasks.pause(id)

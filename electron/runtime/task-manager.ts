@@ -973,6 +973,20 @@ export class TaskManager {
     return cloneTask(updated)
   }
 
+  async recordArrangementDiscussionActivity(taskId: string, at: number, assertCurrent: () => void): Promise<void> {
+    const generation = this.generation
+    let changed = false
+    await this.commit(nextTasks => {
+      assertCurrent()
+      const task = nextTasks.get(taskId)
+      if (!task || this.hiddenTaskIds.has(taskId) || (task.lastArrangementDiscussionAt ?? 0) >= at) return false
+      task.lastArrangementDiscussionAt = at
+      changed = true
+    }, generation)
+    assertCurrent()
+    if (changed && this.generation === generation) this.notifyTaskUpdate(taskId)
+  }
+
   /** Delete a topic atomically so a newly admitted member cannot cause partial deletion. */
   async deleteTaskRecords(taskIds: readonly string[], archivedIds: readonly string[], scope: TaskOwnerScope): Promise<boolean> {
     const generation = this.generation

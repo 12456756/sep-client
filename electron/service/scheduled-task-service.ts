@@ -576,10 +576,10 @@ export class ScheduledTaskService {
   retryFailedRun(runId: string): Promise<string> {
     return this.enqueueManualRun(runId)
   }
-  rerunScheduledRun(runId: string, requestId: string): Promise<string> {
-    return this.enqueueManualRun(runId, requestId)
+  rerunScheduledRun(runId: string, requestId: string, inputStrategy: 'current' | 'snapshot' = 'snapshot'): Promise<string> {
+    return this.enqueueManualRun(runId, requestId, inputStrategy)
   }
-  private async enqueueManualRun(runId: string, requestId?: string): Promise<string> {
+  private async enqueueManualRun(runId: string, requestId?: string, inputStrategy: 'current' | 'snapshot' = 'snapshot'): Promise<string> {
     const scope = this.scope(), generation = this.generation
     const id = await this.options.repository.update(scope, data => {
       this.assertScope(scope, generation)
@@ -613,7 +613,7 @@ export class ScheduledTaskService {
         ...((usesCurrentDefinition ? definition.connectorCatalog : source.connectorCatalog) ? { connectorCatalog: structuredClone(usesCurrentDefinition ? definition.connectorCatalog! : source.connectorCatalog!) } : {}),
         ...((usesCurrentDefinition ? definition.wechatIntent : source.wechatIntent) ? { wechatIntent: structuredClone(usesCurrentDefinition ? definition.wechatIntent! : source.wechatIntent!) } : {}),
         manualRetry: { sourceRunId: source.id, definitionRevision: definition.revision,
-          ...(rerun ? { kind: 'rerun' as const } : {}), ...(referenceAt !== undefined ? { referenceAt } : {}) },
+          ...(rerun ? { kind: 'rerun' as const, ...(inputStrategy === 'current' ? { inputStrategy } : {}) } : {}), ...(referenceAt !== undefined ? { referenceAt } : {}) },
         ...(!usesCurrentDefinition && source.resolvedDataRange ? { resolvedDataRange: structuredClone(source.resolvedDataRange) } : {}),
         status: 'pending', firstEligibleAt: now, startDeadline: now + 3600000, startedAt: null,
         finishedAt: null, nextRetryAt: null, error: null, attempts: [], stopReason: null })

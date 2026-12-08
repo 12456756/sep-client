@@ -802,6 +802,7 @@ const PUBLIC_SIGNATURES = [
   'releaseTaskResources(taskId: string, scope:',
   'async stopArrangement(taskId: string, reason?: string): Promise<void> {',
   'respondToApproval(response: { requestId: string; approved: boolean; reason?: string }): boolean {',
+  'requestTaskToolApproval(request:',
   'pendingApproval(requestId: string): ToolAuthorizationRequest | undefined {',
 ]
 
@@ -822,7 +823,7 @@ describe('TaskRuntime public surface', () => {
       declared.sort(),
       [
         'cancelTask', 'confirmArrangementNodes', 'continueConversation', 'executeTask', 'getContextUsage', 'hasConversationRun', 'interruptConversation', 'pauseTask',
-        'pendingApproval', 'releaseTaskResources', 'respondToApproval', 'retryTask', 'startWechatConversation', 'stopAll', 'stopArrangement', 'switchConversationEmployee',
+        'pendingApproval', 'releaseTaskResources', 'requestTaskToolApproval', 'respondToApproval', 'retryTask', 'startWechatConversation', 'stopAll', 'stopArrangement', 'switchConversationEmployee',
       ],
       'public method set changed: runtime must expose only the documented methods',
     )

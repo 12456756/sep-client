@@ -3,11 +3,119 @@ import * as assert from 'node:assert/strict'
 import type { EmployeeWorkPlan, ScheduleInput } from '../../src/shared/scheduled-tasks'
 import { PiEmployeePlanner } from './pi-employee-planner'
 import type { ScheduleInterpretation, ScheduledCreationInterpreterInput } from '../../src/shared/scheduled-creation'
+import type { ArrangementDiscussionToolAccess } from '../domain/arrangement-discussion-context'
+
+test('arrangement discussion gives the tool-free model verified paths and separate media statuses', async () => {
+  const response = { kind: 'answer', response: '封面已生成，但本地保存失败。' }
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    createWorker: options => ({
+      async run() {
+        assert.equal(options.context.disableTools, true)
+        const prompt = options.context.fixedSystemPrompt ?? ''
+        assert.match(prompt, /"workspace":"D:\/reports"/)
+        assert.match(prompt, /"relativePath":"output\/report.md","verification":"accepted-delivery"/)
+        assert.match(prompt, /"generationStatus":"SUCCEEDED","saveStatus":"SAVE_FAILED"/)
+        assert.match(prompt, /不能据此推断路径/)
+        await options.onResponseSettled?.({ text: JSON.stringify(response), stopReason: 'stop' })
+      }, async abort() {}, async dispose() {},
+    }),
+  })
+  const result = await planner.interpretArrangementDiscussion({ taskId: 'report-task', subscriptionId: 'sub', modelId: 'model', title: '日报', goal: '报告与封面',
+    userMessage: '报告在哪里，封面保存了吗？', history: [], runs: [],
+    selectedExecution: { taskId: 'report-task', number: 1, status: 'failed', workspace: 'D:/reports', nodes: [],
+      files: [{ relativePath: 'output/report.md', verification: 'accepted-delivery' }],
+      media: [{ nodeId: 'cover', kind: 'image', operation: 'generate', phase: 'blocked', generationStatus: 'SUCCEEDED', saveStatus: 'SAVE_FAILED', outputs: [] }] } },
+  new AbortController().signal)
+  assert.deepEqual(result, response)
+})
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000,
   timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File',
   deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
+
+test('only an authorized discussion resolves the aggregate connector binding; stale loads and approvals fail closed', async () => {
+  const discussion = { taskId: 'report-task', subscriptionId: 'sub', modelId: 'model', title: 'Report', goal: 'Report',
+    userMessage: 'Check the report', history: [], runs: [], selectedExecution: { taskId: 'report-task', number: 1, status: 'completed',
+      workspace: 'D:/reports', nodes: [], files: [], media: [] } }
+  const toolAccess: ArrangementDiscussionToolAccess = { workspaceDir: 'D:/reports', permissions: {
+    preset: 'read-only', allowedTools: ['read'], allowedPaths: [], deniedPaths: [], requireApprovalFor: [], commandPolicy: 'disabled',
+  } }
+  const binding = { revision: 'aggregate', servers: [], fetch }
+  for (const scenario of ['connected', 'unconnected', 'revoked-load', 'revoked-approval', 'denied', 'no-workspace', 'schedule-time'] as const) {
+    let current = true
+    let lookups = 0
+    const signal = new AbortController().signal
+    const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+      requestToolApproval: async () => {
+        if (scenario === 'revoked-approval') current = false
+        return scenario !== 'denied'
+      },
+      discussionTools: {
+        assertCurrent() { assert.ok(current, 'discussion authorization revoked') },
+        async resolveConnectorBinding() {
+          lookups++
+          if (scenario === 'revoked-load') current = false
+          return scenario === 'unconnected' ? undefined : binding
+        },
+      },
+      createWorker: options => ({
+        async run() {
+          const noTools = scenario === 'no-workspace' || scenario === 'schedule-time'
+          assert.equal(options.context.disableTools, noTools)
+          assert.equal(!!options.context.resolveConnectorBinding, !noTools)
+          assert.equal(await options.context.resolveConnectorBinding?.(), noTools || scenario === 'unconnected' ? undefined : binding)
+          if (scenario === 'revoked-approval' || scenario === 'denied') {
+            assert.equal(await options.onApprovalRequest({ taskId: 'report-task', runId: options.context.runId,
+              subscriptionId: 'sub', toolName: 'example_execute', input: {} }), false)
+          }
+          await options.onResponseSettled?.({ text: scenario === 'schedule-time'
+            ? '{"status":"ready","expression":"0 9 * * *"}' : '{"kind":"answer","response":"Done"}', stopReason: 'stop' })
+        }, async abort() {}, async dispose() {},
+      }),
+    })
+    const result = scenario === 'schedule-time' ? planner.interpretTime({ requestId: 'time-request', subscriptionId: 'sub', modelId: 'model',
+      description: 'Daily at 9', timezone: 'Asia/Shanghai' }, signal)
+      : planner.interpretArrangementDiscussion(discussion, signal, scenario === 'no-workspace' ? null : toolAccess)
+    if (scenario.startsWith('revoked')) await assert.rejects(result, /discussion authorization revoked/)
+    else await result
+    assert.equal(lookups, scenario === 'no-workspace' || scenario === 'schedule-time' ? 0 : 1)
+  }
+})
+
+test('arrangement discussion reuses scoped session permissions and routes approvals to the task', async () => {
+  const response = { kind: 'answer', response: '日报记录显示已保存。' }
+  const toolAccess: ArrangementDiscussionToolAccess = { workspaceDir: 'D:/reports/current', permissions: {
+    preset: 'workspace-edit', allowedTools: ['read', 'grep', 'write', 'edit'], allowedPaths: ['output'], deniedPaths: ['private'],
+    requireApprovalFor: ['write', 'edit'], commandPolicy: 'disabled', approvalMode: 'confirm-each',
+  } }
+  let approvalReceived = false
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    requestToolApproval: async request => { approvalReceived = true; assert.equal(request.taskId, 'report-task'); return true },
+    createWorker: options => ({
+      async run() {
+        assert.equal(options.context.disableTools, false)
+        assert.equal(options.context.disableSkills, true)
+        assert.equal(options.context.disablePython, true)
+        assert.equal(options.context.workspaceDir, toolAccess.workspaceDir)
+        assert.deepEqual(options.context.toolPolicy?.allowedTools, ['read', 'grep', 'write', 'edit', 'media_generate_image', 'media_cancel_job',
+          'video_generate', 'video_from_image', 'video_from_video', 'video_get_job'])
+        assert.deepEqual(options.context.toolPolicy?.allowedPaths, ['output'])
+        assert.deepEqual(options.context.toolPolicy?.deniedPaths, ['private'])
+        assert.equal(options.context.toolPolicy?.preset, 'workspace-edit')
+        assert.equal(await options.onApprovalRequest({ taskId: 'report-task', runId: options.context.runId,
+          subscriptionId: 'sub', toolName: 'bash', input: {} } as never), true)
+        await options.onResponseSettled?.({ text: JSON.stringify(response), stopReason: 'stop' })
+      }, async abort() {}, async dispose() {},
+    }),
+  })
+  const result = await planner.interpretArrangementDiscussion({ taskId: 'report-task', subscriptionId: 'sub', modelId: 'model', title: '日报', goal: '报告',
+    userMessage: '请打开日报核对保存内容。', history: [], runs: [],
+    selectedExecution: { taskId: 'report-task', number: 1, status: 'completed', workspace: toolAccess.workspaceDir, nodes: [], files: [], media: [] } },
+  new AbortController().signal, toolAccess)
+  assert.deepEqual(result, response)
+  assert.equal(approvalReceived, true)
+})
 
 test('employee planning disables tools, rejects invalid contracts and returns a settled file plan', async () => {
   let disposed = 0

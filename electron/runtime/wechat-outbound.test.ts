@@ -5,7 +5,7 @@ import { previewScheduledWechatIntent, scheduledWechatDeliveryPreview } from '..
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { ScheduledOperations, scheduledOperationIssue } from '../service/scheduled-operations'
 import { WechatOutboundUncertainError, WechatOutboundUnavailableError } from '../errors/wechat-outbound-error'
-import { bindScheduledWechatFilePort, bindWechatSend, wechatSendInputSchema, type WechatOutboundPort } from './wechat-outbound'
+import { bindDesktopWechatTools, bindScheduledWechatFilePort, bindWechatSend, wechatSendInputSchema, type WechatOutboundPort } from './wechat-outbound'
 
 const deliverables = ['report', 'appendix'].map(id => ({ id, path: `${id}.txt`, name: id, format: 'txt', contentOutline: [], acceptanceCriteria: [] }))
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Produce report', instruction: 'Write files', expectedOutput: 'Report and appendix', deliverables }
@@ -40,6 +40,27 @@ test('ordinary sends are serialized, not repeated in the same turn, and stop aft
   controller.abort()
   await assert.rejects(send({ text: 'cancelled' }), { name: 'AbortError' })
   assert.deepEqual(sent, ['hello', 'uncertain'])
+})
+
+test('desktop turns share the same live-message requirement for bound WeChat sends', async () => {
+  const sent: string[] = []
+  const controller = new AbortController()
+  const port: WechatOutboundPort = {
+    async sendText(text) { sent.push(text); return true },
+    async send() { return assert.fail('no media expected') },
+  }
+  const bind = (prompt: string) => bindDesktopWechatTools({ port, prompt, assertActive: () => controller.signal.throwIfAborted() })
+  for (const prompt of ['刚才微信发送成功了吗？这个功能怎么发送？', '示例：“把日报发到我的微信”', '请修改定时任务，以后把日报发送到微信']) {
+    const tool = bind(prompt)
+    assert.equal(tool.maySend, false)
+    await assert.rejects(tool.sendWechat({ text: 'report' }), { code: 'INVALID_STATE' })
+  }
+  const tool = bind('现在把日报正文发到我绑定的微信。')
+  assert.equal(tool.maySend, true)
+  assert.deepEqual(await tool.sendWechat({ text: 'report' }), { sent: true })
+  controller.abort()
+  await assert.rejects(tool.sendWechat({ text: 'another report' }), { name: 'AbortError' })
+  assert.deepEqual(sent, ['report'])
 })
 
 test('scheduled WeChat delivery understands direct requests without treating quoted, negative or informational goals as permission', () => {

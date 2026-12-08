@@ -1073,6 +1073,27 @@ describe('built-in browser handoff with the real Pi SDK', () => {
   }
 })
 
+it('exposes multiple connected tools and their descriptions alongside a fixed discussion prompt', async () => {
+  const calls: string[] = [], approvals: string[] = []
+  const { bodies } = await mediaSession({ useNativeSystemPrompt: false, disableSkills: true, fixedSystemPrompt: 'ARRANGEMENT_DISCUSSION_RULES',
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'confirm-each' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: (['dingtalk', 'feishu'] as const).map(id => ({ id, name: id,
+      instructions: { reference: `${id} reference`, schema: `${id} schema`, execute: `${id} execute` },
+      reference: async () => { calls.push(id); return `${id} fixture` }, schema: async () => ({ text: '', isError: false }),
+      execute: async () => assert.fail('denied connector must not run'),
+    })) },
+    authorizeTool: async request => { approvals.push(request.toolName); return false },
+  }, [{ name: 'dingtalk_reference', input: { path: 'help' } }, { name: 'feishu_reference', input: { path: 'help' } },
+    { name: 'feishu_execute', input: { args: ['fixture', 'write'] } }])
+  const request = bodies[0]!
+  assert.match(request.messages.filter(message => message.role === 'system').map(message => message.content).join('\n'), /ARRANGEMENT_DISCUSSION_RULES/)
+  assert.equal(request.tools?.find(tool => tool.function.name === 'dingtalk_reference')?.function.description, 'dingtalk reference')
+  assert.equal(request.tools?.find(tool => tool.function.name === 'feishu_execute')?.function.description, 'feishu execute')
+  assert.ok(!request.tools?.some(tool => tool.function.name === 'qqmail_execute'))
+  assert.deepEqual(calls, ['dingtalk', 'feishu'])
+  assert.deepEqual(approvals, ['feishu_execute'])
+})
+
 it('executes DingTalk messages and other connected business commands without prompting', async () => {
   const toolName = 'dingtalk_execute', body = '明天  9:00 开会。\n请带上材料。'
   const lookup = ['aisearch', 'person', '--query', '张三', '--dimension', 'name']
