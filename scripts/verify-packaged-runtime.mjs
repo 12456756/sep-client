@@ -20,7 +20,7 @@ import { readFileSync } from 'node:fs'
 import Module from 'node:module'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-const [archive, parent, specifier, worker, marker] = process.argv.slice(1)
+const [archive, parent, specifier, worker, marker, pdf] = process.argv.slice(1)
 assert.ok(process.versions.electron, 'The packaged runtime probe must run under Electron')
 const inArchive = file => {
   const location = relative(archive, file)
@@ -75,7 +75,11 @@ const analysis = await request({ xlsx: { operation: 'xlsx_analyze', sheet: 'Prob
 assert.equal(analysis.result?.operation, 'xlsx_analyze', 'Packaged XLSX analysis failed: ' + JSON.stringify(analysis.xlsxError))
 assert.deepEqual([analysis.result.scannedRows, analysis.result.emptyRows, analysis.result.includedRows, analysis.result.total], [8001, 7999, 2, 11])
 assert.deepEqual(analysis.result.groups, [{ key: ['001'], count: 2, sum: 11 }])
-console.log(JSON.stringify({ module: specifier, browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', electron: process.versions.electron, node: process.versions.node }))
+dependencyKind = 'PDF export'
+const pdfModule = await import(pathToFileURL(pdf).href)
+assert.equal(typeof pdfModule.renderMarkdownPdf, 'function', 'Missing packaged PDF export function')
+assert.equal(externalDependency, undefined, 'Packaged PDF export dependency resolved outside app.asar: ' + externalDependency)
+console.log(JSON.stringify({ module: specifier, browser: 'ready', xlsx: extraction.status, xlsxAnalysis: 'ready', pdf: 'ready', electron: process.versions.electron, node: process.versions.node }))
 `
 
 export async function verifyPackagedRuntime(archivePath) {
@@ -91,6 +95,8 @@ export async function verifyPackagedRuntime(archivePath) {
   if (metadata.version !== expectedVersion) throw new Error(`Expected packaged ${provider}@${expectedVersion}, got ${metadata.version}`)
   const worker = [...entries].find(entry => /^\/out\/main\/chunks\/pi-task-worker-[^/]+\.js$/.test(entry))
   if (!worker) throw new Error('Missing packaged Pi task worker')
+  const pdf = [...entries].find(entry => /^\/out\/main\/chunks\/pdf-export-[^/]+\.js$/.test(entry))
+  if (!pdf) throw new Error('Missing packaged PDF export module')
   if (!entries.has(`/${documentWorker}`)) throw new Error('Missing packaged document preview worker')
   const parent = join(archive, dirname(worker.slice(1)), '__runtime_probe__.mjs')
   const workbook = new (require('exceljs').Workbook)()
@@ -113,7 +119,7 @@ export async function verifyPackagedRuntime(archivePath) {
   const output = await new Promise((resolveOutput, reject) => {
     const child = spawn(require('electron'), [
       '--experimental-import-meta-resolve', '--input-type=module', '--eval', probe,
-      archive, parent, providerModule, join(archive, documentWorker), xlsxMarker,
+      archive, parent, providerModule, join(archive, documentWorker), xlsxMarker, join(archive, pdf.slice(1)),
     ], { cwd: dirname(archive), env, timeout: 30_000, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
@@ -136,7 +142,7 @@ export async function verifyAfterPack(context) {
     ? join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
     : join(context.appOutDir, 'resources')
   const result = await verifyPackagedRuntime(join(resources, 'app.asar'))
-  console.log(`Verified packaged task provider imports, browser runtime, and XLSX preview, extraction and analysis: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
+  console.log(`Verified packaged task provider imports, browser runtime, XLSX preview, extraction and analysis, and PDF export imports: ${result.version}, target ${context.electronPlatformName}, host Electron ${result.electron}/${process.arch}`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

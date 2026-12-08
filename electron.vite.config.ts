@@ -6,7 +6,9 @@ import { readBundledRelease } from './scripts/bundled-release';
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()],
+    // Bundle the Markdown dependency graph: electron-builder can otherwise place
+    // shared transitive packages (e.g. vfile-message) under an inaccessible sibling.
+    plugins: [externalizeDepsPlugin({ exclude: ['react-markdown', 'remark-gfm', 'remark-parse', 'unified'] })],
     build: {
       rollupOptions: {
         input: {
