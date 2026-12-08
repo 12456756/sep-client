@@ -28,7 +28,9 @@ export default defineConfig({
       __SEP_STANDARD_SCRIPT_IMAGES__: JSON.stringify(standardScriptImages),
       __SEP_ISOLATED_NATIVE_CANDIDATE__: JSON.stringify(candidatePins !== undefined),
     },
-    plugins: [externalizeDepsPlugin()],
+    // Bundle the Markdown dependency graph: electron-builder can otherwise place
+    // shared transitive packages (e.g. vfile-message) under an inaccessible sibling.
+    plugins: [externalizeDepsPlugin({ exclude: ['react-markdown', 'remark-gfm', 'remark-parse', 'unified'] })],
     build: {
       rollupOptions: {
         input: {
