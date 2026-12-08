@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { logger, type LogFields } from '../common/logger'
-import { planningErrorFields, type PlanningPhase } from '../errors/planning-diagnostics'
+import { planningCorrectionIssues, planningErrorFields, type PlanningPhase } from '../errors/planning-diagnostics'
 import { AppError } from '../errors/app-error'
 import { scheduledDeliveryPlanningRules } from '../domain/scheduled-task'
 import { scheduledAssessmentPlanningRule } from '../domain/scheduled-assessment'
@@ -28,6 +28,12 @@ import type { TaskToolPolicy, TaskWorkerPort } from './run-types'
 import type { ModelTraceFactory, ModelTraceRecorder } from '../domain/model-trace'
 import { runtimePhaseLabel } from '../common/runtime-log-format'
 import { requiredArrangementMediaTools } from '../domain/arrangement-media-availability'
+import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
+import { correctionStopMessage, ModelOutputCorrection, type ModelOutputStop } from './model-output-correction'
+
+function stoppedCorrection(stop: ModelOutputStop): AppError {
+  return new AppError('PLANNING_FAILED', { message: correctionStopMessage(stop), details: { correctionStop: stop } })
+}
 
 export interface ArrangementPlannerRuntimeOptions {
   createModelTrace?: ModelTraceFactory
@@ -92,6 +98,8 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     const modelId = input.plannerModelId ?? plannerEmployee.allowedModels[0]
     if (!modelId) return null
     const controller = new AbortController()
+    const correction = new ModelOutputCorrection()
+    const lifetime = AbortSignal.any([controller.signal, correction.signal])
     const abort = () => controller.abort()
     input.signal?.addEventListener('abort', abort, { once: true })
     this.planningControllers.set(planningId, controller)
@@ -106,7 +114,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       const worker = this.createWorker(planningId, plannerEmployee, modelId, event => {
         if (event.type === 'tool_execution_start') rejectTool(new AppError('PLANNING_FAILED'))
       }, async response => {
-        controller.signal.throwIfAborted()
+        lifetime.throwIfAborted()
         validateSettledResponse(response)
         accepted = false
         selection = null
@@ -117,27 +125,31 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
           }
           selection = parsed
           accepted = true
-        } catch {
-          return { continueWith: `替代员工匹配回复校验未通过。只能返回目录中的 subscriptionId 与非空 rationale，或 null。不得生成编排计划。\n${prompt}` }
+        } catch (error) {
+          const stop = correction.next(error instanceof ModelOutputJsonError ? error.code : error instanceof Error ? error.message : 'invalid-selection')
+          if (stop) throw stoppedCorrection(stop)
+          const hint = error instanceof ModelOutputJsonError ? error.hint : ''
+          return { continueWith: `替代员工匹配回复校验未通过。${hint}只能返回目录中的 subscriptionId 与非空 rationale，或 null。不得生成编排计划。\n${prompt}` }
         }
       }, trace, input.taskGoal, '替代员工匹配', ARRANGEMENT_REPLACEMENT_RULES)
       let abortHandler!: () => void
       const aborted = new Promise<never>((_resolve, reject) => {
-        abortHandler = () => { void worker.abort().catch(() => undefined); reject(createAbortError()) }
-        controller.signal.addEventListener('abort', abortHandler, { once: true })
+        abortHandler = () => { void worker.abort().catch(() => undefined); reject(controller.signal.aborted ? createAbortError() : stoppedCorrection('correction-timeout')) }
+        lifetime.addEventListener('abort', abortHandler, { once: true })
       })
       try {
-        if (controller.signal.aborted) { abortHandler(); await aborted }
+        if (lifetime.aborted) { abortHandler(); await aborted }
         else await Promise.race([worker.run(prompt), aborted, toolFailure])
-        controller.signal.throwIfAborted()
+        lifetime.throwIfAborted()
         if (!accepted) throw new AppError('PLANNING_FAILED')
       } finally {
-        controller.signal.removeEventListener('abort', abortHandler)
-        if (!accepted || controller.signal.aborted) await worker.abort().catch(() => undefined)
+        lifetime.removeEventListener('abort', abortHandler)
+        if (!accepted || lifetime.aborted) await worker.abort().catch(() => undefined)
         await worker.dispose().catch(() => undefined)
       }
       return selection
     } finally {
+      correction.dispose()
       if (input.signal) input.signal.removeEventListener('abort', abort)
       if (this.planningControllers.get(planningId) === controller) this.planningControllers.delete(planningId)
     }
@@ -171,6 +183,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     log.info('planning phase started', { ...context, phase })
     const controller = new AbortController()
     const externalAbortHandler = (): void => controller.abort()
+    const correction = new ModelOutputCorrection(input.onCorrection)
     this.planningControllers.set(planningId, controller)
     if (signal) {
       if (signal.aborted) controller.abort()
@@ -178,7 +191,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
     }
 
     try {
-      const planningSignal = controller.signal
+      const planningSignal = AbortSignal.any([controller.signal, correction.signal])
       throwIfAborted(planningSignal)
       const selectedModelId = input.modelId ?? input.plannerModelId ?? this.options.plannerModelId
       const plannerEmployee = selectPlannerEmployee(plannerEmployees ?? employees, this.options, selectedModelId)
@@ -224,6 +237,13 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
             !isArrangementPlannerValidationPhase(error.details?.phase) ||
             response.stopReason === 'error' || response.stopReason === 'aborted') throw error
           throwIfAborted(planningSignal)
+          const key = JSON.stringify([error.details.phase, error.details.reason, error.details.syntaxCode,
+            planningCorrectionIssues(error).map(issue => `${issue.path}:${issue.code}`).sort()])
+          const stop = correction.next(key)
+          if (stop) {
+            log.warn('planning output correction stopped', { ...context, stop, attempts: correction.attempts })
+            throw stoppedCorrection(stop)
+          }
           log.warn('planning output rejected; requesting correction', { ...context, ...planningErrorFields(error) })
           void trace?.({ phase: stageTitle, kind: 'status', text: `规划校验失败，继续修正\n${JSON.stringify(planningErrorFields(error), null, 2)}` }).catch(() => undefined)
           const continueWith = buildArrangementPlannerRepairPrompt(error.details.phase, planningData, error)
@@ -235,7 +255,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       const abortPromise = new Promise<never>((_resolve, reject) => {
         abortHandler = (): void => {
           void worker.abort().catch(() => undefined)
-          reject(createAbortError())
+          reject(controller.signal.aborted ? createAbortError() : stoppedCorrection('correction-timeout'))
         }
         if (planningSignal.aborted) abortHandler()
         else planningSignal.addEventListener('abort', abortHandler, { once: true })
@@ -260,6 +280,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
         if (!plannedResult) validateSettledResponse(settledResponse)
         if (!plannedResult) throw new AppError('PLANNING_FAILED', { details: { phase: 'response-assembly', reason: 'empty-response' } })
         const result = plannedResult
+        correction.dispose()
         nextPhase('finalization', { nodeCount: result.nodes.length, unresolvedStepCount: result.unresolvedSteps?.length ?? 0 })
         if (result.intentAnalysis) {
           onProgress({
@@ -311,6 +332,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
         }
         throw error
       } finally {
+        correction.dispose()
         if (abortHandler) planningSignal.removeEventListener('abort', abortHandler)
         await worker.dispose().catch((error: unknown) => {
           log.error('planning cleanup failed', { ...context, ...planningErrorFields(error), phase: 'cleanup' })
@@ -359,6 +381,8 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       agentDir: this.options.getAgentDir?.(planningId) ?? join(workspaceDir, '.pi-arrangement-planning', planningId, 'agent'),
       sessionDir: this.options.getSessionDir?.(planningId) ?? join(workspaceDir, '.pi-arrangement-planning', planningId, 'sessions'),
       additionalSkillPaths: this.options.additionalSkillPaths ? [...this.options.additionalSkillPaths] : undefined,
+      disableTools: true,
+      jsonObjectResponse: !systemRules, // Replacement can also legitimately return null.
       transformSystemPrompt: systemRules ? () => systemRules : scheduledDelivery
         ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}`
         : transformArrangementPlannerSystemPrompt,
@@ -388,7 +412,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
 
 function parseReplacementJson(raw: string): { subscriptionId: string; rationale: string } | null {
   const trimmed = raw.trim()
-  const value: unknown = JSON.parse(trimmed)
+  const value = parseModelOutputJson(trimmed)
   if (value === null) return null
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid employee replacement response')
   const record = value as Record<string, unknown>

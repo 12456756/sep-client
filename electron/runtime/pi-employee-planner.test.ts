@@ -137,19 +137,21 @@ test('employee planning disables tools, rejects invalid contracts and returns a 
   assert.equal(disposed, 1)
 })
 
-test('employee planning follows corrections beyond two turns until a valid plan arrives', async () => {
+test('employee planning allows up to two distinct corrections', async () => {
   let calls = 0
+  const attempts: number[] = []
   const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
     createWorker: options => ({
       async run() {
-        for (let i = 0; i < 5; i++) { calls++; assert.ok((await options.onResponseSettled?.({ text: '{}' }))?.continueWith) }
+        for (const text of ['{"status":', '{}']) { calls++; assert.ok((await options.onResponseSettled?.({ text }))?.continueWith) }
         calls++; await options.onResponseSettled?.({ text: JSON.stringify(plan), stopReason: 'stop' })
       },
       async abort() {}, async dispose() {},
     }),
   })
-  assert.deepEqual(await planner.plan(input, {}, new AbortController().signal), plan)
-  assert.equal(calls, 6)
+  assert.deepEqual(await planner.plan(input, {}, new AbortController().signal, undefined, n => attempts.push(n)), plan)
+  assert.equal(calls, 3)
+  assert.deepEqual(attempts, [1, 2])
 })
 
 test('general image planning corrects a plain PNG or an incomplete media contract before accepting the plan', async () => {
@@ -162,11 +164,9 @@ test('general image planning corrects a plain PNG or an incomplete media contrac
   const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
     createWorker: options => ({
       async run() {
-        for (const candidate of [plain, missingRequirement]) {
-          const correction = await options.onResponseSettled?.({ text: JSON.stringify(candidate), stopReason: 'stop' })
-          assert.match(correction?.continueWith ?? '', /不能作为普通 PNG 交付/)
-          assert.match(correction?.continueWith ?? '', /artifact 和同 ID 的 mediaRequirements/)
-        }
+        const correction = await options.onResponseSettled?.({ text: JSON.stringify(plain), stopReason: 'stop' })
+        assert.match(correction?.continueWith ?? '', /不能作为普通 PNG 交付/)
+        assert.match(correction?.continueWith ?? '', /artifact 和同 ID 的 mediaRequirements/)
         assert.equal(await options.onResponseSettled?.({ text: JSON.stringify(valid), stopReason: 'stop' }), undefined)
       },
       async abort() {}, async dispose() {},
@@ -196,7 +196,7 @@ test('mixed scheduled planning shows a valid six-output example and corrects onl
           ['cover', 'edit', 1], ['body-1', 'generate', 1], ['body-2', 'generate', 1], ['body-3', 'generate', 1],
         ])
         const baseRequirement = valid.mediaRequirements!
-        for (const referencePolicy of ['use-bound-reference', 'require-authorized-reference']) {
+        for (const referencePolicy of ['require-authorized-reference']) {
           const malformed = { ...valid, scheduledFilenameTime: 'started', mediaRequirements: baseRequirement.map((requirement, index) => ({
             ...requirement, requiredSpec: { ...requirement.requiredSpec, quality: 'high', style: 'deep blue', ...(index === 0 ? { referencePolicy } : {}) },
           })) }
@@ -236,7 +236,7 @@ test('custom time interpretation disables tools and accepts only a scheduling ex
       async run() {
         assert.equal(options.context.disableTools, true)
         assert.match(options.context.fixedSystemPrompt ?? '', /五字段/)
-        for (let i = 0; i < 5; i++) {
+        {
           const correction = await options.onResponseSettled?.({ text: '{"status":"ready","expression":"0 9 * * *","workDir":"C:/private"}' })
           assert.match(correction?.continueWith ?? '', /字段检查未通过/)
           assert.match(correction?.continueWith ?? '', /workDir/)
@@ -292,7 +292,7 @@ test('creation interpretation accepts clarification or blocked contracts without
   }
 })
 
-test('creation corrections reject truncated and oversized JSON and continue beyond two turns', async () => {
+test('creation rejects truncated and oversized JSON, then accepts two-turn correction', async () => {
   let calls = 0
   let disposed = 0
   const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
@@ -303,13 +303,12 @@ test('creation corrections reject truncated and oversized JSON and continue beyo
         assert.match(truncated?.continueWith ?? '', /OUTPUT_TRUNCATED/)
         assert.match(truncated?.continueWith ?? '', /未完成.*不能/)
         calls++; assert.ok((await options.onResponseSettled?.({ text: ' '.repeat(128001) + JSON.stringify(interpreted) }))?.continueWith)
-        calls++; assert.ok((await options.onResponseSettled?.({ text: '{}' }))?.continueWith)
         calls++; await options.onResponseSettled?.({ text: JSON.stringify(interpreted), stopReason: 'stop' })
       }, async abort() {}, async dispose() { disposed++ },
     }),
   })
   assert.deepEqual(await planner.interpretCreation(creationInput, new AbortController().signal), interpreted)
-  assert.equal(calls, 4)
+  assert.equal(calls, 3)
   assert.equal(disposed, 1)
 })
 
@@ -360,20 +359,20 @@ test('a worker ending after an invalid settlement cannot reuse an earlier valid 
   await assert.rejects(planner.plan(input, {}, new AbortController().signal), /有效的文件交付计划/)
 })
 
-test('cancellation terminates repeated correction requests and releases the worker', async () => {
+test('cancellation terminates correction and releases the worker', async () => {
   const controller = new AbortController()
   let calls = 0, aborted = 0, disposed = 0
   const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
     createWorker: options => ({
       async run() {
-        for (let i = 0; i < 5; i++) { calls++; assert.ok((await options.onResponseSettled?.({ text: '{}' }))?.continueWith) }
+        calls++; assert.ok((await options.onResponseSettled?.({ text: '{}' }))?.continueWith)
         controller.abort()
         calls++; await options.onResponseSettled?.({ text: JSON.stringify(plan), stopReason: 'stop' })
       }, async abort() { aborted++ }, async dispose() { disposed++ },
     }),
   })
   await assert.rejects(planner.plan(input, {}, controller.signal), { name: 'AbortError' })
-  assert.equal(calls, 6)
+  assert.equal(calls, 2)
   assert.equal(aborted, 1)
   assert.equal(disposed, 1)
 })

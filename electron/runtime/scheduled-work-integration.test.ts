@@ -237,7 +237,8 @@ for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as co
       const checkpoint = (await checkpoints.get(scope, occurrence.taskId))!
       const rows = assessScheduledRun(settled, { nodes: checkpoint.state.nodes.map(node => ({ nodeId: node.nodeId, status: node.status, finalFiles: node.delivery?.finalFiles ?? [] })) })
       assert.equal(settled.error?.code, 'SCHEDULED_WECHAT_SUBMITTED')
-      assert.ok(rows.some(row => row.label === '待核验' && row.detail.includes('微信接口已受理 测试.md')))
+      assert.ok(rows.some(row => row.title === '测试.md' && row.label === '文件已验收'))
+      assert.ok(rows.every(row => row.label !== '平台已确认发送'))
       directories.push((await workPlans.get(scope, occurrence.taskId))!.workspace.path!)
       continue
     }

@@ -205,8 +205,37 @@ describe('automatic arrangement final file handover', () => {
     assert.ok(f.contexts[1]?.fixedSystemPrompt?.includes(f.plan.nodes[0]!.deliverables![0]!.path))
   })
 
+  it('feeds empty JSON diagnostics back once and stops before starting a dependent node if the same error repeats', async () => {
+    const f = await fixture(async (id, iteration) => {
+      assert.equal(id, 'a')
+      assert.ok(iteration <= 2)
+      if (iteration === 2) assert.match(f.prompts.at(-1)!, /^你的最终回复不是合法的 JSON/)
+      return { text: '' }
+    })
+    const result = await f.executor.execute(f.plan, 'task', 'run')
+    assert.equal(result.status, 'failed')
+    assert.equal(f.contexts.length, 1)
+    assert.equal(result.state.nodes[0]?.delivery?.validationAttempts, 2)
+    assert.equal(result.state.nodes[0]?.delivery?.firstIssue?.submissionStage, 'json')
+    assert.equal(result.state.nodes[0]?.delivery?.correctionStopped, true)
+    assert.notEqual(result.state.nodes[1]?.status, 'completed')
+  })
+
+  it('accepts a valid submission after the first JSON diagnostic and runs the dependent node', async () => {
+    const f = await fixture(async (id, iteration, root) => {
+      await writeFile(join(root, `deliverables/${id}.txt`), 'Existing findings')
+      if (id === 'a' && iteration === 1) return { text: '' }
+      if (id === 'a') assert.match(f.prompts.at(-1)!, /^你的最终回复不是合法的 JSON/)
+      return { text: submission(id) }
+    })
+    const result = await f.executor.execute(f.plan, 'task', 'run')
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(result.state.nodes.map(node => node.delivery?.validationAttempts), [2, 1])
+    assert.deepEqual(result.state.nodes[0]?.delivery?.issues, [])
+    assert.equal(result.state.nodes[1]?.status, 'completed')
+  })
+
   for (const scenario of [
-    { text: '', stopReason: 'stop', issue: 'INVALID_SUBMISSION' },
     { text: '', stopReason: 'length', issue: 'OUTPUT_TRUNCATED' },
     { text: submission('a'), stopReason: 'length', issue: 'OUTPUT_TRUNCATED' },
   ]) {
@@ -216,7 +245,7 @@ describe('automatic arrangement final file handover', () => {
         if (id === 'b' || iteration === 8) return { text: submission(id) }
         if (iteration > 1) {
           assert.equal(f.checkpoint()?.state.nodes[0]?.delivery?.issues[0]?.code, scenario.issue)
-          assert.match(f.prompts.at(-1)!, scenario.issue === 'INVALID_SUBMISSION' ? /^你的最终回复不是合法的 JSON/ : /^当前节点尚未通过最终交付校验/)
+          assert.match(f.prompts.at(-1)!, /^当前节点尚未通过最终交付校验/)
           assert.equal(f.contexts.length, 1)
         }
         return scenario

@@ -43,6 +43,12 @@ test('full DingTalk tools use registered approvals and preserve MCP tools and di
   assert.equal(evaluateToolCall('dingtalk_schema', {}, policy, runtime.permissions).requiresApproval, false)
   const result = await runtime.tools[2].execute('id', { args: ['chat', 'send'] }, undefined)
   assert.equal(result.details.executionUncertain, true)
+  for (const input of [{ args: '["chat","send"]' }, { args: ['chat', 123] }, { args: ['chat', 'x'.repeat(64001)] }, { args: ['chat', 'send'], extra: true }]) {
+    const rejected = await runtime.tools[2].execute('invalid-shape', input, undefined)
+    assert.equal(rejected.details.notExecuted, true)
+    assert.equal(rejected.details.executionUncertain, undefined)
+  }
+  assert.equal((await runtime.tools[1].execute('invalid-path', { path: false }, undefined)).details.notExecuted, true)
   const controller = new AbortController()
   let referenceSignal: AbortSignal | undefined
   binding.commands![0].reference = async (_path, signal) => { referenceSignal = signal; return 'guide' }
@@ -53,8 +59,12 @@ test('full DingTalk tools use registered approvals and preserve MCP tools and di
   assert.equal(invalid.details.isError, true)
   assert.match(JSON.stringify(invalid.content), /调用未执行.*dingtalk_schema/)
   binding.commands![0].execute = async () => { throw new Error('secret-credential-must-not-leak') }
+  binding.commands![0].scheduledOperation = () => ({ identity: ['write'], replayIdentity: ['same-write'] })
+  assert.equal(runtime.readOnlyConnectorTool?.('dingtalk_reference', { path: 'help' }), true)
+  assert.deepEqual(runtime.connectorWriteIdentity?.('dingtalk_execute', { args: ['chat', 'send'] }), ['same-write'])
   const failure = await runtime.tools[2].execute('failure', { args: ['contact', 'list'] }, undefined)
   assert.doesNotMatch(JSON.stringify(failure), /secret-credential/)
+  assert.equal(failure.details.executionUncertain, true)
   await runtime.dispose()
   assert.equal(disposed, true)
 })

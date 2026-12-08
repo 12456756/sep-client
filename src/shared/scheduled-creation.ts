@@ -126,7 +126,8 @@ export const conversationScheduleApprovalSchema = z.object({
   delivery: z.string().max(4500).optional(),
 }).strict()
 export const conversationScheduleReceiptSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('pending') }).strict(),
+  z.object({ status: z.literal('pending'), phase: z.enum(['interpreting', 'planning']).optional(),
+    correctionAttempt: z.union([z.literal(1), z.literal(2)]).optional() }).strict(),
   z.object({ status: z.literal('needs_context'), message: z.string().min(1).max(4000) }).strict(),
   z.object({ status: z.literal('created'), id: z.string().min(1).max(128), title: z.string().min(1).max(160),
     nextRunAt: timestampSchema, timezone: timezoneSchema, draft: conversationScheduleDraftSchema.optional(), sourceTurns: sourceTurnsSchema.optional() }).strict(),

@@ -18,7 +18,6 @@ import type { MonitorParticipation } from '../common/platform/client-monitor-con
 import type { MediaHostTools, MediaRunPort } from '../domain/media-tools'
 import type { VideoHostTools, VideoRunPort } from '../domain/video-tools'
 import type { EmployeeRuntimeSnapshot } from '../common/platform/employee-runtime-contract'
-import { DeliveryExecutionError } from '../domain/arrangement-delivery'
 import { AppError } from '../errors/app-error'
 import { ArrangementMediaService, type ArrangementMediaServiceOptions } from '../service/arrangement-media-service'
 import type { ArrangementMediaLink } from '../domain/arrangement-media'
@@ -1517,8 +1516,7 @@ describe('TaskRuntime arrangement controls', () => {
               : '', stopReason: 'stop' })
             if (!correction) return
           }
-          // Simulate an actual terminal storage failure, not a validation limit.
-          throw new DeliveryExecutionError('Delivery storage is unavailable.')
+          assert.fail('The repeated malformed submission must stop before the loop ends')
         }, async abort() {}, async dispose() {},
       }))
       await runtime.executeTask(task.id)
@@ -1530,8 +1528,8 @@ describe('TaskRuntime arrangement controls', () => {
       const savedSession = await readFile(sessionFile!, 'utf8')
       const originalRun = await runStore.get(scope, task.id, original.state.nodes[1]!.sessionRunId!)
       assert.equal(original.state.status, 'failed')
-      assert.equal(original.state.nodes[1]?.delivery?.validationAttempts, 7)
-      assert.equal(original.state.nodes[1]?.modelRequestProgress?.executionRounds, 7)
+      assert.equal(original.state.nodes[1]?.delivery?.validationAttempts, 2)
+      assert.equal(original.state.nodes[1]?.modelRequestProgress?.executionRounds, 2)
       await assert.rejects(runtime.retryTask(task.id, { nodeId: 'node-a' }), { code: 'INVALID_STATE' })
       assert.deepEqual(checkpoints.value, original)
       const admit = manager.admitTask.bind(manager)
@@ -1548,8 +1546,8 @@ describe('TaskRuntime arrangement controls', () => {
       assert.equal(completedNodeRuns, 1)
       assert.equal(failedNodeRuns, 2)
       assert.deepEqual(checkpoints.value?.state.nodes[0], original.state.nodes[0])
-      assert.equal(checkpoints.value?.state.nodes[1]?.delivery?.validationAttempts, outcome === 'repaired' ? 2 : 7)
-      assert.equal(checkpoints.value?.state.nodes[1]?.modelRequestProgress?.executionRounds, outcome === 'repaired' ? 9 : 14)
+      assert.equal(checkpoints.value?.state.nodes[1]?.delivery?.validationAttempts, 2)
+      assert.equal(checkpoints.value?.state.nodes[1]?.modelRequestProgress?.executionRounds, 4)
       assert.equal(await readFile(sessionFile!, 'utf8'), savedSession)
       assert.deepEqual(await runStore.get(scope, task.id, originalRun!.id), originalRun)
     })

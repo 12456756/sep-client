@@ -5,6 +5,8 @@ import { normalizePlannerMediaContract } from './arrangement-planner-media'
 import type { ArrangementMediaTools } from './arrangement-media-availability'
 import type { ScheduledAssessmentItem } from '../../src/shared/scheduled-tasks'
 import { parseScheduledAssessment } from './scheduled-assessment'
+import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
+import { AppError } from '../errors/app-error'
 
 export interface ArrangementPlannerCapability {
   id: string
@@ -101,6 +103,7 @@ export interface ArrangementPlannerPort {
     diagnosticContext?: PlanningDiagnosticContext
     signal?: AbortSignal
     onProgress: (event: ArrangementPlanningProgress) => void
+    onCorrection?: (attempt: 1 | 2) => void
   }): Promise<ArrangementPlanningResult>
   findReplacement?(input: {
     planningId: string
@@ -126,6 +129,7 @@ export function buildArrangementPlannerPrompt(
   return buildArrangementPlannerUserPrompt(buildArrangementPlannerInput(draft, employees, planningStage))
 }
 
+
 export function parseArrangementPlannerOutput(
   raw: string,
   draft: ArrangementPlannerDraft,
@@ -137,7 +141,11 @@ export function parseArrangementPlannerOutput(
   const json = extractJson(raw)
   onPhase?.('json-parse')
   let value: unknown
-  try { value = JSON.parse(json) as unknown } catch (error) { throw planningFailure('json-parse', 'invalid-json', error) }
+  try { value = parseModelOutputJson(json) } catch (error) {
+    if (!(error instanceof ModelOutputJsonError)) throw error
+    throw new AppError('PLANNING_FAILED', { cause: error, details: { phase: 'json-parse', reason: 'invalid-json', syntaxCode: error.code,
+      correctionIssues: [{ path: '', code: error.code, expectation: error.hint }] } })
+  }
   onPhase?.('output-validation')
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw planningFieldFailure('output-validation', 'invalid-output-shape', [], '返回一个完整规划 JSON 对象，不能返回数组、null 或文字。')
   const record = value as Record<string, unknown>
@@ -332,14 +340,10 @@ function parseCandidateMatches(
 }
 
 function extractJson(raw: string): string {
-  const fenced = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(raw)?.[1]
+  const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/i.exec(raw)?.[1]
   const candidate = (fenced ?? raw).trim()
-  if (candidate.startsWith('{') && candidate.endsWith('}')) return candidate
-  const start = candidate.indexOf('{')
-  const end = candidate.lastIndexOf('}')
-  if (start < 0) throw planningFailure('json-extraction', 'json-not-found')
-  if (end <= start) return candidate.slice(start)
-  return candidate.slice(start, end + 1)
+  if (!candidate.includes('{')) throw planningFailure('json-extraction', 'json-not-found')
+  return candidate
 }
 
 function stringField(value: unknown): string | null {

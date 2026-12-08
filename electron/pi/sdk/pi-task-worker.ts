@@ -65,6 +65,7 @@ export interface PiTaskWorkerContext {
   scriptLifetime?: PiAgentSessionConfig['scriptLifetime']
   pythonExportStateDir?: PiAgentSessionConfig['pythonExportStateDir']
   disableTools?: boolean
+  jsonObjectResponse?: PiAgentSessionConfig['jsonObjectResponse']
   disablePython?: boolean
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
   isolatedImageInput?: PiAgentSessionConfig['isolatedImageInput']
@@ -230,6 +231,7 @@ export class PiTaskWorker {
         scriptLifetime: this.context.scriptLifetime,
         pythonExportStateDir: this.context.pythonExportStateDir,
         disableTools: this.context.disableTools,
+        jsonObjectResponse: this.context.jsonObjectResponse,
         isolatedTextOnly: this.context.isolatedTextOnly,
         disablePython: this.context.disablePython,
         isolatedImageInput: this.context.isolatedImageInput,
@@ -306,6 +308,11 @@ export class PiTaskWorker {
       const intentionalAbort = yielded && isHandoffAbort(event.failure) &&
         (session.getSettledResponse?.().stopReason === 'aborted' || event.failure === 'Gateway retry cancelled.')
       if (event.failure && !intentionalAbort && !this.finalFailure) this.finalFailure = event.failure
+      if (event.type === 'tool_loop_detected' && !yielded) {
+        yielded = true
+        yieldStop = session.abort()
+        void yieldStop.catch(() => undefined)
+      }
       if (event.type === 'auto_retry_start' && (event.data as { rateLimited?: boolean } | null)?.rateLimited !== true && ++this.retryCount > MAX_RUN_AUTO_RETRIES) {
         this.finalFailure = `本轮自动重试已达到 ${MAX_RUN_AUTO_RETRIES} 次上限，请检查网关错误后手动重试。`
         void this.emit('retry_budget_exhausted', { error: this.finalFailure })

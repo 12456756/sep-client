@@ -758,12 +758,12 @@ class BackendRuntime {
       tasks: this.taskManager, metadata: this.taskMetadataStore, attachments: this.attachments })
     const validateScheduledEmployee = (subscriptionId: string, modelId: string) => this.employees.validateScheduled(subscriptionId, modelId)
     const authorizeScheduledModel = (modelId: string) => this.employees.authorizeScheduledModel(modelId)
-    const employeePlanner = async (input: import('../../src/shared/scheduled-tasks').ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string) => {
+    const employeePlanner = async (input: import('../../src/shared/scheduled-tasks').ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: (attempt: 1 | 2) => void) => {
       const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
       return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'scheduled-planning'),
-        getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).plan(input, employee, signal, modelGrantId)
+        getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).plan(input, employee, signal, modelGrantId, report)
     }
-    const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
+    const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal, report?: (attempt: 1 | 2) => void): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
       const scope = this.currentScope()
       if (!scope) throw new AppError('AUTH_REQUIRED')
       const authorized = await this.employees.refresh()
@@ -788,7 +788,7 @@ class BackendRuntime {
       }
       const planner = await this.arrangementPlanner.get()
       const generated = await planner.plan({ planningId: randomUUID(), modelId: input.modelId, plannerModelId: input.modelId,
-        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledDelivery: true, onProgress: () => undefined })
+        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledDelivery: true, onProgress: () => undefined, onCorrection: report })
       if (generated.unresolvedSteps?.length || !generated.nodes.length) return {
         status: 'blocked', reasons: generated.unresolvedSteps?.map(step => step.reason) ?? ['规划没有生成可执行工作步骤。'],
       }
@@ -828,10 +828,10 @@ class BackendRuntime {
       })),
       authorize: validateScheduledEmployee,
       validateWorkspace: async workDir => { await scheduledStorage.validateWorkspace(workDir) },
-      interpret: async (input, signal) => {
+      interpret: async (input, signal, report) => {
         const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
         return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'scheduled-planning'),
-          getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).interpretCreation(input, signal)
+          getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).interpretCreation(input, signal, report)
       },
     })
   }

@@ -247,8 +247,9 @@ describe('tool failure classification', () => {
 
   it('classifies denial messages as policy-denied', () => {
     assert.equal(classifyToolFailure('bash', 'Tool denied by task policy: bash'), 'policy-denied')
-    assert.equal(classifyToolFailure('write', 'blocked by guard'), 'policy-denied')
-    assert.equal(classifyToolFailure('edit', 'not allowed in this context'), 'policy-denied')
+    assert.equal(classifyToolFailure('write', 'blocked by guard'), 'execution-failed')
+    assert.equal(classifyToolFailure('edit', 'not allowed in this context'), 'execution-failed')
+    assert.equal(classifyToolFailure('ls', { content: [{ type: 'text', text: 'Tool ls not found' }], details: { serverName: 'connector' } }), 'execution-failed')
     assert.equal(classifyToolFailure('ls', { content: [{ type: 'text', text: 'Tool denied by task policy: ls' }], details: {} }), 'policy-denied')
   })
 
@@ -571,7 +572,7 @@ describe('isolated text sessions through the real Pi SDK', () => {
       await assert.rejects(readFile(join(root, 'declined.txt')), { code: 'ENOENT' })
     })
     assert.deepEqual(result.bodies[0].tools?.map(tool => tool.function.name).sort(),
-      ['create_scheduled_task', 'edit', 'find', 'grep', 'ls', 'read', 'write'])
+      ['create_scheduled_task', 'edit', 'find', 'grep', 'ls', 'pdf_export', 'read', 'write'])
     assert.deepEqual(approvals, [
       { path: join(root, 'declined.txt'), before: null, after: 'no' },
       { path: join(root, 'allowed.txt'), before: null, after: 'approved' },
@@ -718,7 +719,8 @@ describe('conversation attachments through the real Pi SDK', () => {
         assert.equal(id, 'attachment-xlsx')
         assert.deepEqual(received, query)
         return { operation: query.operation, sheet: query.sheet, range: query.range, kind: query.kind, scannedRows: 8001,
-          emptyRows: 1, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 8000, includedRows: 8000, excludedKeyRows: 0, excludedValueRows: 0 }
+          emptyRows: 1, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 8000, includedRows: 8000,
+          hiddenRows: 0, skippedHiddenRows: 0, filledMergedKeyRows: 0, excludedKeyRows: 0, excludedValueRows: 0 }
       },
     }
     const { bodies, approvals } = await mediaSession({ conversationAttachments, mediaTools: undefined }, call)
@@ -1094,6 +1096,34 @@ it('exposes multiple connected tools and their descriptions alongside a fixed di
   assert.deepEqual(approvals, ['feishu_execute'])
 })
 
+for (const preset of ['workspace-edit', 'full-local'] as const) {
+  it(`keeps mail assistant consent and validates arguments in ${preset}`, async () => {
+    const toolName = 'mail_assistant_execute'
+    const executed: string[] = [], approvalBodies: string[] = []
+    const broker = new ToolApprovals({ onRequest: request => {
+      assert.equal(request.summary?.kind, 'mail-send')
+      assert.deepEqual(request.input, {})
+      const body = request.summary.body
+      approvalBodies.push(body)
+      broker.respond({ requestId: request.requestId, approved: body === 'approved message' })
+    } })
+    const { bodies } = await mediaSession({ toolPolicy: { ...readOnlyPolicy, preset },
+      connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'mail-assistant', name: '邮件助手',
+        instructions: { reference: 'reference', schema: 'schema', execute: 'execute' }, reference: async () => '',
+        schema: async () => ({ text: '', isError: false }),
+        evaluateCommand: args => args[0] === 'message' && args[1] === 'list' ? { kind: 'read' }
+          : args[0] === 'message' && args[1] === 'send' && args[2] ? { kind: 'approval',
+            summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: args[2] } } : undefined,
+        execute: async args => { executed.push(args[2] ?? args[1]); return { text: 'fixture', isError: false } },
+      }] }, authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
+    }, [['message', 'list'], ['message', 'invalid'], ['message', 'send', 'denied message'], ['message', 'send', 'approved message']]
+      .map(args => ({ name: toolName, input: { args } })))
+    assert.deepEqual(executed, ['list', 'approved message'])
+    assert.deepEqual(approvalBodies, ['denied message', 'approved message'])
+    assert.match(String(bodies[2]?.messages.filter(message => message.role === 'tool').at(-1)?.content), /邮件助手参数未通过校验/)
+  })
+}
+
 it('executes DingTalk messages and other connected business commands without prompting', async () => {
   const toolName = 'dingtalk_execute', body = '明天  9:00 开会。\n请带上材料。'
   const lookup = ['aisearch', 'person', '--query', '张三', '--dimension', 'name']
@@ -1354,7 +1384,9 @@ describe('trusted media host tools with the real Pi SDK', () => {
     } })
     assert.deepEqual(executions, [])
     assert.equal(approvals, 0)
-    assert.match(messageText(bodies.at(-1)!.messages.find(message => message.role === 'tool')!.content), /outputFormat/)
+    const invalidResult = messageText(bodies.at(-1)!.messages.find(message => message.role === 'tool')!.content)
+    assert.match(invalidResult, /requestedSpec: must not have additional properties/)
+    assert.doesNotMatch(invalidResult, /Received arguments|周年纪念海报/)
   })
   it('keeps request documents distinct across sessions sharing the same run ID', async () => {
     const entries: ModelTraceEntry[] = []

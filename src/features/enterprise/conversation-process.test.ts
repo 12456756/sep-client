@@ -96,6 +96,24 @@ test('timed-out schedule actions are shown only while the corresponding draft re
   } }]), />重新确认<|>修改时间<|>放弃草稿</)
 })
 
+test('shows scheduling correction progress and does not treat a failed business receipt as tool success', () => {
+  const work = { id: 'task', activeRunId: 'run', isActive: true, messages: [
+    { id: 'u', role: 'user', content: '每天早上生成报告', runId: 'run', createdAt: 1 },
+  ] } as WorkItem
+  const event = (sequence: number, type: string, data: unknown): TaskExecutionEvent =>
+    ({ taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence, type, data, occurredAt: sequence })
+  const pending = event(1, scheduledCreation.CONVERSATION_SCHEDULE_EVENT, { status: 'pending', phase: 'planning', correctionAttempt: 1 })
+  const finished = event(3, 'tool_execution_end', { toolId: 'schedule', toolName: scheduledCreation.CREATE_SCHEDULED_TASK_TOOL, success: true })
+  const failed = event(2, scheduledCreation.CONVERSATION_SCHEDULE_EVENT, { status: 'failed', message: '校验失败，已停止自动修正。任务未启用，草稿已保留。' })
+  const runs = buildConversationTranscript([pending])
+  assert.match(renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work, employees: [], preparing: false, loading: false, error: null, onReload() {}, runs,
+  })), /正在修正执行计划（1\/2）/)
+  assert.equal(buildConversationTranscript([pending, failed, finished])[0]?.entries[0]?.state, 'failed')
+  const uncertain = event(4, 'tool_execution_end', { toolId: 'write', toolName: 'mcp_write', failureReason: 'execution-uncertain', success: false })
+  assert.equal(buildConversationTranscript([uncertain])[0]?.entries[0]?.state, 'unconfirmed')
+})
+
 test('conversation process and every thinking block start folded, with tool names and states visible after expansion', () => {
   const events: TaskExecutionEvent[] = [
     { taskId: 'task', runId: 'run', subscriptionId: 'employee', sequence: 1, type: 'thinking_delta', occurredAt: 1, data: { text: '先检查资料' } },

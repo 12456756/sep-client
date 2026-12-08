@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { resultSaveIntentSchema } from '../../src/shared/result-files'
+import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
 import { arrangementMediaArtifactIdSchema, arrangementMediaMimeByFormat, arrangementNodeWorkContractSchema, isSafeDeliveryPath, type ArrangementNode } from './arrangement-plan'
 
 export const deliveryIssueSchema = z.object({
@@ -128,8 +129,11 @@ export function parseDeliverySubmission(node: ArrangementNode, text: string, sto
   let value: unknown
   try {
     if (text.length > 128_000) return issue('INVALID_SUBMISSION', '结束 JSON 过长，请只提交简要说明及最终文件清单。')
-    value = JSON.parse(text)
-  } catch { return issue('INVALID_SUBMISSION', '节点结束时必须提交严格 JSON；不要使用 Markdown、普通文字或代码围栏。', 'json') }
+    value = parseModelOutputJson(text)
+  } catch (error) {
+    if (!(error instanceof ModelOutputJsonError)) throw error
+    return issue('INVALID_SUBMISSION', `${error.hint}节点结束时必须提交严格 JSON；不要使用 Markdown、普通文字或代码围栏。`, 'json')
+  }
   const parsed = (scheduled ? scheduledSubmissionSchema : submissionSchema).safeParse(value)
   if (!parsed.success) return { ok: false, issues: parsed.error.issues.slice(0, 128).map(error => ({
     code: 'INVALID_SUBMISSION', submissionStage: 'fields', message: describeSubmissionField(error, value),

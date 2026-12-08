@@ -43,7 +43,7 @@ function harness(connectorRevision?: string) {
   let now = Date.parse('2026-10-21T08:00:00Z')
   let interpretations = 0, plans = 0, launches = 0
   let interpret: (input: ScheduledCreationInterpreterInput) => Promise<ScheduleInterpretation> = async () => interpretation
-  let planner: (input: ModelScheduledInput, employee: unknown, signal: AbortSignal, grantId?: string) => Promise<EmployeeWorkPlan> = async () => plan
+  let planner: (input: ModelScheduledInput, employee: unknown, signal: AbortSignal, grantId?: string, report?: (attempt: 1 | 2) => void) => Promise<EmployeeWorkPlan> = async () => plan
   let validate: () => Promise<void> = async () => undefined
   let fault: 'before-enable' | 'after-enable' | null = null
   const writes = new WriteChain()
@@ -909,6 +909,38 @@ test('one-off time that passes during planning asks for a new time without execu
   } finally { h.stop() }
 })
 
+test('repeated trailing JSON stops after one correction, keeps a disabled draft and reports safe progress', async () => {
+  const h = harness()
+  const attempts: number[] = []
+  let calls = 0
+  const planner = new PiEmployeePlanner({ gatewayUrl: 'http://invalid', workspaceRoot: 'planning', getRefreshToken: () => 'test', onAuthenticationRequired() {},
+    createWorker: options => ({ async run() {
+      calls++
+      const first = await options.onResponseSettled?.({ text: `${JSON.stringify(plan)}"}`, stopReason: 'stop' })
+      assert.match(first?.continueWith ?? '', /结束后还有多余字符/)
+      assert.match(first?.continueWith ?? '', /业务检查尚未执行/)
+      calls++
+      await options.onResponseSettled?.({ text: `${JSON.stringify({ ...plan, objective: 'different-length' })}"}`, stopReason: 'stop' })
+      assert.fail('repeated trailing characters must stop correction')
+    }, async abort() {}, async dispose() {} }),
+  })
+  h.setPlanner((...args) => planner.plan(...args))
+  try {
+    const receipt = await h.creation.submitConversation(request, {
+      signal: new AbortController().signal, receivedAt: Date.parse('2026-10-21T08:00Z'), conversationId: 'chat',
+      onProgress: event => { if (event.correctionAttempt) attempts.push(event.correctionAttempt) }, approve: async () => true,
+    })
+    assert.equal(receipt.status, 'failed')
+    assert.match('message' in receipt ? receipt.message : '', /已停止自动修正.*未启用，草稿已保留/)
+    assert.equal(calls, 2)
+    assert.deepEqual(attempts, [1])
+    assert.equal(h.data.definitions[0]?.enabled, false)
+    assert.equal(h.data.definitions[0]?.plan, null)
+    assert.equal(h.data.occurrences.length, 0)
+    assert.equal(h.launches, 0)
+  } finally { h.stop() }
+})
+
 for (const correctInvalidPlan of [false, true]) {
   test(`creation reports ${correctInvalidPlan ? 'correction' : 'initial planning'} timeout, then retries the same disabled draft`, async context => {
     context.mock.timers.enable({ apis: ['setTimeout'] })
@@ -940,7 +972,7 @@ for (const correctInvalidPlan of [false, true]) {
     const pending = h.creation.submit(request)
     try {
       await Promise.race([planning.entered, pending.then(() => assert.fail('planner never began waiting'))])
-      context.mock.timers.tick(149_999)
+      context.mock.timers.tick(correctInvalidPlan ? 29_999 : 149_999)
       assert.equal(h.data.creations![0].stage, 'planning')
       assert.equal(aborted, 0)
       context.mock.timers.tick(1)

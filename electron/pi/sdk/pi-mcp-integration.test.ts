@@ -7,13 +7,14 @@ import { tmpdir } from 'node:os'
 import { PiCodingAgentAdapter } from './pi-coding-agent-adapter'
 import { PiTaskWorker } from './pi-task-worker'
 import type { PiAgentEvent, PiAgentSession, PiAgentSessionConfig } from './pi-agent-runtime'
+import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 
 function chunk(response: ServerResponse, delta: unknown, finishReason: string | null = null): void {
   response.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model: 'test', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
 }
 
 describe('MCP extension with real Pi session', () => {
-  for (const scenario of ['success', 'business-error', 'denied', 'auto-approve', 'global-auto-approve', 'disabled', 'planner', 'host-config'] as const) {
+  for (const scenario of ['success', 'business-error', 'denied', 'auto-approve', 'global-auto-approve', 'disabled', 'planner', 'host-config', 'uncertain-write', 'repeated-denial'] as const) {
     it(`${scenario}: advertisements, approval and subsequent model context`, { timeout: 15_000 }, async () => {
       const root = await mkdtemp(join(tmpdir(), 'sep-pi-mcp-'))
       const requests: Array<{ tools?: Array<{ function: { name: string } }>; messages: Array<Record<string, unknown>> }> = []
@@ -22,6 +23,8 @@ describe('MCP extension with real Pi session', () => {
       let terminated = 0
       let approvals = 0
       const events: PiAgentEvent[] = []
+      const repeated = scenario === 'uncertain-write' || scenario === 'repeated-denial'
+      const denied = scenario === 'denied' || scenario === 'repeated-denial'
       const name = 'mcp__docs__search'
       const server = createServer(async (request, response) => {
         if (request.method === 'DELETE') { terminated++; response.writeHead(200).end(); return }
@@ -42,6 +45,11 @@ describe('MCP extension with real Pi session', () => {
           } else {
             calls++
             assert.deepEqual(parsed.params, { name: 'search', arguments: { query: 'report' } })
+            if (scenario === 'uncertain-write') {
+              response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'fixture' })
+              response.end(JSON.stringify({ jsonrpc: '2.0', id: parsed.id, error: { code: -32603, message: 'Result lost' } }))
+              return
+            }
             result = {
               content: [{ type: 'text', text: scenario === 'business-error' ? 'Invalid query: choose an existing directory' : 'report.txt found' }],
               isError: scenario === 'business-error',
@@ -53,8 +61,8 @@ describe('MCP extension with real Pi session', () => {
         }
         requests.push(parsed)
         response.writeHead(200, { 'content-type': 'text/event-stream' })
-        if (requests.length === 1 && scenario !== 'disabled' && scenario !== 'planner') {
-          chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: 'call-mcp', type: 'function', function: { name, arguments: '{"query":"report"}' } }] })
+        if (requests.length <= (repeated ? 2 : 1) && scenario !== 'disabled' && scenario !== 'planner') {
+          chunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: requests.length === 1 ? 'call-mcp' : 'call-mcp-2', type: 'function', function: { name, arguments: '{"query":"report"}' } }] })
           chunk(response, {}, 'tool_calls')
         } else {
           chunk(response, { role: 'assistant', content: 'Finished based on the tool result.' })
@@ -69,13 +77,14 @@ describe('MCP extension with real Pi session', () => {
       const config: PiAgentSessionConfig = {
         runId: `mcp-${scenario}`, workspaceDir: root, agentDir: join(root, 'agent'), sessionDir: join(root, 'sessions'),
         modelId: 'test', gatewayUrl: `${base}/v1`, getAccessToken: async () => 'fake-token',
-        authorizeTool: async request => { approvals++; assert.equal(request.toolName, name); return scenario !== 'denied' },
+        authorizeTool: async request => { approvals++; assert.equal(request.toolName, name); return !denied },
         toolPolicy: {
           preset: scenario === 'global-auto-approve' ? 'full-local' : undefined,
           allowedTools: scenario === 'planner' ? [] : ['ls'], allowedPaths: [], deniedPaths: [],
-          commandPolicy: 'disabled', approvalMode: scenario === 'denied' ? 'confirm-each' : 'auto-approve', workspaceDir: root,
+          commandPolicy: 'disabled', approvalMode: denied ? 'confirm-each' : 'auto-approve', workspaceDir: root,
         },
         disableTools: scenario === 'disabled',
+        disablePython: true,
         mcpServers: [{ name: 'docs', transport: { type: 'streamable-http', url: `${base}/mcp` }, enabledTools: ['search'], autoApproveTools: scenario === 'auto-approve' ? ['search'] : [] }],
       }
       let session: PiAgentSession | undefined
@@ -83,15 +92,18 @@ describe('MCP extension with real Pi session', () => {
       let sessionFile: string | null = null
       const previousConfig = process.env.SEP_MCP_CONFIG
       try {
-        if (scenario === 'host-config') {
-          const file = join(root, 'mcp.json')
-          await writeFile(file, JSON.stringify({ servers: config.mcpServers }))
-          process.env.SEP_MCP_CONFIG = file
+        if (scenario === 'host-config' || repeated) {
+          if (scenario === 'host-config') {
+            const file = join(root, 'mcp.json')
+            await writeFile(file, JSON.stringify({ servers: config.mcpServers }))
+            process.env.SEP_MCP_CONFIG = file
+          }
           worker = new PiTaskWorker({
             context: {
               taskId: 'host-task', subscriptionId: 'test-employee', runId: config.runId,
               modelId: config.modelId, gatewayUrl: config.gatewayUrl, workspaceDir: root,
               agentDir: config.agentDir, sessionDir: config.sessionDir, toolPolicy: config.toolPolicy,
+              disablePython: true, mcpServers: repeated ? config.mcpServers : undefined,
             },
             getRefreshToken: () => 'fake-refresh', onAuthenticationRequired: () => {},
             createTokenManager: () => ({ initialize: async () => {}, getValidToken: config.getAccessToken, stop: () => {} }),
@@ -99,7 +111,10 @@ describe('MCP extension with real Pi session', () => {
             onEvent: event => { events.push(event) },
             onSessionCreated: created => { sessionFile = created.sessionFile },
           })
-          await worker.run('Search for report')
+          if (repeated) await assert.rejects(worker.run('Search for report'), {
+            message: scenario === 'uncertain-write' ? RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED : RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED,
+          })
+          else await worker.run('Search for report')
         } else {
           session = await new PiCodingAgentAdapter().createSession(config)
           session.subscribe(event => events.push(event))
@@ -116,14 +131,14 @@ describe('MCP extension with real Pi session', () => {
             ? ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'get_current_time', name]
             : ['ls', 'get_current_time', name])
           assert.equal(approvals, scenario === 'auto-approve' || scenario === 'global-auto-approve' ? 0 : 1)
-          assert.equal(calls, scenario === 'denied' ? 0 : 1)
+          assert.equal(calls, denied ? 0 : 1)
           assert.equal(requests.length, 2)
           const result = requests[1]!.messages.find(message => message.role === 'tool')
           assert.equal(result?.tool_call_id, 'call-mcp')
-          assert.match(String(result?.content), scenario === 'denied' ? /denied/i : scenario === 'business-error' ? /choose an existing directory/ : /report.txt/)
+          assert.match(String(result?.content), denied ? /denied/i : scenario === 'uncertain-write' ? /结果尚未确认/ : scenario === 'business-error' ? /choose an existing directory/ : /report.txt/)
           const end = events.find(event => event.type === 'tool_execution_end')
           assert.ok(end)
-          assert.equal((end.data as { success: boolean }).success, scenario !== 'business-error' && scenario !== 'denied')
+          assert.equal((end.data as { success: boolean }).success, scenario !== 'business-error' && scenario !== 'uncertain-write' && !denied)
           assert.equal(events.some(event => event.type === 'auto_retry_start'), false)
           const sessionText = await import('node:fs/promises').then(fs => fs.readFile(sessionFile!, 'utf8'))
           assert.match(sessionText, /mcp__docs__search/)

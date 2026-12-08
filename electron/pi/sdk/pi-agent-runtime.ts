@@ -51,6 +51,8 @@ export interface PiAgentSessionConfig {
   runId: string
   modelId: string
   vision?: boolean | null
+  /** This tool-free prompt expects a JSON object; the adapter still requires verified gateway/model support. */
+  jsonObjectResponse?: boolean
   gatewayUrl: string
   workspaceDir: string
   agentDir: string

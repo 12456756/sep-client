@@ -6,9 +6,9 @@ import type { ArrangementNode } from '../domain/arrangement-plan'
 import { runtimeFeedback } from '../errors/runtime-feedback'
 import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { retryFileOperation } from '../common/retry-file-operation'
+import { MODEL_OUTPUT_CORRECTIONS } from './model-output-correction'
 
 type MediaAssets = Awaited<ReturnType<ArrangementMediaSession['artifactSummary']>>
-const MAX_SCHEDULED_VALIDATIONS = 3
 type ValidationStage = 'media-wait' | 'submission' | 'materialization' | 'files' | 'decision'
 type Accepted = { status: 'accepted'; submission: DeliverySubmission }
 type Failed = { status: 'failed'; stage: ValidationStage; error: unknown }
@@ -47,21 +47,23 @@ export function buildArrangementDeliveryCorrection(issues: readonly DeliveryIssu
 export function resolveArrangementNodeFailure(error: unknown, interrupted: boolean, terminalMediaFailure: boolean): { message: string; terminal: boolean } {
   const feedback = runtimeFeedback(error)
   return {
-    message: interrupted ? '工作已停止' : error instanceof ScheduledDeliveryValidationError ? error.message : error instanceof DeliveryExecutionError && feedback.code === 'INTERNAL_ERROR'
+    message: interrupted ? '工作已停止' : error instanceof DeliveryCorrectionStopped ? error.message : error instanceof DeliveryExecutionError && feedback.code === 'INTERNAL_ERROR'
       ? RUNTIME_FAILURE_MESSAGES.DELIVERY_FAILED : feedback.message,
     terminal: (error instanceof DeliveryExecutionError || terminalMediaFailure) && !interrupted,
   }
 }
 
-class ScheduledDeliveryValidationError extends DeliveryExecutionError {}
+class DeliveryCorrectionStopped extends DeliveryExecutionError {}
 
 function issueKey(issues: readonly DeliveryIssue[]): string {
-  return JSON.stringify(issues.map(issue => [issue.code, issue.deliverableId, issue.path, issue.submissionStage, issue.message]).map(value => JSON.stringify(value)).sort())
+  return JSON.stringify(issues.map(issue => [issue.code, issue.deliverableId, issue.path, issue.submissionStage,
+    issue.submissionStage === 'json' ? issue.message.replace(/^第 \d+ 个字符附近：/, '') : issue.message]).map(value => JSON.stringify(value)).sort())
 }
 
 /** One coordinator for delivery checks, correction decisions and recovery. Checks remain in their owning layers. */
 export class ArrangementDeliveryValidation {
   private stage: ValidationStage = 'media-wait'
+  private consecutiveSyntaxFailures = 0
 
   constructor(private readonly options: ArrangementDeliveryValidationOptions) {}
 
@@ -120,7 +122,7 @@ export class ArrangementDeliveryValidation {
   private save(progress: NodeDeliveryProgress): Promise<void> { return this.options.saveProgress(progress) }
 
   private reject(issues: DeliveryIssue[]): Promise<void> {
-    const firstIssue = this.options.scheduled ? this.progress.firstIssue ?? issues[0] : undefined
+    const firstIssue = this.progress.firstIssue ?? (this.options.scheduled ? issues[0] : issues.find(issue => issue.submissionStage === 'json'))
     return this.save({ ...this.progress, issues, ...(firstIssue ? { firstIssue } : {}), pendingSubmission: undefined })
   }
 
@@ -189,12 +191,15 @@ export class ArrangementDeliveryValidation {
     if (this.progress.issues.some(issue => ['ENOSPC', 'EACCES', 'EPERM', 'EIO'].includes(issue.code))) {
       return { status: 'failed', stage: 'files', error: new Error(RUNTIME_FAILURE_MESSAGES.STORAGE_FAILED) }
     }
-    if (this.options.scheduled && (this.progress.validationAttempts >= MAX_SCHEDULED_VALIDATIONS ||
-        priorIssues.length > 0 && issueKey(priorIssues) === issueKey(this.progress.issues))) {
+    const syntaxFailure = this.progress.issues.some(issue => issue.submissionStage === 'json')
+    this.consecutiveSyntaxFailures = syntaxFailure ? this.consecutiveSyntaxFailures + 1 : 0
+    const repeated = this.progress.validationAttempts > 1 && priorIssues.length > 0 && issueKey(priorIssues) === issueKey(this.progress.issues)
+    if ((syntaxFailure && (this.consecutiveSyntaxFailures > MODEL_OUTPUT_CORRECTIONS || this.consecutiveSyntaxFailures > 1 && repeated)) ||
+        (this.options.scheduled && (this.progress.validationAttempts > MODEL_OUTPUT_CORRECTIONS || repeated))) {
       const first = this.progress.firstIssue
       const reason = first ? `首次失败：${first.message}` : '交付未通过验收。'
       await this.save({ ...this.progress, correctionStopped: true })
-      return { status: 'failed', stage: 'decision', error: new ScheduledDeliveryValidationError(`已停止自动纠错。${reason}`) }
+      return { status: 'failed', stage: 'decision', error: new DeliveryCorrectionStopped(`已停止自动纠错。${reason}`) }
     }
     const mediaAssets = await this.options.mediaSession?.artifactSummary()
     return { status: 'correction', continueWith: buildArrangementDeliveryCorrection(this.progress.issues, this.options.node, mediaAssets, this.options.scheduled) }

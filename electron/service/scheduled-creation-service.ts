@@ -33,6 +33,7 @@ const timeOnly = (candidate: ScheduleInterpretation): ScheduleInterpretation => 
 
 const log = logger.child('scheduled-creation')
 const planningFailureMessages = {
+  PLANNING_CORRECTION_STOPPED: '执行计划未通过校验，已停止自动修正。定时任务未启用，草稿已保留，可继续创建。',
   PLANNING_CORRECTION_TIMEOUT: '执行计划未通过校验，修正超时。定时任务未启用，草稿已保留，可继续创建。',
   PLANNING_TIMEOUT: '生成执行计划超时。定时任务未启用，草稿已保留，可继续创建。',
   PLANNING_INVALID_FIELDS: '执行计划未通过字段校验。定时任务未启用，草稿已保留，可继续创建。',
@@ -49,7 +50,7 @@ export interface ScheduledCreationOptions {
   catalog(): Promise<Employee[]>
   authorize(subscriptionId: string, modelId: string): Promise<unknown>
   validateWorkspace(workDir: string): Promise<void>
-  interpret(input: ScheduledCreationInterpreterInput, signal: AbortSignal): Promise<unknown>
+  interpret(input: ScheduledCreationInterpreterInput, signal: AbortSignal, report?: (attempt: 1 | 2) => void): Promise<unknown>
   now?: () => number
 }
 
@@ -318,6 +319,9 @@ export class ScheduledCreationService {
       })
       log.info('scheduled creation progress saved', { creationId: record.id, scheduledTaskId: record.definitionId, stage: record.stage, revision: record.revision })
     }
+    const progress = (phase: 'interpreting' | 'planning', correctionAttempt?: 1 | 2): void => {
+      try { guard(); review?.onProgress?.({ status: 'pending', phase, correctionAttempt }) } catch { /* Progress must not affect creation. */ }
+    }
     try {
       const stored = scheduleInterpretationSchema.safeParse(record.interpretation)
       const previousDraft = stored.success ? stored.data : null
@@ -340,12 +344,13 @@ export class ScheduledCreationService {
             ? applyConversationScheduleTime(previousDraft, proposal.task.schedule.localDateTime) ?? timeOnly(previousDraft)
             : previousDraft) : (previous && clock ? reviseConversationScheduleClock(previous, clock) : undefined) ?? proposal
         if (!parsed) {
+          progress('interpreting')
           const timeout = setTimeout(() => controller.abort(), 45000)
           try {
             const result = await withTimeout(this.options.interpret({ subscriptionId: planningEmployee.subscriptionId, modelId: input.modelId,
               ...(record.fromConversation ? { fromConversation: true } : {}),
               referenceNow: record.referenceNow, timezone: input.timezone, employeeCatalog: catalog,
-              currentDraft: previousDraft, messages: record.messages }, signal), 45000, 'scheduled-creation-interpretation')
+              currentDraft: previousDraft, messages: record.messages }, signal, attempt => progress('interpreting', attempt)), 45000, 'scheduled-creation-interpretation')
             guard()
             parsed = scheduleInterpretationSchema.parse(result)
           } finally { clearTimeout(timeout) }
@@ -501,7 +506,9 @@ export class ScheduledCreationService {
       record = linked
       // The direct composer has no separate review of the model's rewritten goal.
       const wechatGoal = review ? undefined : scheduledWechatRequestText(record.messages)
-      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard, { id: record.id, revision: record.revision, wechatGoal }) }
+      progress('planning')
+      try { definition = await this.options.schedules.plan(definition.id, definition.revision, signal, guard,
+        { id: record.id, revision: record.revision, wechatGoal, onCorrection: attempt => progress('planning', attempt) }) }
       catch (error) {
         if (!(error instanceof AppError) || error.code !== 'INVALID_ARGUMENT') throw error
         await change(item => {
@@ -541,9 +548,12 @@ export class ScheduledCreationService {
       if (current?.stage === 'cancelled' || current?.stage === 'completed') return current
       // Do not let a timed-out model or a stale continuation overwrite a newer answer.
       if (!current || current.revision !== record.revision) throw error
-      const planningFailure = current.stage !== 'planning' ? undefined
-        : error instanceof ScheduledPlanningTimeout ? (error.correctionPending ? 'PLANNING_CORRECTION_TIMEOUT' : 'PLANNING_TIMEOUT')
-          : error instanceof AppError && error.code === 'PLANNING_FAILED' && error.details?.stage === 'fields' ? 'PLANNING_INVALID_FIELDS' : undefined
+      const correctionStop = error instanceof AppError && error.code === 'PLANNING_FAILED' ? error.details?.correctionStop : undefined
+      const planningFailure = correctionStop === 'correction-timeout' ? 'PLANNING_CORRECTION_TIMEOUT'
+        : correctionStop ? 'PLANNING_CORRECTION_STOPPED'
+          : current.stage !== 'planning' ? undefined
+            : error instanceof ScheduledPlanningTimeout ? (error.correctionPending ? 'PLANNING_CORRECTION_TIMEOUT' : 'PLANNING_TIMEOUT')
+              : error instanceof AppError && error.code === 'PLANNING_FAILED' && error.details?.stage === 'fields' ? 'PLANNING_INVALID_FIELDS' : undefined
       const code = planningFailure ?? (error instanceof AppError ? error.code : 'CREATION_FAILED')
       const message = error instanceof AppError && (error.details?.stage === 'client-images' || error.details?.stage === 'wechat-delivery')
         ? `${error.userMessage} 任务未启用，草稿已保留。` : planningFailure ? planningFailureMessages[planningFailure]

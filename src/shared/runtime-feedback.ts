@@ -37,6 +37,7 @@ export const RUNTIME_FAILURE_MESSAGES = {
   STORAGE_FAILED: '工作成果保存失败，请检查磁盘空间、成果目录读写权限后重试。',
   SESSION_UNRECOVERABLE: '工作历史会话文件或运行记录丢失、损坏或与当前任务不匹配，无法继续原会话。',
   SIDE_EFFECT_UNCONFIRMED: '上次操作结果尚未确认，请先核实后再重试',
+  TOOL_LOOP_STOPPED: '工具调用反复失败，已停止自动尝试。请修正参数或检查工具权限后重试。',
   INTERNAL_ERROR: '工作运行失败，客户端没有取得更具体的原因，请重试并保留发生时间，便于排查。',
 } as const
 export type RuntimeFailureCode = keyof typeof RUNTIME_FAILURE_MESSAGES

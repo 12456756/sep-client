@@ -61,7 +61,7 @@ import {
 } from '../../../pi-extension'
 import { logger } from '../../common/logger'
 import { safeApiDiagnostic } from '../../common/platform/api-diagnostic'
-import type { McpRuntime } from './pi-mcp-client'
+import type { McpRuntime, McpToolResult } from './pi-mcp-client'
 import { BROWSER_MODE_TOOL, createHostMcpRuntime } from './pi-browser-runtime'
 import { allowsScheduledRegisteredTool } from './pi-scheduled-tool-policy'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL, browserSaveAssetsInput } from './pi-browser-page-tools'
@@ -84,6 +84,7 @@ import { conversationScheduleManagementTools, conversationScheduleToolDefinition
 import { CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../../../src/shared/scheduled-management'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
+import { ToolProgressGuard, TOOL_RESULT_UNCERTAIN, UncertainToolWrites, toolOperationKey } from './tool-progress-guard'
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
@@ -649,6 +650,8 @@ export function buildGatewayRequestLogFields(context: Record<string, unknown>, r
  */
 export function classifyToolFailure(toolName: unknown, result: unknown) {
   const resultStr = toolResultText(result)
+  const outcome = (result as { details?: { executionUncertain?: unknown; notExecuted?: unknown; serverName?: unknown } } | null)?.details
+  if (outcome?.notExecuted === true) return 'not-executed'
   if (typeof toolName === 'string' && toolName.startsWith('mcp__playwright__')) {
     const details = (result as { details?: { serverName?: unknown; toolName?: unknown; isError?: unknown; browserHttpStatus?: unknown;
       browserFailure?: unknown; browserRateLimit?: { trigger?: unknown } } } | null)?.details
@@ -666,19 +669,27 @@ export function classifyToolFailure(toolName: unknown, result: unknown) {
       return 'browser-network-error'
     }
   }
+  if (outcome?.executionUncertain === true) return 'execution-uncertain'
+  if (typeof outcome?.serverName === 'string') return 'execution-failed'
+  if (resultStr === TOOL_RESULT_UNCERTAIN) return 'execution-uncertain'
 
   // Pi SDK returns "Tool xxx not found" when tool is not in registry
-  if (/Tool .* not found/i.test(resultStr)) {
+  if (typeof toolName === 'string' && resultStr === `Tool ${toolName} not found`) {
     return 'unknown-tool'
   }
+  if (typeof toolName === 'string' && resultStr.startsWith(`Validation failed for tool "${toolName}":\n`)) return 'invalid-arguments'
 
   // Our guard returns denial messages with "denied" or "blocked"
-  if (/denied|blocked|not allowed|policy/i.test(resultStr)) {
+  if (/^(?:Tool denied by task policy:|User denied execution of high-risk tool:|Unknown tool:|Tool execution was blocked|Office command denied\.|Browser asset saving was not approved\.|.* is not (?:enabled|available) (?:in|for) this run\.|当前会话授权已失效，工具未执行。|本轮没有微信(?:文件)?发送授权。|工具或参数不支持无人值守执行，未执行。)/.test(resultStr)) {
     return 'policy-denied'
   }
 
   // Everything else is a real execution failure
   return 'execution-failed'
+}
+
+function safeToolValidationText(text: string): string {
+  return `工具参数未通过校验，操作未执行。请按当前工具定义修正参数。\n${redactModelTraceText(text.split(/\r?\n\r?\nReceived arguments:/, 1)[0] ?? '').slice(0, 2048)}`
 }
 
 
@@ -767,7 +778,8 @@ export function normalizeEvent(event: AgentSessionEvent): PiAgentEvent | null {
           toolName: raw.toolName,
           success: raw.isError !== true,
           error: raw.isError === true ? isScriptTool(raw.toolName)
-            ? `${raw.toolName === RUN_PYTHON_TOOL ? 'Python' : 'PowerShell'} execution failed.` : redactValue(raw.result) : undefined,
+            ? `${raw.toolName === RUN_PYTHON_TOOL ? 'Python' : 'PowerShell'} execution failed.`
+            : classifyToolFailure(raw.toolName, raw.result) === 'invalid-arguments' ? safeToolValidationText(toolResultText(raw.result)) : redactValue(raw.result) : undefined,
           // Tag the failure reason for worker to classify it properly
           failureReason: raw.isError === true ? classifyToolFailure(raw.toolName, raw.result) : undefined,
         },
@@ -888,25 +900,42 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
     })
   }
 
+  const writes = new UncertainToolWrites()
+  const isReadOnlyMcp = (name: string, input: Record<string, unknown>) => mcp.readOnlyConnectorTool?.(name, input) ||
+    mcp.evaluateConnectorCommand?.(name, input)?.kind === 'read' ||
+    mcp.builtinBrowser && ['mcp__playwright__browser_snapshot', 'mcp__playwright__browser_tabs'].includes(name) && isRoutineBrowserCall(name, input)
+  const mcpWriteKey = (name: string, input: Record<string, unknown>) => toolOperationKey(name, mcp.connectorWriteIdentity?.(name, input) ?? input)
   const mcpExtension: ExtensionFactory = pi => {
     for (const tool of mcp.tools) {
       const promptSnippet = PLAYWRIGHT_TOOL_SNIPPETS[tool.name]
-      if (config.scheduledTools && mcp.scheduledConnectorNames?.has(tool.name)) {
-        pi.registerTool({ ...tool, ...(promptSnippet ? { promptSnippet } : {}), async execute(id, input, signal) {
-          signal?.throwIfAborted()
-          config.assertToolCurrent?.()
-          const result = await tool.execute(id, input, signal)
-          await config.reportPolicyEvent?.('scheduled_connector_outcome', { toolName: tool.name,
-            operation: scheduledConnectorOperationKey(tool.name, input), outcome: result.details.connectorFailure ?? (result.details.isError ? 'failed' : 'succeeded') })
-          return result
-        } })
-      } else if (config.assertToolCurrent) {
-        pi.registerTool({ ...tool, ...(promptSnippet ? { promptSnippet } : {}), async execute(id, input, signal) {
-          signal?.throwIfAborted()
-          config.assertToolCurrent?.()
-          return tool.execute(id, input, signal)
-        } })
-      } else pi.registerTool(promptSnippet ? { ...tool, promptSnippet } : tool)
+      pi.registerTool({ ...tool, ...(promptSnippet ? { promptSnippet } : {}),
+        async execute(id, input, signal) {
+          const invoke = () => {
+            signal?.throwIfAborted()
+            config.assertToolCurrent?.()
+            return tool.execute(id, input, signal)
+          }
+          if (config.scheduledTools) {
+            const result = await invoke()
+            if (mcp.scheduledConnectorNames?.has(tool.name)) {
+              await config.reportPolicyEvent?.('scheduled_connector_outcome', { toolName: tool.name,
+                operation: scheduledConnectorOperationKey(tool.name, input), outcome: result.details.connectorFailure ?? (result.details.isError ? 'failed' : 'succeeded') })
+            }
+            return result
+          }
+          if (isReadOnlyMcp(tool.name, input)) {
+            const result = await invoke()
+            const { executionUncertain: _ignored, ...details } = result.details
+            return { ...result, details }
+          }
+          return writes.run<McpToolResult>(mcpWriteKey(tool.name, input), () => ({ content: [{ type: 'text', text: TOOL_RESULT_UNCERTAIN }],
+            details: { serverName: 'connector', toolName: tool.name, isError: true, executionUncertain: true } }), async () => {
+              const result = await invoke()
+              return result.details.executionUncertain ? { ...result, content: [...result.content, { type: 'text', text: TOOL_RESULT_UNCERTAIN }] } : result
+            },
+          result => result.details?.executionUncertain === true)
+        },
+      })
     }
     pi.on('tool_result', async event => {
       if (!mcp.permissions.has(event.toolName)) return
@@ -923,11 +952,22 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
   }
 
   const toolGuard: ExtensionFactory = pi => {
+    const rejectedApprovals = new Set<string>()
+    pi.on('before_agent_start', () => { rejectedApprovals.clear() })
+    const authorize = async (name: string, input: unknown, request: Parameters<PiAgentSessionConfig['authorizeTool']>[0]): Promise<boolean> => {
+      const key = toolOperationKey(name, input)
+      if (rejectedApprovals.has(key)) return false
+      const approved = await config.authorizeTool(request)
+      if (!approved) rejectedApprovals.add(key)
+      return approved
+    }
     pi.on('tool_call', async (event: ToolCallEvent): Promise<ToolCallEventResult> => {
       try { config.assertToolCurrent?.() } catch {
         return { block: true, reason: '当前会话授权已失效，工具未执行。' }
       }
       const toolName = event.toolName ?? 'unknown'
+      if (!config.scheduledTools && mcp.permissions.has(toolName) && !isReadOnlyMcp(toolName, event.input) &&
+          writes.isBlocked(mcpWriteKey(toolName, event.input))) return { block: true, reason: TOOL_RESULT_UNCERTAIN }
       if (toolName === SCHEDULED_TEXT_DELIVERY_TOOL) {
         return scheduledTextDeliveryEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Scheduled text delivery is not enabled for this node.' }
@@ -987,6 +1027,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
       }
       const registeredMcp = mcp.permissions.has(toolName)
+      const mailAssistantCommand = registeredMcp && toolName === 'mail_assistant_execute'
       if ((registeredMcp || toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) && !pi.getActiveTools().includes(toolName)) {
         await config.reportPolicyEvent?.('unknown_tool_blocked', { toolName, reason: 'Tool is not active for this run.' })
         return { block: true, reason: `Unknown tool: ${toolName} - default deny` }
@@ -1022,10 +1063,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           return { block: true, reason: 'Browser asset saving is not available for this input or run.' }
         }
         // The host decides how to authorize publication after validating the task-bound destination.
-        const approved = await config.authorizeTool({ toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } })
+        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: { kind: 'browser-save-assets' } })
         return approved ? { block: false } : { block: true, reason: 'Browser asset saving was not approved.' }
       }
-      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy)) {
+      if (toolPolicy && isUnrestrictedToolPolicy(toolPolicy) && !mailAssistantCommand) {
         // In the explicit highest-permission mode, the policy is no longer a
         // path/command/approval gate. Pi still remains the source of truth for
         // what can execute: an unknown provider name is not an executor.
@@ -1053,7 +1094,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
           })
           return { block: true, reason: `Tool denied by task policy: ${toolName} (${decision.reason ?? 'policy-denied'})` }
         }
-        if (!decision.requiresApproval) return { block: false }
+        if (!decision.requiresApproval && !mailAssistantCommand) return { block: false }
       }
       if (READ_ONLY_TOOLS.has(toolName)) return { block: false }
       if (mcp.permissions.get(toolName) === 'auto-approve') return { block: false }
@@ -1073,9 +1114,12 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       const connectorDecision = mcp.evaluateConnectorCommand?.(toolName, event.input)
       if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
+      if (mailAssistantCommand && connectorDecision?.kind !== 'approval') {
+        return { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
+      }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
-      const approved = await config.authorizeTool({ toolName, input: summary ? {} : redactValue(event.input),
+      const approved = await authorize(toolName, mcp.connectorWriteIdentity?.(toolName, event.input) ?? event.input, { toolName, input: summary ? {} : redactValue(event.input),
         ...(registeredMcp ? { registeredTool: true } : {}), ...(summary ? { summary } : {}) })
       return approved
         ? { block: false }
@@ -1088,6 +1132,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
 
 class PiCodingAgentSession implements PiAgentSession {
   private readonly listeners = new Set<(event: PiAgentEvent) => void>()
+  private readonly toolProgress = new ToolProgressGuard()
   private readonly unsubscribe: () => void
   private settledResponse: { text: string; stopReason?: string } = { text: '' }
 
@@ -1125,10 +1170,13 @@ class PiCodingAgentSession implements PiAgentSession {
         const fields = { taskTitle: config.taskTitle, nodeTitle: config.nodeTitle, toolName: event.toolName, elapsedMs,
           ...(!started ? { success: !event.isError } : {}) }
         log.info(started ? 'tool execution started' : 'tool execution completed', fields)
-        void config.modelTrace?.({ phase: '', kind: 'tool', text: `${started ? '工具开始' : '工具结束'}\n${readableTraceValue({ ...fields, ...event })}`,
+        const invalid = !started && event.isError && classifyToolFailure(event.toolName, event.result) === 'invalid-arguments'
+        const record = invalid ? { ...event, result: safeToolValidationText(toolResultText(event.result)) } : event
+        void config.modelTrace?.({ phase: '', kind: 'tool', text: `${started ? '工具开始' : '工具结束'}\n${readableTraceValue({ ...fields, ...record })}`,
           metrics: !started && event.isError ? { 失败工具: event.toolName, 工具调用标识: event.toolCallId, 工具耗时毫秒: elapsedMs,
             工具失败分类: classifyToolFailure(event.toolName, event.result),
-            工具错误信息: redactModelTraceText(toolResultText(event.result)).slice(0, 8192) } : undefined }).catch(() => undefined)
+            工具错误信息: classifyToolFailure(event.toolName, event.result) === 'invalid-arguments' ? safeToolValidationText(toolResultText(event.result))
+              : redactModelTraceText(toolResultText(event.result)).slice(0, 8192) } : undefined }).catch(() => undefined)
         if (!started) toolStarts.delete(event.toolCallId)
       }
       if (config && /^(auto_retry_|compaction_|summarization_retry_scheduled)/.test(event.type)) {
@@ -1141,6 +1189,21 @@ class PiCodingAgentSession implements PiAgentSession {
       }
       if (event.type === 'turn_start') this.settledResponse = { text: '' }
       if (event.type === 'turn_end' && event.message.role === 'assistant') {
+        const calls = new Map(event.message.content.flatMap(part => part.type === 'toolCall' ? [[part.id, part] as const] : []))
+        const failures = event.toolResults.map(result => {
+          if (!result.isError) return undefined
+          const call = calls.get(result.toolCallId)
+          if (!call) return undefined
+          const reason = result.details?.executionUncertain === true ? 'execution-uncertain' : classifyToolFailure(result.toolName, result)
+          if (!['unknown-tool', 'invalid-arguments', 'policy-denied', 'not-executed', 'execution-uncertain'].includes(reason)) return undefined
+          return `${reason}:${toolOperationKey(call.name, call.arguments)}`
+        })
+        if (this.toolProgress.observe(failures)) {
+          log.warn('tool loop stopped after repeated deterministic failure', { count: event.toolResults.length })
+          const failure = failures.some(reason => reason?.startsWith('execution-uncertain:'))
+            ? RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED : RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED
+          for (const listener of this.listeners) listener({ type: 'tool_loop_detected', data: {}, failure })
+        }
         this.settledResponse = {
           text: event.message.content.filter(part => part.type === 'text').map(part => part.text).join(''),
           stopReason: event.message.stopReason,
@@ -1219,6 +1282,7 @@ class PiCodingAgentSession implements PiAgentSession {
       throw new AppError('MODEL_NOT_ALLOWED', { message: RUNTIME_FAILURE_MESSAGES.MODEL_VISION_UNSUPPORTED })
     }
     this.diagnostics?.startPrompt()
+    this.toolProgress.reset()
     this.settledResponse = { text: '' }
     this.requestTracker?.startPrompt()
     this.retryWait.reset()
@@ -1281,6 +1345,8 @@ function isolatedResourceLoader(systemPrompt: string): ResourceLoader {
 }
 
 export class PiCodingAgentAdapter implements PiAgentRuntime {
+  constructor(private readonly verifiedJsonObjectModels: readonly Pick<PiAgentSessionConfig, 'gatewayUrl' | 'modelId'>[] = []) {}
+
   async createSession(config: PiAgentSessionConfig): Promise<PiAgentSession> {
     const isolated = config.isolatedTextOnly === true
     if (isolated) {
@@ -1377,7 +1443,10 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
         const requestContext = {
           ...context,
           // The SDK serializes tool-result images as user messages, losing their source.
-          messages: omitDuplicateAttachmentImages(context.messages),
+          messages: omitDuplicateAttachmentImages(context.messages).map(message => {
+            if (message.role !== 'toolResult' || !message.isError || classifyToolFailure(message.toolName, message) !== 'invalid-arguments') return message
+            return { ...message, content: [{ type: 'text' as const, text: safeToolValidationText(toolResultText(message)) }] }
+          }),
           systemPrompt: config.modelRequestAwareness !== false && snapshot && snapshot.kind !== 'compaction'
             ? [systemPrompt, buildModelRequestAwareness(snapshot.progress, snapshot.kind)].filter(Boolean).join('\n\n')
             : systemPrompt,
@@ -1403,10 +1472,14 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             const replacement = await options?.onPayload?.(payload, requestModel)
             // Standalone summaries omit the Agent hooks; normalize once after any caller hook.
             const normalized = normalizeGatewayPayload(replacement === undefined ? payload : replacement)
+            const wire = requestKind !== 'compaction' && config.jsonObjectResponse === true && config.disableTools === true &&
+              !context.tools?.length && normalized && typeof normalized === 'object' &&
+              this.verifiedJsonObjectModels.some(candidate => candidate.gatewayUrl === config.gatewayUrl && candidate.modelId === config.modelId)
+              ? { ...normalized, response_format: { type: 'json_object' } } : normalized
             if (requestKind !== 'compaction') requestOverhead = estimateRequestOverhead(normalized)
             overview = buildGatewayRequestLogFields(normalized && typeof normalized === 'object' ? normalized as Record<string, unknown> : {}, number)
             void requestRecord({ phase: '', kind: 'input', text: modelPayloadText(normalized) })
-            return normalized
+            return wire
           },
           fetch: async (input, init) => {
             const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))

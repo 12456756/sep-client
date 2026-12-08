@@ -132,11 +132,13 @@ function ScheduleReceipt({ receipt, active, onOpen, onAction, disabled, isCurren
   isCurrent: (draft: ConversationScheduleDraft) => boolean; canChoose: (draft: ConversationScheduleDraft) => boolean
 }) {
   const pending = receipt.status === 'pending' && active
+  const pendingLabel = receipt.status === 'pending' && (receipt.correctionAttempt ? `正在修正${receipt.phase === 'interpreting' ? '定时任务描述' : '执行计划'}（${receipt.correctionAttempt}/2）…`
+    : receipt.phase === 'interpreting' ? '正在解析定时任务…' : receipt.phase === 'planning' ? '正在生成执行计划…' : '正在准备定时任务…')
   return <div className="ent-conversation-schedule-receipt">
     <div className="ent-conversation-schedule-copy" role="status">
       {pending ? <LoaderCircle size={16} className="ent-spin" aria-hidden /> : <CalendarClock size={16} aria-hidden />}
       <span>{receipt.status === 'created' ? <><strong>已启用「{receipt.title}」</strong><small>下次执行：{formatScheduleReceiptTime(receipt.nextRunAt, receipt.timezone)}</small></>
-        : receipt.status === 'pending' ? pending ? '正在准备定时任务…' : '创建结果未确认，请前往「定时任务」查看。' : receipt.message}</span>
+        : receipt.status === 'pending' ? pending ? pendingLabel : '创建结果未确认，请前往「定时任务」查看。' : receipt.message}</span>
     </div>
     {receipt.status === 'created' && onOpen ? <button type="button" className="ent-btn sm ghost" onClick={() => onOpen(receipt.id)}>查看任务<ArrowRight size={14} aria-hidden /></button> : null}
     {onAction && !active && (receipt.status === 'needs_confirmation' || receipt.status === 'needs_input') && receipt.draft && isCurrent(receipt.draft)
