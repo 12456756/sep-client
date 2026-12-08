@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { Bot, Check, ChevronRight, FileText, Link, LoaderCircle, Search, Send, Settings, X } from 'lucide-react'
+import { Bot, Check, ChevronRight, FileText, Link, LoaderCircle, MessageSquareShare, Search, Send, Settings, X } from 'lucide-react'
 import { useCallback, useContext, useMemo, useRef, useState, type RefObject } from 'react'
 import { MediaPreferenceScopeContext } from '../../workspace/media-preference-scope'
 import { useWechatShareDraft } from '../../../features/enterprise/use-wechat-share-draft'
@@ -86,11 +86,17 @@ function LiveAssistant(props: Props & { editor: Editor }) {
   const scope = useContext(MediaPreferenceScopeContext)
   const share = useWechatShareDraft(scope, composer.session?.sessionId, draft.composerId, props.busy || composer.busy, composer.applyWechatShareAttachment)
   return <>
-    {share.pending?.requiresOpen && <div className="wechat-share-pending" role="group" aria-label="待处理的微信分享">
-      <span>收到一份微信聊天记录</span>
-      <button type="button" onClick={share.dismiss}>丢弃</button>
-      <button type="button" disabled={!composer.session || share.busy || props.busy || composer.busy} onClick={() => { void share.open() }}>打开预览</button>
-    </div>}
+    {share.pending?.requiresOpen && <section className="wechat-share-pending" role="group" aria-labelledby="wechat-share-pending-title">
+      <span className="wechat-share-pending-icon" aria-hidden="true"><MessageSquareShare size={20} /></span>
+      <div className="wechat-share-pending-copy">
+        <strong id="wechat-share-pending-title">收到微信聊天记录</strong>
+        <p>预览后可选择加入首页草稿，不会自动发送。</p>
+      </div>
+      <div className="wechat-share-pending-actions">
+        <button type="button" className="wechat-share-pending-dismiss" onClick={share.dismiss}>丢弃</button>
+        <button type="button" className="wechat-share-pending-open" disabled={!composer.session || share.busy || props.busy || composer.busy} onClick={() => { void share.open() }}>查看并加入草稿</button>
+      </div>
+    </section>}
     <AssistantForm {...props} attachment={{ attachments: composer.attachments, sessionId: composer.session?.sessionId, busy: composer.busy || share.busy, error: share.error || attachmentError,
       operations, select: () => { setAttachmentError(null); void composer.select() }, remove: id => { setAttachmentError(null); void composer.remove(id) } }} />
     {share.preview && <WechatTranscriptDialog preview={share.preview} busy={share.busy} disabled={props.busy || composer.busy} onCancel={share.cancel} onAdd={share.add}

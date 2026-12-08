@@ -128,7 +128,7 @@ test('Windows shares preview locally, cancel safely and update only the existing
     await editor.waitFor()
     await page.evaluate(() => window.fixtureShare(true))
     const dialog = page.getByRole('dialog', { name: '微信聊天记录预览' })
-    const open = page.getByRole('button', { name: '打开预览' })
+    const open = page.getByRole('button', { name: '查看并加入草稿' })
     await open.waitFor()
     assert.equal(await dialog.count(), 0)
     await open.click()
