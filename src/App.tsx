@@ -8,7 +8,7 @@ import type { RememberedAccount, ToolAuthorizationRequest } from './shared/types
 import { useWorkspaceEmployees } from './features/enterprise/use-workspace-employees';
 import { FeedbackProvider, useFeedback } from './components/feedback/FeedbackProvider';
 import { LOGIN_FEEDBACK } from './shared/login-feedback';
-import { removeResolvedBrowserHandoff } from './shared/tool-approval';
+import { removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval } from './shared/tool-approval';
 import { removeResolvedMediaQuote } from './shared/media-quote-confirmation';
 import { useUpdate } from './features/update/use-update';
 import { useSkillImport } from './features/skill-import/use-skill-import';
@@ -75,8 +75,8 @@ function AppContent() {
   }), []);
   useEffect(() => window.electronAPI.onPiEvent(event => {
     if (event.type !== 'approval_resolved' || !currentAuth.current || event.occurredAt < sessionStartedAt.current) return;
-    setToolApprovalRequests(current => removeResolvedMediaQuote(removeResolvedBrowserHandoff(current, event).filter(item =>
-      !isInlineFileApproval(item.toolName) || !(event.data && typeof event.data === 'object' && 'requestId' in event.data && event.data.requestId === item.requestId)), event));
+    setToolApprovalRequests(current => removeResolvedMediaQuote(removeResolvedFileApproval(
+      removeResolvedNativeFixtureApproval(removeResolvedBrowserHandoff(current, event), event), event), event));
   }), []);
   const resolveApproval = useCallback((requestId: string, approved: boolean, reason?: string) => {
     window.electronAPI.sendToolApprovalResponse({ requestId, approved, ...(approved ? {} : { reason: reason ?? 'User denied or request expired' }) });

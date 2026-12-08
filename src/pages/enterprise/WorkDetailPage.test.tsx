@@ -140,21 +140,19 @@ it('shows scheduled exceptions before collapsed successes without inventing miss
   } finally { Object.defineProperty(globalThis, 'React', { configurable: true, value: previousReact }); }
 });
 
-it('shows the document and backup location before allowing an original replacement', () => {
-  const toolName = ORIGINAL_DOCUMENT_REPLACE_TOOL;
-  const input = { path: 'C:/docs/report.docx', backup: 'C:/docs/csep-backup.docx', purpose: '修订标题', beforeBytes: 100, afterBytes: 120 };
-  const request = { taskId: work.id, requestId: 'file-approval', runId: 'run', subscriptionId: 'sub', timestamp: 1, toolName, input };
-  assert.equal(isInlineFileApproval(toolName), true);
-  const render = (value: unknown) => renderToStaticMarkup(<InlineFileApprovals.Provider value={{ requests: [{ ...request, input: value }], resolve() {} }}>
+it('keeps original selection inline but sends write approvals to the dialog', () => {
+  const input = { path: 'C:/docs/report.docx' };
+  const request = { taskId: work.id, requestId: 'file-approval', runId: 'run', subscriptionId: 'sub', timestamp: 1, toolName: 'file_select_original', input };
+  const render = (toolName: string, taskId = work.id) => renderToStaticMarkup(<InlineFileApprovals.Provider value={{ requests: [{ ...request, toolName, taskId }], resolve() {} }}>
     <InlineFileApproval taskId={work.id} />
   </InlineFileApprovals.Provider>);
-  const html = render(input);
-  assert.match(html, /替换本地原件/);
-  assert.match(html, /修订标题/);
-  assert.match(html, /C:\/docs\/csep-backup\.docx/);
-  assert.match(html, /备份并替换/);
-  assert.doesNotMatch(html, /查看改动|disabled/);
-  assert.match(render({ path: input.path }), /disabled/);
+  assert.equal(isInlineFileApproval(request.toolName), true);
+  assert.match(render(request.toolName), /请选择要访问的原文件.*C:\/docs\/report\.docx/);
+  assert.equal(render(request.toolName, 'other-task'), '');
+  for (const toolName of ['file_edit_once', 'file_save_as', ORIGINAL_DOCUMENT_REPLACE_TOOL]) {
+    assert.equal(isInlineFileApproval(toolName), false);
+    assert.equal(render(toolName), '');
+  }
 });
 
 it('renders archived compact skill labels while leaving current-library loading disabled', () => {

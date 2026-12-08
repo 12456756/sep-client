@@ -1,6 +1,9 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { Bot, Check, ChevronRight, FileText, Link, LoaderCircle, Search, Send, Settings, X } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState, type RefObject } from 'react'
+import { MediaPreferenceScopeContext } from '../../workspace/media-preference-scope'
+import { useWechatShareDraft } from '../../../features/enterprise/use-wechat-share-draft'
+import { WechatTranscriptDialog } from '../attachments/WechatTranscriptDialog'
 import assistantImage from '../../../assets/home/assistant.svg'
 import type { HomeDraft } from '../../../features/enterprise/home-draft'
 import { GENERAL_ASSISTANT_ID, generalAssistant } from '../../../features/enterprise/general-assistant'
@@ -80,8 +83,19 @@ function LiveAssistant(props: Props & { editor: Editor }) {
     retainedState: props.draft.attachment, onPasteEdit, onPasteStarted: () => setAttachmentError(null), onError: setAttachmentError })
   const operations = useRef<AttachmentComposerOperations | null>(null)
   operations.current = { select: composer.select, addFile: composer.addFile }
-  return <AssistantForm {...props} attachment={{ attachments: composer.attachments, sessionId: composer.session?.sessionId, busy: composer.busy, error: attachmentError,
-    operations, select: () => { setAttachmentError(null); void composer.select() }, remove: id => { setAttachmentError(null); void composer.remove(id) } }} />
+  const scope = useContext(MediaPreferenceScopeContext)
+  const share = useWechatShareDraft(scope, composer.session?.sessionId, draft.composerId, props.busy || composer.busy, composer.applyWechatShareAttachment)
+  return <>
+    {share.pending?.requiresOpen && <div className="wechat-share-pending" role="group" aria-label="待处理的微信分享">
+      <span>收到一份微信聊天记录</span>
+      <button type="button" onClick={share.dismiss}>丢弃</button>
+      <button type="button" disabled={!composer.session || share.busy || props.busy || composer.busy} onClick={() => { void share.open() }}>打开预览</button>
+    </div>}
+    <AssistantForm {...props} attachment={{ attachments: composer.attachments, sessionId: composer.session?.sessionId, busy: composer.busy || share.busy, error: share.error || attachmentError,
+      operations, select: () => { setAttachmentError(null); void composer.select() }, remove: id => { setAttachmentError(null); void composer.remove(id) } }} />
+    {share.preview && <WechatTranscriptDialog preview={share.preview} busy={share.busy} disabled={props.busy || composer.busy} onCancel={share.cancel} onAdd={share.add}
+      restoreFocus={() => document.querySelector<HTMLElement>('.sep-home-assistant [aria-label="工作需求"]')?.focus()} />}
+  </>
 }
 
 function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnectors, demo, busy, editor, attachment }: Props & { editor: Editor; attachment?: Attachments }) {
@@ -187,7 +201,7 @@ function AssistantForm({ employees, draft, onSubmit, onCreate, onManageConnector
         <div className="sep-home-model-control" aria-label="选择模型">
           <ModelSelector models={models} value={selectedModel} title={selectedModel || '模型'} allowEmpty={false} disabled={blocked} onChange={selectModel} />
         </div>
-        {!demo && <RunPermissionSelect preset={permissionPreset} onChange={selectPermission} disabled={blocked} />}
+        {!demo && <RunPermissionSelect preset={permissionPreset} onChange={selectPermission} disabled={blocked} conversation />}
       </div><div className="sep-home-composer-send"><SpeechInputActions speech={speech} disabled={demo || busy || submitting || Boolean(attachment?.busy)} /><button type="button" className="sep-home-send" aria-label="发送需求" disabled={!canSend} onClick={() => { void submit() }}>{submitting || attachment?.busy ? <LoaderCircle size={19} aria-hidden /> : <Send size={19} aria-hidden />}</button></div></div>
     </AttachmentDropZone>
     {error || attachment?.error ? <p role="alert" className="sep-home-composer-error">{error ?? attachment?.error}</p> : null}

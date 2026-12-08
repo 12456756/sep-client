@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type {
   ClientTask,
   ClientTaskLogLevel,
@@ -30,6 +30,9 @@ import { logger } from '../common/logger'
 import { appError } from '../errors/app-error'
 import { silentTaskNotifier, type TaskNotifier } from './task-notifier'
 import { wechatTaskOrigin } from '../domain/wechat-inbox'
+import { nativeJournalProofSchema, nativePlanDigest, nativePlanSchema, nativeReceiptDigest, nativeReceiptSchema, type NativePublicationBinding, type NativePublicationJournal, type NativePublicationPlan, type NativePublicationReceipt } from '../domain/native-publication'
+import { NativePublicationIndex } from '../data/native-publication-index'
+import { ScriptStagingStore, type ScriptStagingLease, type VerifyScriptStageStop } from '../data/script-staging-store'
 
 const log = logger.child('task-manager')
 
@@ -64,6 +67,7 @@ function cloneTask(task: Task): Task {
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
     ...(task.fileSaveIntents ? { fileSaveIntents: structuredClone(task.fileSaveIntents) } : {}),
+    ...(task.conversationFileDeliveries ? { conversationFileDeliveries: structuredClone(task.conversationFileDeliveries) } : {}),
     ...(task.externalFileReceipts ? { externalFileReceipts: structuredClone(task.externalFileReceipts) } : {}),
     files: [...task.files], logs: task.logs.map(log => ({ ...log })) }
 }
@@ -76,6 +80,8 @@ export class TaskManager {
   private readonly paths: ScopePath
   private readonly workspaceDirectories: WorkspaceDirectoryStore
   private readonly defaultWorkspaceSettings: DefaultWorkspaceSettingsStore
+  private readonly nativePublications: NativePublicationIndex
+  private readonly scriptStaging: ScriptStagingStore
   private currentWorkspaceNames: WorkspaceDirectoryNames | undefined
   private tasks = new Map<string, Task>()
   /** Cached from the existing durable archive markers, scoped to the current owner. */
@@ -104,10 +110,14 @@ export class TaskManager {
     private readonly checkpoints: ArrangementCheckpointStorePort = new ArrangementCheckpointStore(userDataDir),
     private readonly mediaArchive: Pick<MediaStore, 'isArchived'> = new MediaStore(userDataDir),
     private readonly generatedWorkspace?: Pick<import('../data/result-archive-store').ResultArchiveStore, 'prepareDefaultWorkspace'>,
+    private readonly nativeJournal?: NativePublicationJournal,
+    private readonly verifyScriptStageStop?: VerifyScriptStageStop,
   ) {
     this.paths = new ScopePath(userDataDir)
     this.workspaceDirectories = new WorkspaceDirectoryStore(userDataDir)
     this.defaultWorkspaceSettings = new DefaultWorkspaceSettingsStore(userDataDir)
+    this.nativePublications = new NativePublicationIndex(userDataDir)
+    this.scriptStaging = new ScriptStagingStore(userDataDir)
     this.notifier = notifier ?? silentTaskNotifier
     this.store = store
     this.runStore = runStore
@@ -183,9 +193,6 @@ export class TaskManager {
         recovered = true
       }
 
-      this.currentUser = scope
-      this.currentWorkspaceNames = workspaceNames ? { ...workspaceNames } : undefined
-      this.tasks = new Map(loadedTasks.map(task => [task.id, task]))
       this.persistenceDegraded = false
 
       for (const task of loadedTasks) {
@@ -243,6 +250,24 @@ export class TaskManager {
           log.warn('failed to persist recovered tasks', { cause: describeError(error) })
         }
       }
+
+      let nextTasks = new Map(loadedTasks.map(task => [task.id, task]))
+      if (!this.persistenceDegraded && generation === this.generation) {
+        nextTasks = await this.recoverNativePublications(scope, generation, nextTasks)
+      }
+      if (!this.persistenceDegraded && generation === this.generation && this.verifyScriptStageStop) {
+        try {
+          await this.scriptStaging.recover(scope, this.verifyScriptStageStop, () => {
+            if (generation !== this.generation) throw new TaskScopeError('Task scope changed during script staging recovery.')
+          })
+        } catch {
+          log.warn('script staging recovery unavailable')
+        }
+      }
+      if (generation !== this.generation) throw new TaskScopeError('Task scope changed during recovery.')
+      this.currentUser = scope
+      this.currentWorkspaceNames = workspaceNames ? { ...workspaceNames } : undefined
+      this.tasks = nextTasks
     })
     this.notifyTaskListUpdate()
   }
@@ -271,6 +296,32 @@ export class TaskManager {
     if (!scope) throw new TaskScopeError()
     const generation = this.generation
     return () => this.assertCurrentScope(scope, generation)
+  }
+
+  /** Allocates an isolated root for cleanup by this run only, without restart recovery. */
+  async allocateActiveScriptStaging(): Promise<{ root: string; assertActive: () => void }> {
+    const scope = this.currentUser
+    if (!scope) throw new TaskScopeError()
+    const assertActive = this.captureCurrentScopeAssertion()
+    const root = await this.scriptStaging.allocateActiveRoot(scope)
+    assertActive()
+    return { root, assertActive }
+  }
+
+  /** Only an internal backend with a trusted recovery verifier may create recoverable staging leases. */
+  async allocateScriptStaging(): Promise<ScriptStagingLease> {
+    if (!this.verifyScriptStageStop) throw new Error('Script staging recovery backend unavailable.')
+    const scope = this.currentUser
+    const assertActive = this.captureCurrentScopeAssertion()
+    if (!scope) throw new TaskScopeError()
+    const lease = await this.scriptStaging.allocate(scope)
+    assertActive()
+    return { ...lease, assertActive, async record(parent, root) {
+      assertActive()
+      const target = await lease.record(parent, root)
+      assertActive()
+      return target
+    } }
   }
 
   /** Bounded, scope-local inspection of current admissions and execution snapshots. */
@@ -631,18 +682,197 @@ export class TaskManager {
     this.notifyTaskUpdate(taskId)
   }
 
+  async beginNativeDelivery(taskId: string, runId: string, callId: string, signal: AbortSignal): Promise<void> {
+    if (!callId || callId.length > 256) throw new Error('Invalid native call ID.')
+    await this.commit(nextTasks => {
+      signal.throwIfAborted()
+      const task = nextTasks.get(taskId)
+      if (!task || task.activeRunId !== runId || task.scheduledOrigin || task.wechatOrigin) throw new Error('Inactive native delivery.')
+      const rows = task.conversationFileDeliveries ??= []
+      if (rows.some(row => row.runId === runId && row.callId === callId)) throw new Error('Duplicate native call ID.')
+      rows.push({ runId, callId, fileIndexes: [] })
+    }, this.generation)
+    this.notifyTaskUpdate(taskId)
+  }
+
+  /** Host only: seal the ordered output plan before publication, after the command has run. */
+  async prepareNativePublication(input: unknown, signal: AbortSignal): Promise<{ binding: NativePublicationBinding; assertActive: () => void }> {
+    const plan = nativePlanSchema.parse(input)
+    const generation = this.generation
+    const scope = await this.requireCurrentUser()
+    await this.commit(async tasks => {
+      signal.throwIfAborted()
+      const task = tasks.get(plan.taskId)
+      const row = task?.conversationFileDeliveries?.find(r => r.runId === plan.runId && r.callId === plan.callId)
+      if (!row || !task?.workDir || task.activeRunId !== plan.runId || task.scheduledOrigin || task.wechatOrigin ||
+        this.hiddenTaskIds.has(task.id) || scope.enterpriseId !== plan.enterpriseId || scope.memberId !== plan.memberId ||
+        task.ownerEnterpriseId !== plan.enterpriseId || task.ownerId !== plan.memberId || row.publication || row.fileIndexes.length) {
+        throw new Error('Invalid native publication binding.')
+      }
+      // An index-only record left by a failed task commit cannot authorize publication or recovery.
+      await this.nativePublications.prepare(scope, plan)
+      this.assertCurrentScope(scope, generation)
+      signal.throwIfAborted()
+      row.publication = { planDigest: nativePlanDigest(plan, task.workDir) }
+    }, generation)
+    const assertActive = () => {
+      signal.throwIfAborted()
+      this.assertCurrentScope(scope, generation)
+      const { task, publication } = this.nativePublicationBinding(scope, this.tasks.get(plan.taskId), plan)
+      if (task.activeRunId !== plan.runId || publication.receiptDigest) throw new Error('Inactive native publication.')
+    }
+    assertActive()
+    const { workspace, publication } = this.nativePublicationBinding(scope, this.tasks.get(plan.taskId), plan)
+    return { binding: { plan, workspace, planDigest: publication.planDigest }, assertActive }
+  }
+
+  /** Only the trusted host publisher may supply a verified terminal receipt. */
+  async recordNativePublicationReceipt(input: unknown): Promise<void> {
+    const receipt = nativeReceiptSchema.parse(input)
+    const generation = this.generation
+    const scope = await this.requireCurrentUser()
+    await this.serialize(async () => {
+      this.assertCurrentScope(scope, generation)
+      const { publication } = this.nativePublicationBinding(scope, this.tasks.get(receipt.plan.taskId), receipt.plan)
+      if (publication.receiptDigest) {
+        if (publication.receiptDigest !== nativeReceiptDigest(publication.planDigest, receipt.outcomes)) throw new Error('Native publication receipt changed.')
+        return
+      }
+      await this.nativePublications.seal(scope, receipt)
+      this.assertCurrentScope(scope, generation)
+    })
+  }
+
+  /** Caller must obtain a final receipt from the host journal, never from tool output or the renderer. */
+  async reconcileNativePublication(input: unknown): Promise<void> {
+    const receipt = nativeReceiptSchema.parse(input)
+    const generation = this.generation
+    const scope = await this.requireCurrentUser()
+    this.assertCurrentScope(scope, generation)
+    await this.recordNativePublicationReceipt(receipt)
+    let changed = false
+    await this.commit(tasks => {
+      changed = this.applyNativePublication(scope, tasks.get(receipt.plan.taskId), receipt)
+      if (!changed) return false
+    }, generation)
+    this.assertCurrentScope(scope, generation)
+    if (changed) this.notifyTaskUpdate(receipt.plan.taskId)
+    await this.acknowledgeNativePublications(scope, [receipt])
+  }
+
+  private nativePublicationBinding(scope: TaskOwnerScope, task: Task | undefined, plan: NativePublicationPlan) {
+    const row = task?.conversationFileDeliveries?.find(r => r.runId === plan.runId && r.callId === plan.callId)
+    const publication = row?.publication
+    if (!task?.workDir || !row || !publication || task.wechatOrigin || task.scheduledOrigin || this.hiddenTaskIds.has(task.id) ||
+      scope.enterpriseId !== plan.enterpriseId || scope.memberId !== plan.memberId ||
+      task.ownerEnterpriseId !== plan.enterpriseId || task.ownerId !== plan.memberId ||
+      publication.planDigest !== nativePlanDigest(plan, task.workDir)) throw new Error('Native publication does not match task binding.')
+    return { task, workspace: task.workDir, row, publication }
+  }
+
+  private applyNativePublication(scope: TaskOwnerScope, target: Task | undefined, { plan, outcomes }: NativePublicationReceipt): boolean {
+    const { task, workspace, row, publication } = this.nativePublicationBinding(scope, target, plan)
+    const digest = nativeReceiptDigest(publication.planDigest, outcomes)
+    if (publication.receiptDigest) {
+      if (publication.receiptDigest !== digest) throw new Error('Native publication receipt changed.')
+      return false
+    }
+    if (row.fileIndexes.length) throw new Error('Unexpected entries in pending native publication.')
+    // An alias may have been retargeted after publication. Compare recorded spellings, not today's filesystem.
+    const indexes = new Map<string, number>()
+    for (const [i, file] of task.files.entries()) {
+      const key = resolve(workspace, file)
+      if (file && !indexes.has(key)) indexes.set(key, i)
+    }
+    for (const [position, status] of outcomes.entries()) {
+      if (status !== 'installed') continue
+      const path = plan.paths[position]!
+      const key = resolve(workspace, path)
+      let index = indexes.get(key)
+      if (index === undefined) { index = task.files.length; task.files.push(path); indexes.set(key, index) }
+      if (!row.fileIndexes.includes(index)) row.fileIndexes.push(index)
+    }
+    publication.receiptDigest = digest
+    return true
+  }
+
+  private async recoverNativePublications(scope: TaskOwnerScope, generation: number, tasks: Map<string, Task>): Promise<Map<string, Task>> {
+    try {
+      const entries = await this.nativePublications.recoverable(scope)
+      if (!entries.length || generation !== this.generation) return tasks
+      const next = cloneTasks(tasks)
+      const settled: NativePublicationReceipt[] = []
+      const signal = AbortSignal.timeout(5_000)
+      let changed = false
+      for (const entry of entries) {
+        if (generation !== this.generation) return tasks
+        try {
+          const { plan } = entry
+          let outcomes = entry.outcomes
+          if (!outcomes) {
+            if (!this.nativeJournal || signal.aborted) continue
+            const { workspace, publication } = this.nativePublicationBinding(scope, next.get(plan.taskId), plan)
+            if (publication.receiptDigest) continue
+            const proof = await this.nativeJournal.readTerminal({ plan: structuredClone(plan), workspace, planDigest: publication.planDigest }, signal)
+            if (generation !== this.generation) return tasks
+            if (signal.aborted || proof == null) continue
+            const verified = nativeJournalProofSchema.parse(proof)
+            if (verified.planDigest !== publication.planDigest || verified.outcomes.length !== plan.paths.length) {
+              throw new Error('Native journal proof does not match task binding.')
+            }
+            outcomes = verified.outcomes
+            await this.nativePublications.seal(scope, { plan, outcomes })
+            if (generation !== this.generation) return tasks
+          }
+          const receipt = { plan, outcomes }
+          changed = this.applyNativePublication(scope, next.get(receipt.plan.taskId), receipt) || changed
+          settled.push(receipt)
+        } catch {
+          log.warn('skipped unmatched native publication receipt')
+        }
+      }
+      if (generation !== this.generation) return tasks
+      if (changed) await this.store.save(scope, Array.from(next.values()))
+      if (generation === this.generation) await this.acknowledgeNativePublications(scope, settled)
+      return next
+    } catch {
+      // Do not print malformed JSON or paths, and do not discard the pending index.
+      log.warn('native publication recovery unavailable')
+      return tasks
+    }
+  }
+
+  private async acknowledgeNativePublications(scope: TaskOwnerScope, receipts: readonly NativePublicationReceipt[]): Promise<void> {
+    try { await this.nativePublications.acknowledge(scope, receipts) }
+    catch { log.warn('failed to acknowledge native publication receipts') }
+  }
+
   async addTaskFile(taskId: string, filePath: string, beforeSave?: (task: Readonly<Task>, path: string, index: number) => Promise<import('../../src/shared/result-files').ResultSaveIntent | undefined>,
-    managed?: { runId: string; signal: AbortSignal; external?: import('../../src/shared/result-files').ExternalResultReceipt }): Promise<void> {
+    managed?: { runId: string; signal: AbortSignal; callId?: string; external?: import('../../src/shared/result-files').ExternalResultReceipt }): Promise<void> {
     let changed = false
     const generation = managed ? this.generation : undefined
     await this.commit(async nextTasks => {
       const nextTask = nextTasks.get(taskId)
       // C9：去重判断必须与写入同处一个闭包，否则并发两次同名文件都会被追加。
       if (!nextTask) return
-      if (managed && nextTask.activeRunId !== managed.runId) return
+      if (managed && nextTask.activeRunId !== managed.runId) {
+        if (managed.callId) throw new Error('Inactive native delivery.')
+        return
+      }
       const index = await findTaskFileIndex(nextTask.workDir, nextTask.files, filePath)
       const path = index < 0 ? filePath : nextTask.files[index]!
       managed?.signal.throwIfAborted()
+      if (managed && !nextTask.scheduledOrigin && !nextTask.wechatOrigin) {
+        const rows = nextTask.conversationFileDeliveries ??= []
+        let row = rows.find(item => item.runId === managed.runId && item.callId === managed.callId)
+        if (row?.publication) throw new Error('Bound native publication requires a final receipt.')
+        if (!row) {
+          if (managed.callId !== undefined) throw new Error('Native call was not started.')
+          rows.push(row = { runId: managed.runId, fileIndexes: [] })
+        }
+        const position = index < 0 ? nextTask.files.length : index
+        if (!row.fileIndexes.includes(position)) { row.fileIndexes.push(position); changed = true }
+      }
       if (managed?.external) {
         nextTask.externalFileReceipts = { ...nextTask.externalFileReceipts, [path]: managed.external }
         changed = true
@@ -874,7 +1104,7 @@ export class TaskManager {
     }
   }
 
-  private async commit(mutate: (nextTasks: Map<string, Task>) => void | Promise<void>, expectedGeneration?: number): Promise<void> {
+  private async commit(mutate: (nextTasks: Map<string, Task>) => void | false | Promise<void | false>, expectedGeneration?: number): Promise<void> {
     const scope = await this.requireCurrentUser()
     const generation = this.generation
     if (expectedGeneration !== undefined) this.assertCurrentScope(scope, expectedGeneration)
@@ -891,7 +1121,7 @@ export class TaskManager {
       }
       if (this.persistenceDegraded) throw new TaskPersistenceError('Task history needs recovery before it can be changed.')
       const nextTasks = cloneTasks(this.tasks)
-      await mutate(nextTasks)
+      if (await mutate(nextTasks) === false) return
       if (this.generation !== generation) return
       for (const [id, task] of nextTasks) {
         const previous = this.tasks.get(id)

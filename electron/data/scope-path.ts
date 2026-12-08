@@ -7,6 +7,8 @@
  * <userData>/
  * ├── task-data/v3/<ent>/<mem>/
  * │   ├── tasks.json                      任务快照（TaskStore）
+ * │   ├── native-publications.json        待恢复的发布批次索引
+ * │   ├── native-publication-control/v1/<batchId>.json  宿主确认的终态
  * │   └── tasks/<taskId>/
  * │       ├── runs/<runId>.json           run 记录
  * │       ├── events.jsonl                事件日志（按 task 一个文件）
@@ -122,11 +124,13 @@ export interface ConversationSessionPaths {
 export class ScopePath {
   private readonly taskDataRoot: string
   private readonly browserProfileRoot: string
+  private readonly scriptStorageRoot: string
   private readonly workspaceRoot: string
 
   constructor(userDataDir: string) {
     this.taskDataRoot = join(userDataDir, 'task-data', 'v3')
     this.browserProfileRoot = join(userDataDir, 'browser-profiles-v1')
+    this.scriptStorageRoot = join(userDataDir, 'script-staging', 'v1')
     this.workspaceRoot = join(userDataDir, 'task-workspaces', 'v1')
   }
 
@@ -155,9 +159,22 @@ export class ScopePath {
     return join(this.browserProfileRoot, key)
   }
 
+  scriptStagingScopeDir(scope: TaskOwnerScope): string {
+    return join(this.scriptStorageRoot, createHash('sha256').update(this.scopeKey(scope)).digest('hex'))
+  }
+
   /** 任务快照文件。 */
   taskSnapshotFile(scope: TaskOwnerScope): string {
     return join(this.ownerRoot(scope), 'tasks.json')
+  }
+
+  nativePublicationIndexFile(scope: TaskOwnerScope): string {
+    return join(this.ownerRoot(scope), 'native-publications.json')
+  }
+
+  nativePublicationTerminalFile(scope: TaskOwnerScope, batchId: string): string {
+    assertSafeId(batchId, 'batchId')
+    return join(this.ownerRoot(scope), 'native-publication-control', 'v1', `${batchId.toLowerCase()}.json`)
   }
 
   /** 所有任务目录的父目录。崩溃恢复要遍历它。 */

@@ -5,10 +5,11 @@ import { test } from 'node:test'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
 import { FeedbackController } from '../shared/feedback-controller'
-import { OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, toolApprovalTimeoutMs } from '../shared/tool-approval'
+import { NATIVE_FIXTURE_EXTERNAL_WRITE, OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
-import { RUN_PYTHON_TOOL } from '../shared/python-tool'
+import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../shared/python-tool'
+import type { TaskExecutionEvent, ToolAuthorizationRequest } from '../shared/types'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 import { MEDIA_QUOTE_CONFIRMATION } from '../shared/media-quote-confirmation'
 import type { ToolApprovalDialog } from './ToolApprovalDialog'
@@ -80,6 +81,114 @@ test('Python asks for specific consent and shows its purpose without showing sou
     assert.doesNotMatch(dialog?.message ?? '', /PRIVATE_SOURCE/)
     assert.deepEqual(ui.decisions, [])
   } finally { ui.cleanup() }
+})
+
+test('managed text approval shows the exact target and contents, and can be refused', async () => {
+  const path = 'C:/outside/report.txt'
+  const ui = mount('file_edit_once', { path, before: 'old\ntext', after: 'new\ntext' })
+  try {
+    const dialog = ui.feedback.getSnapshot()!
+    assert.equal(dialog.title, '允许修改文件？')
+    assert.equal(dialog.cancelLabel, '拒绝')
+    assert.equal(dialog.actionLabel, '仅允许本次')
+    assert.deepEqual(dialog.review?.facts, [{ label: '目标文件', value: path }])
+    assert.deepEqual(dialog.review?.sections.map(section => section.text), ['old\ntext', 'new\ntext'])
+    ui.feedback.dismiss(dialog.id)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(ui.decisions, [false])
+  } finally { ui.cleanup() }
+})
+
+test('managed creation, save as and original replacement each show their own scope', async () => {
+  const path = 'C:/outside/report.txt'
+  const backup = 'C:/outside/backup.txt'
+  const cases = [
+    { tool: 'file_edit_once', input: { path, before: null, after: '' }, title: '允许新建文件？', action: '仅允许本次', evidence: '文件尚不存在' },
+    { tool: 'file_edit_once', input: { path, before: null, newFileBytes: 64 }, title: '允许新建文件？', action: '仅允许本次', evidence: '64' },
+    { tool: 'file_save_as', input: { path }, title: '允许保存到指定位置？', action: '保存到此处', evidence: '仅允许本次保存' },
+    { tool: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: { path, backup, purpose: '修订标题', beforeBytes: 100, afterBytes: 120 },
+      title: '允许替换本地原件？', action: '备份并替换', evidence: backup },
+  ]
+  for (const entry of cases) {
+    const ui = mount(entry.tool, entry.input)
+    try {
+      const dialog = ui.feedback.getSnapshot()!
+      assert.equal(dialog.title, entry.title)
+      assert.equal(dialog.actionLabel, entry.action)
+      const details = dialog.message + JSON.stringify(dialog.review ?? null)
+      assert.ok(details.includes(path) && details.includes(entry.evidence))
+      await ui.feedback.accept(dialog.id)
+      await new Promise<void>(resolve => setImmediate(resolve))
+      assert.deepEqual(ui.decisions, [true])
+    } finally { ui.cleanup() }
+  }
+})
+
+test('invalid or expired write approval is denied without displaying a prompt', () => {
+  const fixtures = [mount('file_edit_once', { path: 'file.txt', after: 'new' }),
+    mount('file_save_as', { path: 'file.txt\nmisleading' }), mount(ORIGINAL_DOCUMENT_REPLACE_TOOL, { path: 'file.docx' }),
+    mount('file_save_as', { path: 'file.txt' }, Date.now() - 1)]
+  for (const ui of fixtures) {
+    try { assert.equal(ui.feedback.getSnapshot(), null); assert.deepEqual(ui.decisions, [false]) }
+    finally { ui.cleanup() }
+  }
+})
+
+test('host cancellation closes only its file dialog and does not send another decision', async () => {
+  const ui = mount('file_save_as', { path: 'file.txt' })
+  const request: ToolAuthorizationRequest = { requestId: 'request', taskId: 'task', runId: 'run', subscriptionId: 'sub', toolName: 'file_save_as', input: {}, timestamp: 1 }
+  const event: TaskExecutionEvent = { type: 'approval_resolved', taskId: 'task', runId: 'run', subscriptionId: 'sub', occurredAt: 2, sequence: 1,
+    data: { requestId: 'request', approved: false, reason: 'run_cancelled' } }
+  const adjacent = [{ ...request, taskId: 'other' }, { ...request, runId: 'other' }, { ...request, requestId: 'other' }]
+  try {
+    assert.deepEqual(removeResolvedFileApproval([request, ...adjacent], event), adjacent)
+    assert.ok(ui.feedback.getSnapshot())
+  } finally { ui.cleanup() }
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(ui.feedback.getSnapshot(), null)
+  assert.deepEqual(ui.decisions, [])
+})
+
+test('workspace-external replacement displays the full fixed target and grants only this call', async () => {
+  const target = 'D:\\测试资料\\' + '长目录'.repeat(90) + '\\sample.bin'
+  const ui = mount(NATIVE_FIXTURE_EXTERNAL_WRITE, { operation: 'replace-existing', target }, undefined, undefined, { registeredTool: true })
+  try {
+    const dialog = ui.feedback.getSnapshot()!
+    assert.equal(dialog.title, '允许替换工作区外的文件？')
+    assert.ok(dialog.message.includes(target))
+    assert.match(dialog.message, /不扩大脚本的文件访问权限/)
+    assert.equal(dialog.cancelLabel, '拒绝')
+    assert.equal(dialog.actionLabel, '仅允许本次')
+    assert.deepEqual(ui.decisions, [])
+    await ui.feedback.accept(dialog.id)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.deepEqual(ui.decisions, [true])
+  } finally { ui.cleanup() }
+})
+
+test('workspace-external replacement rejects unregistered, malformed and expired requests', () => {
+  const valid = { operation: 'replace-existing', target: 'C:\\fixture\\sample.bin' }
+  const fixtures = [mount(NATIVE_FIXTURE_EXTERNAL_WRITE, valid),
+    mount(NATIVE_FIXTURE_EXTERNAL_WRITE, { ...valid, target: 'sample.bin' }, undefined, undefined, { registeredTool: true }),
+    mount(NATIVE_FIXTURE_EXTERNAL_WRITE, { ...valid, target: valid.target + '\n偽装' }, undefined, undefined, { registeredTool: true }),
+    mount(NATIVE_FIXTURE_EXTERNAL_WRITE, { ...valid, code: 'not allowed' }, undefined, undefined, { registeredTool: true }),
+    mount(NATIVE_FIXTURE_EXTERNAL_WRITE, valid, Date.now() - 1, undefined, { registeredTool: true })]
+  try {
+    for (const ui of fixtures) {
+      assert.equal(ui.feedback.getSnapshot(), null)
+      assert.deepEqual(ui.decisions, [false])
+    }
+  } finally { for (const ui of fixtures) ui.cleanup() }
+})
+
+test('host settlement drops only the matching external replacement request', () => {
+  const timestamp = Date.now()
+  const request = { requestId: 'one', taskId: 'task', runId: 'run', subscriptionId: 'employee',
+    toolName: NATIVE_FIXTURE_EXTERNAL_WRITE, input: {}, timestamp }
+  const other = { ...request, requestId: 'two' }
+  const event = { ...request, sequence: 2, occurredAt: timestamp, type: 'approval_resolved', data: { requestId: 'one', approved: false } }
+  assert.deepEqual(removeResolvedNativeFixtureApproval([request, other], { ...event, runId: 'old' }), [request, other])
+  assert.deepEqual(removeResolvedNativeFixtureApproval([request, other], event), [other])
 })
 
 test('schedule approvals show the exact time change or deletion consequences before committing', async () => {

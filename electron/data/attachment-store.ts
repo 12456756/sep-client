@@ -18,6 +18,8 @@ import { assertAttachmentFolderEntry, sameAttachmentFile, type AttachmentFolderE
 
 const MIME: Record<string, string> = { txt: 'text/plain', md: 'text/markdown', csv: 'text/csv', json: 'application/json', pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }
 
+type InMemoryAttachment = { bytes: Uint8Array; displayName: string }
+
 export interface AttachmentStorePort {
   copyTaskInputs?(scope: TaskOwnerScope, sourceTaskId: string, taskId: string, snapshot: InputSnapshotRef): Promise<InputSnapshotRef>
   begin(scope: TaskOwnerScope, target: AttachmentImportTarget, now?: number): Promise<AttachmentImportSession>
@@ -26,6 +28,7 @@ export interface AttachmentStorePort {
   importPath(scope: TaskOwnerScope, sessionId: string, path: string, source: AttachmentView['importSource'], displayName?: string, entry?: AttachmentFolderEntry): Promise<AttachmentView>
   checkImportSpace?(scope: TaskOwnerScope, sessionId: string, bytes: number): Promise<void>
   importBytes(scope: TaskOwnerScope, sessionId: string, bytes: Uint8Array, displayName: string, mediaType: string, source?: AttachmentView['importSource']): Promise<AttachmentView>
+  importFileBatch(scope: TaskOwnerScope, sessionId: string, files: readonly InMemoryAttachment[], validate: () => void): Promise<AttachmentImportSession>
   remove(scope: TaskOwnerScope, sessionId: string, attachmentId: string, expectedRevision?: number): Promise<AttachmentImportSession>
   cancel(scope: TaskOwnerScope, sessionId: string): Promise<boolean>
   read(scope: TaskOwnerScope, sessionId: string, attachmentId: string): Promise<Buffer>
@@ -136,32 +139,62 @@ export class AttachmentStore implements AttachmentStorePort {
   }
 
   private async importBuffer(scope: TaskOwnerScope, sessionId: string, bytes: Buffer, displayName: string, mediaType: string, source: AttachmentView['importSource']): Promise<AttachmentView> {
-    mediaType = verifiedMediaType(bytes, mediaType)
+    const { attachments } = await this.commitImport(scope, sessionId, [{ bytes, displayName, mediaType }], source)
+    return attachments.at(-1)!
+  }
+
+  importFileBatch(scope: TaskOwnerScope, sessionId: string, files: readonly InMemoryAttachment[], validate: () => void): Promise<AttachmentImportSession> {
+    return this.commitImport(scope, sessionId, files.map(file => ({ ...file, mediaType: mimeFor(file.displayName) })), 'picker', validate)
+  }
+
+  private async commitImport(scope: TaskOwnerScope, sessionId: string, files: readonly (InMemoryAttachment & { mediaType: string })[], source: AttachmentView['importSource'], validate?: () => void): Promise<AttachmentImportSession> {
     return this.writes.run(this.paths.scopeKey(scope), async () => {
+      validate?.()
       const session = await this.get(scope, sessionId)
       if (!session || session.status !== 'open' || session.expiresAt <= Date.now()) throw new Error('ATTACHMENT_SESSION_EXPIRED')
-      if (session.attachments.length >= attachmentImportLimits.maxFiles || session.attachments.reduce((n, item) => n + item.byteLength, 0) + bytes.length > attachmentImportLimits.maxTotalBytes) throw new Error('ATTACHMENT_TOTAL_TOO_LARGE')
-      const attachmentId = `att-${randomUUID()}`
-      const hash = createHash('sha256').update(bytes).digest('hex')
-      let extraction: AttachmentExtraction | undefined
-      if (isAttachmentAudioVideo(mediaType)) extraction = { status: 'not-required', text: '', warnings: [] }
-      else if (this.extractor) {
-        try { extraction = await this.extractor(mediaType, bytes) } catch { extraction = { status: 'failed', text: '', warnings: ['提取失败'] } }
+      if (!files.length || files.some(file => !file.bytes.byteLength)) throw new Error('ATTACHMENT_EMPTY')
+      if (files.some(file => file.bytes.byteLength > attachmentImportLimits.maxFileBytes)) throw new Error('ATTACHMENT_TOO_LARGE')
+      const total = files.reduce((sum, file) => sum + file.bytes.byteLength, 0)
+      if (session.attachments.length + files.length > attachmentImportLimits.maxFiles || session.attachments.reduce((n, item) => n + item.byteLength, total) > attachmentImportLimits.maxTotalBytes) throw new Error('ATTACHMENT_TOTAL_TOO_LARGE')
+      if (validate) await this.checkImportSpace(scope, sessionId, total)
+      const verified = files.map(file => ({ ...file, mediaType: verifiedMediaType(file.bytes, file.mediaType) }))
+      const staged: string[] = []
+      try {
+        for (const { bytes, displayName, mediaType } of verified) {
+          validate?.()
+          const attachmentId = `att-${randomUUID()}`
+          const sha256 = createHash('sha256').update(bytes).digest('hex')
+          let extraction: AttachmentExtraction | undefined
+          if (isAttachmentAudioVideo(mediaType)) extraction = { status: 'not-required', text: '', warnings: [] }
+          else if (this.extractor) {
+            try { extraction = await this.extractor(mediaType, bytes) } catch { extraction = { status: 'failed', text: '', warnings: ['提取失败'] } }
+          }
+          validate?.()
+          const image = mediaType.startsWith('image/') ? inspectMediaImage(bytes, attachmentImportLimits.maxFileBytes) : undefined
+          const item: AttachmentView = { attachmentId, displayName: displayName.slice(0, 255) || 'attachment', mediaType: mediaType.slice(0, 128) || 'application/octet-stream', byteLength: bytes.length, sha256, importSource: source, extractionStatus: extraction?.status ?? 'pending', warnings: extraction?.warnings ?? [], width: image?.width, height: image?.height }
+          const target = this.paths.attachmentBlobFile(scope, sessionId, attachmentId)
+          await mkdir(dirname(target), { recursive: true })
+          staged.push(target)
+          await writeFile(target, bytes, { flag: 'wx', mode: 0o600 })
+          if (extraction) {
+            const bounded = { ...extraction, text: extraction.text.slice(0, 100000), warnings: extraction.warnings.slice(0, 32) }
+            const extractionPath = this.paths.attachmentExtractionFile(scope, sessionId, attachmentId)
+            staged.push(extractionPath)
+            await writeJsonAtomic(extractionPath, bounded, { backup: false })
+            item.extractionSummary = bounded.text.slice(0, 2000)
+          }
+          session.attachments.push(item)
+        }
+        validate?.()
+        if (session.expiresAt <= Date.now()) throw new Error('ATTACHMENT_SESSION_EXPIRED')
+        session.revision += 1
+        await this.saveUnlocked(scope, session)
+        return clone(session)
+      } catch (error) {
+        await Promise.allSettled(staged.map(path => rm(path, { force: true })))
+        if (['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('ATTACHMENT_DISK_FULL')
+        throw error
       }
-      const image = mediaType.startsWith('image/') ? inspectMediaImage(bytes, attachmentImportLimits.maxFileBytes) : undefined
-      const item: AttachmentView = { attachmentId, displayName: displayName.slice(0, 255) || 'attachment', mediaType: mediaType.slice(0, 128) || 'application/octet-stream', byteLength: bytes.length, sha256: hash, importSource: source, extractionStatus: extraction?.status ?? 'pending', warnings: extraction?.warnings ?? [], width: image?.width, height: image?.height }
-      const target = this.paths.attachmentBlobFile(scope, sessionId, attachmentId)
-      await mkdir(target.replace(/[/\\][^/\\]+$/, ''), { recursive: true })
-      await writeFile(target, bytes, { flag: 'wx', mode: 0o600 })
-      if (extraction) {
-        const bounded = { ...extraction, text: extraction.text.slice(0, 100000), warnings: extraction.warnings.slice(0, 32) }
-        await writeJsonAtomic(this.paths.attachmentExtractionFile(scope, sessionId, attachmentId), bounded)
-        item.extractionSummary = bounded.text.slice(0, 2000)
-      }
-      session.attachments.push(item)
-      session.revision += 1
-      await this.saveUnlocked(scope, session)
-      return clone(item)
     })
   }
 

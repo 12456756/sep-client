@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { dialog } from 'electron'
 import { z } from 'zod'
 import { attachmentImportLimits, attachmentImportTargetSchema, attachmentPreviewRequestSchema, pastedAttachmentFolderPath } from '../../../src/shared/attachment-contracts'
+import { wechatShareActionSchema, wechatShareFinishInputSchema, wechatShareOwnerSchema, wechatSharePreviewInputSchema } from '../../../src/shared/attachment-contracts'
 import { AppError } from '../../errors/app-error'
 import { INVOKE_CHANNELS } from '../channels'
 import { route } from '../router'
@@ -13,6 +14,17 @@ const localPaths = z.array(z.string().min(1).max(4096)).min(1).max(attachmentImp
 const trusted = { trustedMainFrame: true }
 
 export const attachmentRoutes = [
+  route(INVOKE_CHANNELS.WECHAT_SHARE_STATE, wechatShareOwnerSchema, (ctx, input) => ({ success: true, data: ctx.attachments.wechatShares.state(input) }), trusted),
+  route(INVOKE_CHANNELS.WECHAT_SHARE_OPEN, wechatSharePreviewInputSchema, async (ctx, input) => ({ success: true, data: await ctx.attachments.openWechatShare(input) }), trusted),
+  route(INVOKE_CHANNELS.WECHAT_SHARE_DISMISS, wechatShareActionSchema, (ctx, input) => {
+    ctx.attachments.wechatShares.take(input, input.shareId)
+    return { success: true }
+  }, trusted),
+  route(INVOKE_CHANNELS.WECHAT_SHARE_FINISH, wechatShareFinishInputSchema, async (ctx, input) => {
+    if (input.add) return { success: true, data: await ctx.attachments.confirmWechatShare(input) }
+    ctx.attachments.cancelWechatSharePreview(input, input.sessionId, input.previewId)
+    return { success: true }
+  }, trusted),
   route(INVOKE_CHANNELS.ATTACHMENT_BEGIN, z.object({ target: attachmentImportTargetSchema, idempotencyKey: id.optional() }).strict(), async (ctx, input) => {
     if (input.target.kind === 'draft' || input.target.kind === 'draft-node') {
       const draft = await ctx.arrangements.getDraft(input.target.draftId)

@@ -253,6 +253,19 @@ const electronAPI = {
   retryPersonalSkillUpload: (input: { capabilityId: string; idempotencyKey: string }) => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_LIBRARY_RETRY, input),
   deleteLocalSkillCopy: (input: { capabilityId: string; idempotencyKey: string }) => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_LIBRARY_DELETE_LOCAL, input),
   beginAttachmentImport: input => ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_BEGIN, input),
+  getWechatShareState: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_STATE, input),
+  onWechatShareAvailable: callback => {
+    const handler = () => callback();
+    ipcRenderer.on(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE, handler);
+    return () => ipcRenderer.removeListener(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE, handler);
+  },
+  openWechatShare: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_OPEN, input),
+  dismissWechatShare: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_DISMISS, input),
+  finishWechatShare: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_FINISH, input),
+  getWindowsWechatShareStatus: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS),
+  enableWindowsWechatShare: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE),
+  disableWindowsWechatShare: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE),
+  openWindowsWechatShareCertificate: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE),
   selectAttachments: input => ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_SELECT, input),
   previewAttachmentFolder: ({ sessionId, composerId, pasteId }) => {
     const target = pasteTargets.get(composerId);

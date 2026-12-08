@@ -16,6 +16,12 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 流水线在 macOS runner 构建 macOS ARM64/x64 DMG 与 ZIP，在 Windows runner 构建 Windows x64 NSIS EXE；Ubuntu runner 汇总并强制校验 10 个安装包及 blockmap。打包平台、缓存与完整性检查保持不变。
 
+### Windows 微信分享内测组件
+
+常规构建不附带微信分享组件。需要内测时，在 Windows x64 打包进程中设置 `SEP_WINDOWS_SHARE_TARGET_DIR`，指向存放 `YuanjiAI.ShareTarget.msix` 和可选 `YuanjiAI.ShareTarget.cer` 的外部绝对目录。MSIX 必须单独以 SHA-256 签名，清单 Publisher、包身份和签名者须匹配；客户端 EXE 签名不代替此步骤。自签内测包须随附匹配的 DER 公钥证书，不能随包提供私钥。当前分发钩子只接受 `scripts/windows-share-target/AppxManifest.xml` 的内测身份；正式签名时需要同步更新清单和身份检查，并验签确认。打包失败不要改用未签名 MSIX。
+
+NSIS 安装时只复制资源。用户登录后从「设置 → 微信分享」明确确认才安装或更新。内测证书由管理员核验后手动加入「本地计算机 → 受信任的人」，不要加入根证书存储。客户端不会导入证书，未确认证书不影响主客户端的其他功能。「关闭入口」会移除分享组件，不删除证书。覆盖升级保留原入口，用户可从设置更新组件；常规当前用户卸载仅尝试清理指向本安装路径的分享协议及其内测包。管理员要撤回内测信任时应独立按证书指纹操作。
+
 ### 本地音视频组件
 
 Windows x64、macOS Intel 与 Apple Silicon 安装包内置 FFmpeg 和 FFprobe，不要求用户安装 Python、Homebrew 或系统 FFmpeg。发布流程按 `resources/local-media/source.json` 固定 FFmpeg 和 MP3 编码库 LAME 的源码及校验值，安装包随附对应源码、许可证及构建脚本。macOS 使用系统 VideoToolbox 编码 H.264，在两个架构的 runner 上分别构建，并在签名后检查应用内可执行文件的架构、签名及媒体处理结果。Windows 发布也使用随包二进制测试；两端均覆盖批量转码、体积上限、抽帧、网格、GIF 和三种音频导出。

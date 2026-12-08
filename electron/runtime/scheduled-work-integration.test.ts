@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { TaskManager } from './task-manager'
 import { TaskRuntime } from './task-runtime'
@@ -22,6 +22,105 @@ import { effectivePermissionPolicy, type WorkPlan } from '../domain/arrangement-
 import { AppError } from '../errors/app-error'
 import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { WECHAT_SEND_TOOL } from '../../src/shared/wechat-connector'
+import { bindScheduledScriptBackends } from './conversation-script-runtime'
+import { runScheduledNativeFixture } from './scheduled-native-fixture'
+import type { PiTaskWorkerContext } from '../pi/sdk/pi-task-worker'
+
+test('native scheduled scripts require a matching host grant and expire with the node', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-schedule-native-')))
+  const data = join(root, 'data'), runs = new TaskRunStore(data), tasks = new TaskManager(data, null, undefined, runs)
+  const workPlans = new WorkPlanStore(data)
+  const scope = { memberId: 'm', enterpriseId: 'e' }
+  const origin = { definitionId: 'a'.repeat(64), occurrenceId: 'b'.repeat(64) }
+  const employee = { subscriptionId: 'sub', modelId: 'model', gatewayUrl: 'http://gateway.invalid' }
+  const cases = ['unmarked', 'other-task', 'other-revision', 'other-owner', 'paths', 'local-only', 'allowed', 'full-local', 'unconfirmed-full-local', 'reap-unknown'] as const
+  const grants = await Promise.all(cases.map(async (name, index) => {
+    const workspace = join(root, name)
+    await mkdir(workspace)
+    return { name, workspace, planHash: `${origin.occurrenceId}:${index + 1}` }
+  }))
+  await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (const grant of grants) {
+    const task = await tasks.createTask('Synthetic report', 'Build report', grant.workspace, 'sub', { id: `test-${grant.name}`, origin })
+    const fullLocal = grant.name === 'full-local' || grant.name === 'unconfirmed-full-local'
+    const explicitlyGranted = grant.name === 'full-local'
+    await workPlans.save(scope, { id: task.id, schemaVersion: 2, owner: scope, sourceDraftId: 'draft', sourceDraftRevision: 1,
+      title: task.title, goal: task.prompt, mode: 'auto', conversation: null, confirmedInputs: [], createdAt: 1,
+      planHash: grant.planHash, workspace: { mode: 'shared', path: grant.workspace },
+      scheduledOrigin: { ...origin, ...(grant.name === 'local-only' ? { localOnly: true } : {}), ...(explicitlyGranted ? { fullFileAccess: true as const } : {}) },
+      nodes: [{ id: 'node', subscriptionId: 'sub', modelId: 'model', title: 'Report', objective: 'Report', instruction: 'Create report',
+        expectedOutput: 'File', dependsOn: [], skillIds: [], deliverables: [{ id: 'report', name: 'Report', format: 'md', path: 'report.md',
+          contentOutline: ['Result'], acceptanceCriteria: ['Result'] }] }],
+      permissions: { ...effectivePermissionPolicy({ preset: fullLocal ? 'full-local' : 'workspace-edit' }), deniedPaths: grant.name === 'paths' ? ['private'] : [] } })
+    let context: PiTaskWorkerContext | undefined
+    const engines: string[] = []
+    const backends = bindScheduledScriptBackends(tasks, async (engine, _code, layout, _assert, _signal, access) => {
+      engines.push(engine)
+      assert.equal(access, explicitlyGranted ? 'full-local' : 'staged')
+      if (grant.name === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Fixture could not confirm stop') }
+      await writeFile(join(layout.outputs, 'result.txt'), engine)
+      return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
+    })
+    const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans,
+      getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() {}, resolveEmployee: () => employee,
+      authorizeScheduledEmployee: async () => employee,
+      scheduledScriptBackends: backends,
+      createWorker: options => ({ async run() {
+        context = options.context
+        if (grant.name === 'allowed' || grant.name === 'full-local' || grant.name === 'reap-unknown') {
+          assert.ok(context.executePython && context.executePowerShell && context.scriptLifetime)
+          if (grant.name === 'reap-unknown') {
+            const collect = async () => assert.fail('A process with unknown exit status collected outputs')
+            await assert.rejects(context.executePython('', 'fixture', undefined, { visitOutputs: collect }), /Fixture could not confirm stop/)
+            await assert.rejects(context.executePowerShell('', 'fixture'), /Could not confirm/)
+          } else {
+            for (const [engine, execute] of [['python', context.executePython], ['powershell', context.executePowerShell]] as const) {
+              await execute('', 'fixture', undefined, { visitOutputs: async out => assert.equal(await readFile(join(out, 'result.txt'), 'utf8'), engine) })
+            }
+          }
+        } else {
+          assert.equal(context.executePython, undefined)
+          assert.equal(context.executePowerShell, undefined)
+          assert.equal(context.scriptLifetime, undefined)
+          if (grant.name === 'local-only') assert.equal(context.disablePython, true)
+        }
+        await writeFile(join(grant.workspace, 'report.md'), 'Synthetic result')
+        await options.onResponseSettled?.({ text: JSON.stringify({ nodeId: 'node', summary: 'Ready', finalDeliverables: [{ id: 'report', path: 'report.md' }] }), stopReason: 'stop' })
+      }, async abort() {}, async dispose() {} }),
+    })
+    try {
+      await runtime.executeTask(task.id, { beforeAdmission() {}, scheduledNativeAdmission: grant.name === 'unmarked' || grant.name === 'unconfirmed-full-local' ? undefined : {
+        owner: grant.name === 'other-owner' ? { ...scope, memberId: 'other' } : scope,
+        planHash: grant.name === 'other-revision' ? `${origin.occurrenceId}:99` : grant.planHash,
+        taskId: grant.name === 'other-task' ? 'unrelated' : task.id,
+      } })
+      const deadline = Date.now() + 10_000
+      while ((await tasks.getTask(task.id))?.activeRunId && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15))
+      const settled = await tasks.getTask(task.id)
+      assert.equal(settled?.activeRunId, null)
+      assert.equal(settled?.status, grant.name === 'reap-unknown' ? 'paused' : 'completed', settled?.error ?? grant.name)
+      assert.deepEqual(engines, grant.name === 'allowed' || grant.name === 'full-local' ? ['python', 'powershell'] : grant.name === 'reap-unknown' ? ['python'] : [])
+      if (grant.name === 'allowed' || grant.name === 'full-local') {
+        assert.ok(context?.scriptLifetime?.signal.aborted)
+        await assert.rejects(context!.executePython!('', 'fixture'))
+      }
+    } finally { await runtime.stopAll() }
+  }
+})
+
+test('a one-time scheduled occurrence supplies the exact host grant and is not dispatched twice', async t => {
+  const fixture = process.env.CSEP_TEST_SCHEDULED_NATIVE_FIXTURE
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-native-occurrence-')))
+  if (!fixture) t.after(() => rm(root, { recursive: true, force: true }))
+  if (fixture) {
+    assert.ok(isAbsolute(fixture) && process.platform === 'win32' && process.arch === 'x64')
+    t.diagnostic('Using the real Windows broker and interpreters from a pinned fixture.')
+    t.diagnostic(`Fixture data and evidence: ${root}`)
+  }
+  await runScheduledNativeFixture(root, fixture ? { packaged: true, resourcesPath: join(fixture, 'resources'),
+    imagePins: JSON.parse(await readFile(join(fixture, 'native-chat-sandbox.images.json'), 'utf8')) as unknown } : undefined)
+})
 
 for (const mode of ['single', 'multi', 'scheduled-file', 'missing-wechat'] as const) test(`${mode} work verifies local files and requested WeChat delivery separately`, async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-work-schedule-integration-'))

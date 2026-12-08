@@ -4,7 +4,7 @@ import {
   formatScheduleReceiptTime, type ConversationScheduleDraft, type ConversationScheduleDraftAction, type ConversationScheduleReceipt, type ScheduledCreationRequest, type ScheduleInterpretation,
 } from '../../src/shared/scheduled-creation'
 import type { ScheduleInput } from '../../src/shared/scheduled-tasks'
-import { defaultScheduledPermissions, workspaceScheduledPermissions } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ConversationScheduleTool } from '../pi/sdk/pi-conversation-schedule'
 import type { ConversationMessage } from '../domain/conversation-context'
 import type { TaskExecutionEvent } from '../../src/shared/types'
@@ -178,7 +178,7 @@ export function bindConversationSchedule(options: {
           message, modelId: options.modelId, workDir: options.workDir,
           ...(options.parserSubscriptionId ? { parserSubscriptionId: options.parserSubscriptionId } : {}),
           timezone,
-          permissions: options.localWorkspaceIdentity || options.workspaceIdentity ? workspaceScheduledPermissions : defaultScheduledPermissions,
+          permissions: defaultScheduledPermissions,
         }, { signal, receivedAt: options.receivedAt, candidate: input?.candidate, resumeDrafts, conversationId: options.taskId,
           localWorkspaceIdentity: options.localWorkspaceIdentity,
           workspaceIdentity: options.workspaceIdentity,

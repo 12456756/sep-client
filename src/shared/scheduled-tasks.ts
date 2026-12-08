@@ -124,6 +124,10 @@ export function hasScheduledFullFileAccess(permissions: ScheduledPermissions): b
   return permissions.preset === 'full-local' && permissions.approvalMode === 'auto-approve' && permissions.unattendedFileAccess === true
 }
 
+export function isWechatScheduledFileAccess(permissions: ScheduledPermissions): boolean {
+  return hasScheduledFullFileAccess(permissions) || (permissions.preset === 'workspace-edit' && permissions.approvalMode === 'confirm-each')
+}
+
 const scheduleBaseSchema = z.object({
   name: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(16000),
@@ -160,12 +164,9 @@ export const scheduleInputSchema = z.union([
   if (input.workspaceIdentity && input.localWorkspaceIdentity) {
     context.addIssue({ code: 'custom', path: ['workspaceIdentity'], message: '工作区授权不能同时使用两种模式' })
   }
-  if (input.workspaceIdentity && hasScheduledFullFileAccess(input.permissions)) {
-    context.addIssue({ code: 'custom', path: ['permissions'], message: '微信定时任务仅限本地工作区' })
-  }
   if (input.localWorkspaceIdentity && (input.mode !== 'general' || input.actions || input.outputDirectory ||
-      input.permissions.preset !== 'workspace-edit' || input.permissions.approvalMode !== 'confirm-each')) {
-    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '微信定时任务仅限本地工作区' })
+      !isWechatScheduledFileAccess(input.permissions))) {
+    context.addIssue({ code: 'custom', path: ['localWorkspaceIdentity'], message: '独立微信定时任务只能使用通用助手，不支持另设产出目录或附加动作' })
   }
   if (input.recurrence?.frequency !== 'cron') return
   try {
@@ -236,6 +237,7 @@ export const scheduledIssueSchema = z.object({ code: z.string(), message: z.stri
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
 export interface ScheduledDefinition {
+  nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
   id: string; revision: number; input: ScheduleInput; plan: ScheduledWorkPlan | null
   planInputKey: string | null; enabled: boolean; deleted: boolean; nextRunAt: number | null; pausedAt?: number | null
@@ -252,6 +254,7 @@ export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdenti
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
+  nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
   id: string; definitionId: string; revision: number; scheduledAt: number; taskId: string
   input: ScheduleInput; plan: ScheduledWorkPlan; status: ScheduledRunStatus

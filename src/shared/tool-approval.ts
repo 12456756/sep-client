@@ -1,8 +1,23 @@
 import { z } from 'zod'
 import { MAIL_ASSISTANT_TOOL, mailAddressSchema } from './mail-assistant'
 import type { TaskExecutionEvent, ToolAuthorizationRequest } from './types'
+import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from './python-tool'
 
 export const OFFICE_TOOL_NAME = 'mcp__officecli__officecli'
+export const NATIVE_FIXTURE_EXTERNAL_WRITE = 'native_fixture_external_write'
+export const isFileWriteApproval = (tool: string) => tool === 'file_edit_once' || tool === 'file_save_as' || tool === ORIGINAL_DOCUMENT_REPLACE_TOOL
+
+export function removeResolvedFileApproval(requests: ToolAuthorizationRequest[], event: TaskExecutionEvent): ToolAuthorizationRequest[] {
+  const { data } = event
+  if (event.type !== 'approval_resolved' || !data || typeof data !== 'object' || !('requestId' in data) || typeof data.requestId !== 'string') return requests
+  return requests.filter(request => !(isFileWriteApproval(request.toolName) || request.toolName === 'file_select_original') ||
+    request.requestId !== data.requestId || request.runId !== event.runId || request.taskId !== event.taskId)
+}
+export const nativeFixtureExternalWriteSchema = z.object({
+  operation: z.literal('replace-existing'),
+  location: z.literal('workspace').optional(),
+  target: z.string().max(4096).regex(/^[A-Za-z]:\\[^\p{Cc}\p{Bidi_Control}]+$/u),
+}).strict()
 
 export const approvalFileName = z.string().min(1).max(120).regex(/^[^/\\:\u202a-\u202e\u2066-\u2069]+$/u)
   .refine(name => [...name].every(char => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127))
@@ -100,6 +115,13 @@ export function removeResolvedBrowserHandoff(requests: ToolAuthorizationRequest[
   const index = requests.findIndex(request => isDetectedBrowserHandoff(request) && request.requestId === data.requestId &&
     request.runId === event.runId && request.taskId === event.taskId)
   return index < 0 ? requests : requests.filter((_, position) => position !== index)
+}
+
+export function removeResolvedNativeFixtureApproval(requests: ToolAuthorizationRequest[], event: TaskExecutionEvent): ToolAuthorizationRequest[] {
+  const { data } = event
+  if (event.type !== 'approval_resolved' || !data || typeof data !== 'object' || !('requestId' in data) || typeof data.requestId !== 'string') return requests
+  return requests.filter(request => request.toolName !== NATIVE_FIXTURE_EXTERNAL_WRITE || request.requestId !== data.requestId ||
+    request.runId !== event.runId || request.taskId !== event.taskId)
 }
 
 export function isMediaResubmissionRequest(request: { toolName: string; input: unknown }): boolean {

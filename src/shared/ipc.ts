@@ -18,6 +18,8 @@ import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPerm
 import type { MultimediaSettings } from './multimedia-settings'
 import type { MediaQuotePreferenceAction } from './media-quote-confirmation'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
+import type { WechatShareOwner, WechatShareState, WechatTranscriptPreview } from './attachment-contracts'
+import type { WindowsWechatShareStatus } from './windows-wechat-share-contracts'
 import type {
   ComputeAllowance,
   PersonalWallet,
@@ -429,6 +431,15 @@ export interface ElectronAPI {
   retryPersonalSkillUpload: (input: { capabilityId: string; idempotencyKey: string }) => Promise<IpcCommandResult & { data?: SaveSkillResult }>
   deleteLocalSkillCopy: (input: { capabilityId: string; idempotencyKey: string }) => Promise<IpcCommandResult & { data?: SkillLibraryItem }>
   beginAttachmentImport: (input: { target: AttachmentImportTarget; idempotencyKey?: string }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
+  getWechatShareState: (input: WechatShareOwner) => Promise<IpcCommandResult & { data?: WechatShareState }>
+  onWechatShareAvailable: (handler: () => void) => () => void
+  openWechatShare: (input: WechatShareOwner & { shareId: string; sessionId: string; composerId: string }) => Promise<IpcCommandResult & { data?: WechatTranscriptPreview & { expiresAt: number } }>
+  dismissWechatShare: (input: WechatShareOwner & { shareId: string }) => Promise<IpcCommandResult>
+  finishWechatShare: (input: WechatShareOwner & { sessionId: string; composerId: string; previewId: string; add: boolean }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
+  getWindowsWechatShareStatus: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  enableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  disableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  openWindowsWechatShareCertificate: () => Promise<IpcCommandResult & { data?: boolean }>
   selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession | AttachmentView[] }>
   previewAttachmentFolder: (input: { sessionId: string; composerId: string; pasteId: string }) => Promise<IpcCommandResult & { data?: AttachmentFolderPreview }>
   importAttachmentFolder: (input: { sessionId: string; previewId: string; candidateIds: string[] }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>

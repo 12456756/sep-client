@@ -74,7 +74,7 @@ async function addSourceAttachment(config: PiAgentSessionConfig, path: string, n
 const request = (extension = 'xlsx') => ({ purpose: 'Edit the selected document only', code: 'pass',
   replaceOriginal: { name: `document.${extension}`, path: alias } })
 const output = (binaryFile: Buffer, exitCode = 0) => ({ status: 'finished' as const, exitCode,
-  stdout: '', stderr: '', truncated: false, files: new Map<string, string>(), binaryFile })
+  stdout: '', stderr: '', truncated: false, files: new Map<string, Buffer>(), binaryFile })
 const invoke = (tool: ReturnType<typeof pythonTool>, input: Parameters<ReturnType<typeof pythonTool>['execute']>[1], signal?: AbortSignal) =>
   tool.execute('test', input, signal, undefined, {} as never)
 

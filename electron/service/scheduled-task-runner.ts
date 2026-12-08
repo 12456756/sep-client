@@ -3,6 +3,7 @@ import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '..
 import { scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
 import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
 import type { TaskManager } from '../runtime/task-manager'
+import type { ScheduledNativeAdmission } from '../runtime/run-types'
 import type { WorkPlanStore } from '../data/work-plan-store'
 import type { TaskMetadataStore } from '../data/task-metadata-store'
 import type { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store'
@@ -38,7 +39,7 @@ export interface ScheduledRunnerOptions {
   authorizeModel?(modelId: string): Promise<{ subscriptionId: string }>
   now?(): number
   resourcesConflict?(left: string, right: string): Promise<boolean>
-  execution(): Promise<{ executeTask(taskId: string, options?: { beforeAdmission?: () => void }): Promise<void>; cancelTask(taskId: string, reason?: string): Promise<void> }>
+  execution(): Promise<{ executeTask(taskId: string, options?: { beforeAdmission?: () => void; scheduledNativeAdmission?: ScheduledNativeAdmission }): Promise<void>; cancelTask(taskId: string, reason?: string): Promise<void> }>
 }
 export class ScheduledTaskRunner implements ScheduledRunnerPort {
   constructor(private readonly options: ScheduledRunnerOptions) {}
@@ -63,7 +64,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       if (workspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: workspaceIdentity })
     }
     guard()
-    const fullFileAccess = !workspaceIdentity && hasScheduledFullFileAccess(run.input.permissions)
+    const fullFileAccess = hasScheduledFullFileAccess(run.input.permissions)
     if (run.input.permissions.preset === 'full-local' && !fullFileAccess) throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (run.input.actions?.length) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用，请把收件人和正文写入工作目标后重新启用。' })
@@ -176,7 +177,10 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME START ==========', {
         ...runLogFields(run),
       })
-      await runtime.executeTask(run.taskId, { beforeAdmission: guard })
+      const nativePermissionEligible = run.input.permissions.preset === 'workspace-edit' || hasScheduledFullFileAccess(run.input.permissions)
+      const scheduledNativeAdmission = run.nativeScriptPolicy === 'windows-v1' && nativePermissionEligible && !run.input.localWorkspaceIdentity
+        ? { owner: scope, taskId: run.taskId, planHash: `${run.id}:${run.revision}` } : undefined
+      await runtime.executeTask(run.taskId, { beforeAdmission: guard, scheduledNativeAdmission })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME ACCEPTED ==========', {
         ...runLogFields(run),
       })

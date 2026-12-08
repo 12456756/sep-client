@@ -23,7 +23,7 @@ function safeOutput(output: string, secrets: string[], preserveLongIntegers = fa
     if (typeof value === 'string') return redact(value)
     if (Array.isArray(value)) return value.map(scrub)
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
-      isSensitiveModelTraceKey(key) || /^(?:appsecret|webhooktoken)$/i.test(key.replace(/[-_]/g, '')) ? '[redacted]' : scrub(item)]))
+      isSensitiveModelTraceKey(key) || /^(?:appsecret|webhooktoken|privatekey)$/i.test(key.replace(/[-_]/g, '')) ? '[redacted]' : scrub(item)]))
     return value
   }
   // Keep large numeric identifiers/cursors exact without touching quoted JSON text.

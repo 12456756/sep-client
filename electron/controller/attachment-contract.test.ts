@@ -31,7 +31,7 @@ function routes(): Route[] {
 
 test('all attachment routes require trusted main-frame calls and bounded strict inputs', () => {
   const list = routes()
-  assert.equal(list.length, 11)
+  assert.equal(list.filter(spec => spec.channel.startsWith('attachment:')).length, 11)
   for (const route of list) assert.deepEqual((route as unknown as { options: unknown }).options, { trustedMainFrame: true })
   const files = list.find(route => route.channel === INVOKE_CHANNELS.ATTACHMENT_IMPORT_FILES)!
   const input = { sessionId: 'session-a', operationId: 'op-a', paths: ['/tmp/report.txt'] }
@@ -56,6 +56,26 @@ test('all attachment routes require trusted main-frame calls and bounded strict 
   assert.equal(preview.schema.safeParse({ ...draftPreviewInput, taskId: 'task-a' }).success, false)
   assert.equal(preview.schema.safeParse({ ...draftPreviewInput, sessionId: '../session' }).success, false)
   for (const invalid of [{ ...previewInput, taskId: '../task' }, { ...previewInput, attachmentId: '../image' }, { ...previewInput, sha256: 'A'.repeat(64) }, { ...previewInput, path: 'secret' }]) assert.equal(preview.schema.safeParse(invalid).success, false)
+})
+
+test('Windows share IPC never accepts archive paths, text, or bytes from the renderer', () => {
+  const list = routes()
+  const owner = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+  const draft = { ...owner, sessionId: 'session-a', composerId: 'home-a' }
+  const shareId = 'ca2d772a-89df-4cd8-b8b4-ff0176ae2f5d'
+  const cases = [
+    [INVOKE_CHANNELS.WECHAT_SHARE_STATE, owner],
+    [INVOKE_CHANNELS.WECHAT_SHARE_OPEN, { ...draft, shareId }],
+    [INVOKE_CHANNELS.WECHAT_SHARE_DISMISS, { ...owner, shareId }],
+    [INVOKE_CHANNELS.WECHAT_SHARE_FINISH, { ...draft, previewId: 'preview-a', add: true }],
+  ] as const
+  for (const [channel, input] of cases) {
+    const spec = list.find(route => route.channel === channel)!
+    assert.deepEqual(spec.schema.parse(input), input)
+    for (const injected of [{ path: 'test.zip' }, { text: 'supplied transcript' }, { bytes: [1, 2] }]) {
+      assert.equal(spec.schema.safeParse({ ...input, ...injected }).success, false)
+    }
+  }
 })
 
 test('native drop and clipboard import use separate service paths', async () => {

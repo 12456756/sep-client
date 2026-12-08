@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { access, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -95,7 +95,7 @@ test('macOS checks both formats and architectures, mounted/extracted apps only, 
   for (const call of appChecks) {
     assert.deepEqual(call.args.slice(0, 3), ['--verify', '--deep', '--strict'])
     assert.equal(basename(call.args.at(-1)), `${PRODUCT}.app`)
-    assert.ok([...f.temporaries].some(temp => call.args.at(-1).startsWith(`${temp}/`)))
+    assert.ok([...f.temporaries].some(temp => call.args.at(-1).startsWith(`${temp}${sep}`)))
   }
   assert.equal(f.calls.filter(c => c.command.endsWith('spctl') && c.args.slice(0, 3).join(' ') === '--assess --type execute').length, 4)
   const tickets = f.calls.filter(c => c.command.endsWith('xcrun'))

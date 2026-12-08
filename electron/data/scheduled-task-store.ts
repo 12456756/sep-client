@@ -25,6 +25,7 @@ function workspaceError(error: unknown): unknown {
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const time = z.number().int().nonnegative()
 const definition = z.object({
+  nativeScriptPolicy: z.literal('windows-v1').optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   id, revision: z.number().int().positive(), input: scheduleInputSchema, plan: scheduledPlanSchema.nullable(),
   actionGrant: scheduledActionGrantSchema.optional(),
@@ -32,6 +33,7 @@ const definition = z.object({
   planInputKey: z.string().nullable(), enabled: z.boolean(), deleted: z.boolean(), nextRunAt: time.nullable(), pausedAt: time.nullable().optional(), createdAt: time, updatedAt: time,
 }).strict()
 const occurrence = z.object({
+  nativeScriptPolicy: z.literal('windows-v1').optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   id, definitionId: id, revision: z.number().int().positive(), scheduledAt: time, taskId: id, input: scheduleInputSchema, plan: scheduledPlanSchema,
   status: z.enum(['pending', 'preparing', 'launching', 'running', 'waiting_approval', 'waiting_retry', 'waiting_auth', 'blocked', 'review', 'cancelling', 'completed', 'failed', 'cancelled', 'timed_out', 'missed']),

@@ -17,6 +17,7 @@ import { EVENT_CHANNELS, type EventChannel } from '../controller/channels'
 import type { RendererPort } from '../runtime/task-notifier'
 
 export class RendererBridge implements RendererPort {
+  wechatShareAvailable(): void { this.send(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE) }
   private window: BrowserWindow | null = null
   private stopWatchingExpansion: (() => void) | undefined
 

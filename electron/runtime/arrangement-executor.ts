@@ -1,5 +1,5 @@
 import { withApprovedSkillReadPaths } from './run-skill-policy'
-import { runtimeAttachmentReadScope, runtimeFileToolPolicy, runtimeOriginalFiles } from './file-tool-policy'
+import { allowsScheduledNativeScripts, runtimeAttachmentReadScope, runtimeFileToolPolicy, runtimeOriginalFiles } from './file-tool-policy'
 import { runSkillDisplay } from '../common/run-skill-display'
 /**
  * 编排式任务的节点执行器。
@@ -9,7 +9,7 @@ import { runSkillDisplay } from '../common/run-skill-display'
  * 节点的最终文件路径；检查点、审批和运行事件都通过注入的端口交给外层处理。
  */
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { cleanupRun } from './run-cleanup'
 import { WriteChain } from '../data/write-chain'
 import { recoverArrangementSession } from '../data/arrangement-session-recovery'
@@ -67,6 +67,7 @@ import { RUNTIME_FAILURE_MESSAGES } from '../../src/shared/runtime-feedback'
 import { arrangementClarificationSchema, type ArrangementInputRequest, type ArrangementInputReply } from '../../src/shared/arrangement-input'
 import { bindConversationWechatFiles } from './conversation-wechat-files'
 import { bindScheduledWechatFilePort, bindWechatSend, type WechatOutboundPort } from './wechat-outbound'
+import type { ConversationScriptBackend } from './conversation-script-runtime'
 
 export interface ArrangementExecutionResult {
   status: ArrangementExecutionState['status']
@@ -75,6 +76,7 @@ export interface ArrangementExecutionResult {
 }
 
 export interface ArrangementExecutionOptions {
+  scheduledScripts?: { python: ConversationScriptBackend; powershell: ConversationScriptBackend; assertCurrent: () => void; invalidate: (error: Error) => void }
   scheduledTools?: import('../domain/connectors').ScheduledToolExecution
   wechatOutbound?: WechatOutboundPort
   resolveConnectorBinding?: import('../pi/sdk/pi-task-worker').PiTaskWorkerContext['resolveConnectorBinding']
@@ -536,7 +538,9 @@ export class ArrangementExecutor {
     let prompt = structured ? '开始你的工作。' : buildArrangementNodePrompt(plan, node, dependencies)
     let output = ''
     let worker: TaskWorkerPort | null = null
-    const checkControl = () => { this.checkExecutionControl(); signal.throwIfAborted() }
+    const scriptNode = this.options.scheduledScripts ? new AbortController() : undefined
+    let scriptWorkerSettled = false
+    const checkControl = () => { this.checkExecutionControl(); signal.throwIfAborted(); scriptNode?.signal.throwIfAborted() }
     const abortWorker = () => { void worker?.abort().catch(() => undefined) }
     signal.addEventListener('abort', abortWorker, { once: true })
     let created = false
@@ -554,7 +558,7 @@ export class ArrangementExecutor {
       !!node.deliverables?.some(file => file.artifact?.kind === 'image' || file.artifact?.kind === 'video')
     // File-only scheduled assistants have a model grant but no task-level employee binding.
     const localOnly = plan.scheduledOrigin?.localOnly === true
-    const scheduledFullFileAccess = !localOnly && plan.scheduledOrigin?.fullFileAccess === true && plan.permissions.preset === 'full-local'
+    const scheduledFullFileAccess = plan.scheduledOrigin?.fullFileAccess === true && plan.permissions.preset === 'full-local'
     const scheduledImageGeneration = !!plan.scheduledOrigin && !localOnly && hasScheduledImageContract(node)
     const scheduledGeneralImage = scheduledImageGeneration && plan.scheduledOrigin?.execution === 'general'
     const scheduledImageOnly = scheduledGeneralImage && node.deliverables?.every(file => file.artifact?.kind === 'image' && file.artifact.source === 'media-output')
@@ -729,6 +733,24 @@ export class ArrangementExecutor {
         originalFiles: undefined as ReturnType<typeof runtimeOriginalFiles>['bindings'] | undefined }
       const originals = runtimeOriginalFiles(toolPolicy, attachmentInputs?.attachments ?? [])
       toolPolicy.originalFiles = originals.bindings
+      const scripts = this.options.scheduledScripts
+      const scriptLifetime = scripts && scriptNode && plan.scheduledOrigin && !localOnly && allowsScheduledNativeScripts(toolPolicy) ? {
+        signal: AbortSignal.any([signal, scriptNode.signal]),
+        assertCurrent() {
+          scripts.assertCurrent()
+          checkControl()
+          if (scriptWorkerSettled) throw new Error('The scheduled script node has settled.')
+        },
+      } : undefined
+      scriptLifetime?.assertCurrent()
+      const scriptTurn = scripts && scriptLifetime && scriptNode && { ...scriptLifetime, policy: toolPolicy,
+        onReapUnknown() {
+          const error = new Error('Could not confirm that the native script process stopped.')
+          scripts.invalidate(error)
+          scriptNode.abort(error)
+        } }
+      const executePython = scriptTurn && scripts?.python(scriptTurn)
+      const executePowerShell = scriptTurn && scripts?.powershell(scriptTurn)
       prompt += originals.prompt
       const workspaceXlsx = plan.scheduledOrigin && toolPolicy.allowedTools.includes('read') ? this.options.workspaceXlsx : undefined
       if (workspaceXlsx) prompt += '\n\n【Excel 原表】需要读取已授权的 .xlsx 时，使用 xlsx_file 查看工作表、读取范围和统计。统计以原表工具回执为准，说明实际范围、排除项和可能过期的公式缓存。'
@@ -871,12 +893,14 @@ export class ArrangementExecutor {
           nodeTitle: node.title,
           tracePhase: `节点：${node.title}`,
           gatewayUrl: employee.gatewayUrl, workspaceDir,
+          pythonExportStateDir: paths ? join(paths.taskDir, 'python-exports') : undefined,
+          ...(scriptLifetime && executePython && executePowerShell ? { scriptLifetime, executePython, executePowerShell } : {}),
           agentDir: paths?.agentDir ?? `${workspaceDir}/.pi-runs/${nodeRunId}`,
           sessionDir: paths?.sessionDir ?? `${workspaceDir}/.pi-sessions/${nodeRunId}`,
           ...(recovery ? { resumeSessionFile: recovery.sessionFile } : {}),
           additionalSkillPaths: plan.scheduledOrigin?.localOnly ? undefined : employee.additionalSkillPaths,
           employeeProfile: plan.scheduledOrigin?.localOnly ? undefined : employee.employeeProfile,
-          ...(scheduledFullFileAccess ? { enableCommonTools: true } : {}),
+          ...(scheduledFullFileAccess && !localOnly ? { enableCommonTools: true } : {}),
           ...(localOnly ? { mcpServers: [], disableSkills: true, disablePython: true } : {}),
           arrangementNodeId: node.id,
           scheduledTextDeliverables,
@@ -998,6 +1022,8 @@ export class ArrangementExecutor {
         await runPromise
       } catch (error) {
         runError = error
+      } finally {
+        scriptWorkerSettled = true
       }
       if (scheduledAccessError) throw scheduledAccessError
       if (scheduledImageAuthorizationError) throw scheduledImageAuthorizationError
@@ -1106,6 +1132,7 @@ export class ArrangementExecutor {
       return { ok: false, nodeId: node.id, error: message, terminal: terminal || freshFileSetupFailure, failure,
         ...(!interrupted && error instanceof PredecessorRepairRequired ? { repair: { nodeId: error.nodeId, issues: error.issues } } : {}) }
     } finally {
+      scriptNode?.abort()
       signal.removeEventListener('abort', abortWorker)
       await cleanupRun(taskId, nodeRunId, [
         ['video', () => video?.finishRun?.(taskId, nodeRunId)],

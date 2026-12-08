@@ -21,28 +21,35 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
     }
     return pending
   }
+  async bindingFor(id: ConnectorId, scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
+    return (await this.provider(id)).binding(scope)
+  }
+  async bindings(scope: TaskOwnerScope): Promise<Partial<Record<ConnectorId, ConnectorBinding>>> {
+    const results = await Promise.allSettled((Object.keys(this.factories) as ConnectorId[]).sort().map(async id => [id, await this.bindingFor(id, scope)] as const))
+    return Object.fromEntries(results.flatMap(result => result.status === 'fulfilled' && result.value[1] ? [[result.value[0], result.value[1]]] : [])) as Partial<Record<ConnectorId, ConnectorBinding>>
+  }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
-    const results = await Promise.allSettled((Object.keys(this.factories) as ConnectorId[]).sort().map(async id => ({ id, binding: await (await this.provider(id)).binding(scope) })))
-    const bindings = results.flatMap(result => result.status === 'fulfilled' && result.value.binding ? [result.value] : [])
-    if (!bindings.length) return undefined
+    const bindings = await this.bindings(scope)
+    const connected = (Object.keys(bindings) as ConnectorId[]).sort().map(id => ({ id, binding: bindings[id]! }))
+    if (!connected.length) return undefined
     const endpoints = new Map<string, ConnectorBinding>()
-    for (const { binding } of bindings) for (const server of binding!.servers) {
+    for (const { binding } of connected) for (const server of binding.servers) {
       const endpoint = new URL(server.transport.url).href
       if (endpoints.has(endpoint)) throw new Error('Ambiguous connector endpoint.')
-      endpoints.set(endpoint, binding!)
+      endpoints.set(endpoint, binding)
     }
     return {
-      revision: JSON.stringify(bindings.map(({ id, binding }) => [id, binding!.revision])),
-      servers: bindings.flatMap(({ binding }) => binding!.servers),
-      remoteReadOnlyTools: Object.fromEntries(bindings.flatMap(({ binding }) => Object.entries(binding!.remoteReadOnlyTools ?? {}))),
-      remoteDeliveryReceipts: Object.fromEntries(bindings.flatMap(({ binding }) => Object.entries(binding!.remoteDeliveryReceipts ?? {}))),
+      revision: JSON.stringify(connected.map(({ id, binding }) => [id, binding.revision])),
+      servers: connected.flatMap(({ binding }) => binding.servers),
+      remoteReadOnlyTools: Object.fromEntries(connected.flatMap(({ binding }) => Object.entries(binding.remoteReadOnlyTools ?? {}))),
+      remoteDeliveryReceipts: Object.fromEntries(connected.flatMap(({ binding }) => Object.entries(binding.remoteDeliveryReceipts ?? {}))),
       fetch: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input)).href
         const binding = endpoints.get(url)
         if (!binding) throw new Error('Unknown connector endpoint.')
         return binding.fetch(input, init)
       },
-      commands: bindings.flatMap(({ binding }) => binding!.commands ?? []),
+      commands: connected.flatMap(({ binding }) => binding.commands ?? []),
     }
   }
   cancel(): void { this.generation++; for (const runtime of this.active) runtime.cancel() }

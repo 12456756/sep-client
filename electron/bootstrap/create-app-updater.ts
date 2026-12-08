@@ -21,8 +21,8 @@ function usesNativeInstallation(): boolean {
 }
 
 /** 不支持的平台不构造 SDK updater，避免开发环境意外请求或安装。 */
-export function createAppUpdater(backend: Backend, bridge: RendererBridge): AppUpdater {
-  const supported = supportsAppUpdates(app.isPackaged, process.platform, process.arch)
+export function createAppUpdater(backend: Backend, bridge: RendererBridge, options: { disabled?: boolean } = {}): AppUpdater {
+  const supported = options.disabled !== true && supportsAppUpdates(app.isPackaged, process.platform, process.arch)
   // electron-updater 是 CommonJS，autoUpdater 为 getter，须经原生 require 保留它。
   let sdk: typeof import('electron-updater') | null = null
   let driver: import('electron-updater').AppUpdater | null = null

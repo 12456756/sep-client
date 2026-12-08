@@ -9,8 +9,7 @@ import { hasConversationInput } from './conversation-input';
 import { resolveTaskModel } from '../../shared/model-preferences';
 import { generalAssistant, GENERAL_ASSISTANT_ID } from './general-assistant';
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
-import { UserFeedbackError, responseError } from '../../shared/arrangement-feedback';
-import { feedbackMessage, type FeedbackOperation } from '../../shared/arrangement-feedback';
+import { feedbackMessage, operationFailure, responseError, UserFeedbackError, type FeedbackOperation } from '../../shared/arrangement-feedback';
 import { useFeedback } from '../../components/feedback/FeedbackProvider';
 /**
  * 把平台数据与本地状态聚合成业务域模型。
@@ -998,9 +997,17 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         return result;
       }, 'workRetry', quiet);
       if (source?.scheduledOrigin || work?.scheduledOrigin) {
-        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？相对日期按本次提交时间计算，原记录和定时安排不变。原任务中的发送或写入操作可能再次发生。',
+        await feedback.confirm({ key: `rerun:${key}`, message: '确认重新执行这项定时工作？本次使用当前已确认的配置和计划并立即启动；相对日期按本次提交时间计算，原历史记录和后续定时安排不变。发送或写入操作可能再次发生。',
           actionLabel: '重新执行', busyLabel: '正在提交',
-          onConfirm: async () => ({ success: notice.isCurrent() && await submit(true) }) });
+          onConfirm: async () => {
+            if (!notice.isCurrent()) return { success: false, message: operationFailure('workRetry') };
+            try {
+              const success = await submit(true);
+              return success ? { success: true } : { success: false, message: operationFailure('workRetry') };
+            } catch (cause) {
+              return { success: false, message: feedbackMessage(cause, 'workRetry') };
+            }
+          } });
       } else {
         await submit();
       }

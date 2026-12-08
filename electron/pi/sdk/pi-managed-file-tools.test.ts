@@ -513,3 +513,24 @@ test('managed recursive search omits protected matches', async t => {
   assert.match(JSON.stringify(result.content), /visible\.txt/)
   assert.doesNotMatch(JSON.stringify(result.content), /hidden|\.env/)
 })
+
+test('write saves NUL bytes verbatim and enforces the actual UTF-8 byte limit', async t => {
+  const { workspaceDir, config } = await fixture(t)
+  const save = write(config)
+  const body = '\u754c'.repeat(43690) + '\0!'
+  assert.equal(Buffer.byteLength(body), 128 * 1024)
+  await save('report.txt', body)
+  assert.deepEqual(await readFile(join(workspaceDir, 'report.txt')), Buffer.from(body))
+  await assert.rejects(save('report.txt', body + '!'), /Text output exceeds the 128 KiB limit.*run_python.*authorized new path/)
+  assert.deepEqual(await readFile(join(workspaceDir, 'report.txt')), Buffer.from(body))
+  await save('report.txt', 'after\0')
+  assert.deepEqual(await readFile(join(workspaceDir, 'report.txt')), Buffer.from('after\0'))
+  await assert.rejects(save('report.xlsx', 'plain text'), /only support UTF-8 text formats/)
+  await writeFile(join(workspaceDir, 'invalid.txt'), Buffer.from([255]))
+  await assert.rejects(save('invalid.txt', 'replacement'), /not valid UTF-8/)
+  const edit = managedFileTools(config)[1]!
+  const change = (path: string, newText: string) => edit.execute('call', { path, edits: [{ oldText: 'after', newText }] }, undefined, undefined, {} as never)
+  await assert.rejects(change('report.txt', 'new'), /do not support NUL/)
+  await save('report.txt', 'after')
+  await assert.rejects(change('report.txt', 'new\0'), /do not support NUL/)
+})

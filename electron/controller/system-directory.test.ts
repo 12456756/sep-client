@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { join, isAbsolute } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import * as ts from 'typescript'
 import { z } from 'zod'
@@ -69,16 +69,10 @@ function harness(result = { canceled: false, filePaths: [join(process.cwd(), 'se
   return { route, calls, paths, saved, defaultPath, ctx, routes: exports.systemRoutes ?? [], saveCalls, listeners: exports.systemListeners ?? [] }
 }
 
-it('Save As approves only the pending path confirmed by the native dialog, not a renderer-supplied path', async () => {
+it('fixed-path Save As approval authorizes the pending path without opening another picker', async () => {
   const path = join(process.cwd(), 'requested.txt')
-  const other = join(process.cwd(), 'different.txt')
-  for (const [requested, chosen, approved] of [
-    [path, { canceled: false, filePath: path }, true],
-    [path, { canceled: false, filePath: other }, false],
-    [path, { canceled: true }, false],
-    ['relative.txt', { canceled: false, filePath: path }, false],
-  ] as const) {
-    const { listeners, saveCalls, calls } = harness(undefined, undefined, chosen)
+  for (const [requested, approved] of [[path, true], ['relative.txt', false]] as const) {
+    const { listeners, saveCalls, calls } = harness()
     const listener = listeners.find(entry => entry.channel === SEND_CHANNELS.TOOL_APPROVAL_RESPONSE)!
     assert.equal(listener.trustedMainFrame, true)
     const responses: unknown[] = []
@@ -86,10 +80,10 @@ it('Save As approves only the pending path confirmed by the native dialog, not a
       pendingApproval: (id: string) => id === 'request' ? { toolName: 'file_save_as', input: { path: requested } } : undefined,
       respondToApproval: (response: unknown) => { responses.push(response) },
     }
-    const input = listener.schema.parse({ requestId: 'request', approved: true, path: other })
+    const input = listener.schema.parse({ requestId: 'request', approved: true })
     assert.deepEqual(input, { requestId: 'request', approved: true })
     await listener.handle({ window: () => ({}), backend: { peekTaskRuntime: () => runtime } } as never, input as never)
-    assert.deepEqual(saveCalls, isAbsolute(requested) ? [requested] : [])
+    assert.deepEqual(saveCalls, [])
     assert.deepEqual(calls, [])
     assert.equal(responses.length, 1)
     assert.equal((responses[0] as { approved: boolean }).approved, approved)

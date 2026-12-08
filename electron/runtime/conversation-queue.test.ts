@@ -475,6 +475,7 @@ for (const [first, permissionPreset, fullFileAccess] of [
             assert.equal(evaluateToolCall('read', { path: 'existing.md' }, policy).allowed, true)
             assert.equal(evaluateToolCall('write', { path: 'wechat-check.md' }, policy).allowed, !readOnly)
             assert.equal(evaluateToolCall('edit', { path: 'existing.md' }, policy).allowed, !readOnly)
+            assert.equal(policy.confirmFileWrites, undefined)
             assert.equal(policy.allowExternalSaveAs, readOnly ? undefined : true)
             if (!readOnly) assert.equal(await options.onApprovalRequest({ taskId: id, runId: options.context.runId, subscriptionId: model.subscriptionId,
               toolName: 'write', input: { path: 'wechat-check.md' } }), true)

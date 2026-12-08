@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
-import { feedbackMessage, responseError } from '../../shared/arrangement-feedback'
+import { feedbackMessage, responseError, UserFeedbackError } from '../../shared/arrangement-feedback'
 import type { FeedbackConfirmation } from '../../shared/feedback-controller'
 import { mergeTaskUpdate } from './task-read-cache'
 import { runtimeKey } from '../../shared/work-activity'
@@ -66,7 +66,7 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
       show: (message: string, tone: string) => notices.push({ message, tone }),
     }) }) },
     '../../components/feedback/FeedbackProvider': { useFeedback: () => ({ confirm: async (input: FeedbackConfirmation) => { confirmations.push(input); return permission?.confirm?.(input) ?? false } }) },
-    '../../shared/arrangement-feedback': { feedbackMessage, responseError },
+    '../../shared/arrangement-feedback': { feedbackMessage, responseError, UserFeedbackError },
     '../../shared/run-response': { RunResponseBuffer: class { get() {} keys() { return [][Symbol.iterator]() } delete() {} clear() {} } },
     './placeholder': { WORK_TEMPLATES: [] },
     './general-assistant': { GENERAL_ASSISTANT_ID, generalAssistant: () => ({ id: GENERAL_ASSISTANT_ID, allowedModels: ['model-a', 'model-b'] }) },
@@ -228,6 +228,56 @@ test('re-executing completed scheduled work submits only after confirmation', as
   await ui.render().rerunWork('work')
   assert.deepEqual(submitted, ['work'])
   assert.deepEqual(ui.render().route, { name: 'scheduled', taskId: origin.definitionId, runId: 'new-run', view: 'history' })
+})
+
+test('scheduled rerun confirmation preserves mapped business errors and sanitizes rejected IPC errors', async () => {
+  const origin = { definitionId: 'schedule', occurrenceId: 'original-run' }
+  const confirmationResults: unknown[] = []
+  const ui = mountWorkspace(undefined, {
+    async createArrangementDraft() {
+      return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
+    },
+    async confirmAndStartArrangement() {
+      return { success: true, task: { id: 'work', ownerId: 'user', ownerEnterpriseId: 'ent', status: 'completed', activeRunId: null,
+        workType: { state: 'resolved', kind: 'arrangement' }, scheduledOrigin: origin }, execution: { id: 'work', status: 'queued' } } as Awaited<ReturnType<ElectronAPI['confirmAndStartArrangement']>>
+    },
+    async rerunTask() {
+      return { success: false, error: { code: 'INVALID_STATE', message: '定时任务的执行配置已变化，无法按这条历史记录重新执行。' } }
+    },
+  }, 'model-b', { preset: 'read-only', async confirm(input) {
+    if (input.message.startsWith('确认重新执行这项定时工作？')) {
+      const result = await input.onConfirm!('', false)
+      confirmationResults.push(result)
+      return result.success
+    }
+    return false
+  } })
+
+  assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '生成报告'), true)
+  await ui.render().rerunWork('work')
+  assert.equal(JSON.stringify(confirmationResults), JSON.stringify([{ success: false, message: '定时任务的执行配置已变化，无法按这条历史记录重新执行。' }]))
+
+  const rejected = mountWorkspace(undefined, {
+    async createArrangementDraft() {
+      return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
+    },
+    async confirmAndStartArrangement() {
+      return { success: true, task: { id: 'work', ownerId: 'user', ownerEnterpriseId: 'ent', status: 'completed', activeRunId: null,
+        workType: { state: 'resolved', kind: 'arrangement' }, scheduledOrigin: origin }, execution: { id: 'work', status: 'queued' } } as Awaited<ReturnType<ElectronAPI['confirmAndStartArrangement']>>
+    },
+    async rerunTask() { throw new Error('private IPC details') },
+  }, 'model-b', { preset: 'read-only', async confirm(input) {
+    if (input.message.startsWith('确认重新执行这项定时工作？')) {
+      const result = await input.onConfirm!('', false)
+      confirmationResults.push(result)
+      return result.success
+    }
+    return false
+  } })
+  assert.equal(await rejected.render().startConversation(GENERAL_ASSISTANT_ID, '生成报告'), true)
+  await rejected.render().rerunWork('work')
+  assert.deepEqual(confirmationResults.at(-1), { success: false, message: '本次重试未能完成，请稍后再试。' })
+  assert.doesNotMatch((confirmationResults.at(-1) as { message?: string } | undefined)?.message ?? '', /private IPC details/)
 })
 
 test('new conversation default is applied unless the draft explicitly overrides it', async () => {

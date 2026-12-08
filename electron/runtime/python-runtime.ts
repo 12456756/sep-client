@@ -6,6 +6,8 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { PYTHON_FILE_LIMIT } from '../../src/shared/python-tool'
 import { applicationResourcesDirectory } from '../data/application-resources'
 import { redactText } from '../common/redact'
+import { withSuccessfulScriptOutput, type ScriptExecutionResult } from './script-execution'
+import { copyPythonBytes, pythonPathPart, pythonScratchOverBudget, pythonTreeBudget, scanPythonTree, PythonFileError } from '../data/python-file-tree'
 
 export const PYTHON_CODE_LIMIT = 64 * 1024
 export const PYTHON_TIMEOUT_SECONDS = 60
@@ -53,13 +55,7 @@ function boundedOutput(stream: NodeJS.ReadableStream | null) {
   return () => ({ text: redactText(Buffer.concat(chunks).toString('utf8'), outputLimit), truncated })
 }
 
-export interface PythonResult {
-  status: 'finished' | 'timed-out' | 'cancelled'
-  exitCode: number | null
-  stdout: string
-  stderr: string
-  truncated: boolean
-}
+export type PythonResult = ScriptExecutionResult
 
 export async function inspectPythonFile(path: string, limit: number) {
   const before = await lstat(path, { bigint: true })
@@ -81,46 +77,67 @@ export async function readPythonFile(path: string, limit: number): Promise<Buffe
 }
 
 export function pythonGuestFilename(name: string): boolean {
-  return /^[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,119}$/u.test(name) && !/[. ]$/.test(name) &&
-    !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name)
+  return pythonPathPart(name)
 }
 
 export async function runPython(executable: string, code: string, signal?: AbortSignal,
-  options: { inputs?: ReadonlyMap<string, Buffer>; outputs?: readonly string[]; binaryOutput?: string; timeoutMs?: number } = {},
-): Promise<PythonResult & { files: Map<string, string>; binaryFile?: Buffer }> {
+  options: {
+    inputs?: ReadonlyMap<string, Buffer>
+    inputDirectories?: ReadonlyMap<string, { path: string; authorize: (path: string) => boolean }>
+    outputs?: readonly string[]
+    visitOutputs?: (root: string) => Promise<void>
+    binaryOutput?: string
+    timeoutMs?: number
+  } = {},
+): Promise<PythonResult & { files: Map<string, Buffer>; binaryFile?: Buffer }> {
   signal?.throwIfAborted()
   const inputs = options.inputs ?? new Map<string, Buffer>(), outputs = options.outputs ?? [], binary = options.binaryOutput
+  const directories = options.inputDirectories ?? new Map()
   if (!isAbsolute(executable) || Buffer.byteLength(code) > PYTHON_CODE_LIMIT || code.includes('\0') ||
-      (binary !== undefined && (outputs.length > 0 || !pythonGuestFilename(binary))) ||
-      [...inputs.keys(), ...outputs].some(name => !pythonGuestFilename(name)) ||
-      [...inputs.values()].reduce((sum, bytes) => sum + bytes.length, 0) > PYTHON_FILE_LIMIT) throw new Error('Invalid Python input.')
+      (binary !== undefined && (outputs.length > 0 || options.visitOutputs || !pythonGuestFilename(binary))) ||
+      (options.visitOutputs && outputs.length) ||
+      [...inputs.keys(), ...directories.keys(), ...outputs].some(name => !pythonGuestFilename(name))) throw new Error('Invalid Python input.')
+  const account = pythonTreeBudget('input')
+  for (const bytes of inputs.values()) account(BigInt(bytes.length), 1)
   const tmp = await realpath(tmpdir())
   const root = await mkdtemp(join(tmp, 'csep-python-'))
   try {
     const work = join(root, 'workspace'), lib = join(root, 'stdlib')
     await mkdir(join(work, 'inputs'), { recursive: true })
     await mkdir(join(work, 'outputs'))
+    await mkdir(join(work, 'scratch'))
     await mkdir(lib)
     // Only disposable copies are preopened; real workspace directories stay in the host.
     await copyFile(join(dirname(executable), 'python315.zip'), join(lib, 'python315.zip'))
     for (const [name, bytes] of inputs) await writeFile(join(work, 'inputs', name), bytes, { flag: 'wx' })
+    for (const [name, directory] of directories) {
+      const destination = join(work, 'inputs', name)
+      account(0n, 0)
+      await mkdir(destination)
+      const sources = await scanPythonTree(directory.path, { account, signal, authorize: directory.authorize,
+        onDirectory: async parts => { await mkdir(join(destination, ...parts)) } })
+      for (const source of sources) {
+        if (!directory.authorize(source.path)) throw new PythonFileError('PATH_DENIED', 'Python input directory access denied by task policy.')
+        await copyPythonBytes(source, join(destination, ...source.parts), signal)
+      }
+    }
     signal?.throwIfAborted()
     const result = await executePython(executable, root, work, lib, code, signal, options.timeoutMs ?? PYTHON_TIMEOUT_SECONDS * 1_000)
-    const files = new Map<string, string>()
+    const files = new Map<string, Buffer>()
     let binaryFile: Buffer | undefined
-    if (result.status === 'finished' && result.exitCode === 0) {
-      signal?.throwIfAborted()
+    await withSuccessfulScriptOutput(result, signal, async () => {
       const folder = join(work, 'outputs')
       if ((outputs.length || binary !== undefined) && await realpath(folder) !== folder) throw new Error('Python output folder changed.')
       if (binary !== undefined) binaryFile = await readPythonFile(join(folder, binary), PYTHON_FILE_LIMIT)
-      for (const name of outputs) {
-        signal?.throwIfAborted()
-        const bytes = await readPythonFile(join(folder, name), 128 * 1024)
-        const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-        if (text.includes('\0')) throw new Error('Python output must be a UTF-8 text file.')
-        files.set(name, text)
+      if (outputs.length) {
+        const entries = await scanPythonTree(folder, { account: pythonTreeBudget('output'), files: outputs, signal })
+        for (const entry of entries) {
+          signal?.throwIfAborted()
+          files.set(entry.parts[0]!, await readPythonFile(entry.path, Number(entry.stat.size)))
+        }
       }
-    }
+      await options.visitOutputs?.(folder)
+    })
     return { ...result, files, ...(binaryFile !== undefined ? { binaryFile } : {}) }
   } finally {
     if (dirname(await realpath(root)) === tmp) await rm(root, { recursive: true, force: true })
@@ -140,6 +157,7 @@ async function executePython(executable: string, cwd: string, work: string, lib:
   })
   const stdout = boundedOutput(child.stdout), stderr = boundedOutput(child.stderr)
   let status: PythonResult['status'] = 'finished'
+  let diskError: PythonFileError | undefined
   const stop = (reason: 'timed-out' | 'cancelled') => {
     if (status !== 'finished') return
     status = reason
@@ -147,6 +165,18 @@ async function executePython(executable: string, cwd: string, work: string, lib:
   }
   const abort = () => stop('cancelled')
   const timer = setTimeout(() => stop('timed-out'), timeoutMs)
+  const monitor = new AbortController()
+  let checking = false
+  const watchdog = setInterval(() => {
+    if (checking || monitor.signal.aborted) return
+    checking = true
+    const limit = () => {
+      if (monitor.signal.aborted || status !== 'finished') return
+      diskError = new PythonFileError('WORKSPACE_LIMIT_EXCEEDED', 'Python temporary workspace exceeds its runtime budget or could not be checked.')
+      stop('cancelled')
+    }
+    void pythonScratchOverBudget(cwd, monitor.signal).then(over => { if (over) limit() }, limit).finally(() => { checking = false })
+  }, 50)
   let drain: ReturnType<typeof setTimeout> | undefined
   try {
     const exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -165,9 +195,16 @@ async function executePython(executable: string, cwd: string, work: string, lib:
       if (signal?.aborted) abort()
       child.stdin?.end(code, 'utf8')
     })
+    clearInterval(watchdog)
+    monitor.abort()
+    if (diskError || (status === 'finished' && await pythonScratchOverBudget(cwd, signal ?? new AbortController().signal))) {
+      throw diskError ?? new PythonFileError('WORKSPACE_LIMIT_EXCEEDED', 'Python temporary workspace exceeds its runtime budget.')
+    }
     const out = stdout(), err = stderr()
     return { status, exitCode, stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated }
   } finally {
+    clearInterval(watchdog)
+    monitor.abort()
     clearTimeout(timer)
     if (drain) clearTimeout(drain)
     signal?.removeEventListener('abort', abort)

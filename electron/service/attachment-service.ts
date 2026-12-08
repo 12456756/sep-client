@@ -13,9 +13,12 @@ import type { BoundOriginalFile, ResolvedAttachmentInput } from '../domain/attac
 import { PDF_MEDIA_TYPE, type RunPdfPage } from '../domain/pdf-page'
 import type { RunXlsxQuery, XlsxQuery } from '../domain/xlsx-analysis'
 import { selectedAttachmentOriginal } from '../data/attachment-original'
+import { inspectMediaImage } from '../data/media-image'
 import { AppError } from '../errors/app-error'
 import { attachmentImportLimits, referenceAttachmentSelectionSchema, referenceTextLimit, XLSX_MEDIA_TYPE, type ReferenceAttachmentSelection, type ReferenceMaterials } from '../../src/shared/attachment-contracts'
 import { assertAttachmentFolderEntry, scanAttachmentFolder, type AttachmentFolderEntry } from '../data/attachment-folder'
+import type { WechatShareOwner, WechatTranscriptPreview } from '../../src/shared/attachment-contracts'
+import { WechatShareInbox } from './wechat-share-inbox'
 
 
 export interface AttachmentImportResult {
@@ -33,12 +36,121 @@ export interface PlannerAttachmentMaterial {
   warnings: string[]
 }
 
+function readIsoBmffBox(data: Buffer, offset: number, limit: number): { type: string; end: number } | undefined {
+  if (offset + 8 > limit) return undefined
+  let size = data.readUInt32BE(offset)
+  const type = data.toString('ascii', offset + 4, offset + 8)
+  let headerSize = 8
+  if (size === 1) {
+    if (offset + 16 > limit) return undefined
+    const largeSize = data.readBigUInt64BE(offset + 8)
+    if (largeSize > BigInt(Number.MAX_SAFE_INTEGER)) return undefined
+    size = Number(largeSize)
+    headerSize = 16
+  }
+  if (size < headerSize || offset + size > limit) return undefined
+  return { type, end: offset + size }
+}
+
+function isAppendedMotionPhotoVideo(data: Buffer): boolean {
+  const boxes: Array<{ type: string; start: number; end: number }> = []
+  for (let offset = 0; offset < data.length;) {
+    const box = readIsoBmffBox(data, offset, data.length)
+    if (!box) return false
+    boxes.push({ type: box.type, start: offset, end: box.end })
+    if (boxes.length > 3) return false
+    offset = box.end
+  }
+  if (boxes.length !== 3 || boxes[0].type !== 'ftyp' || boxes[1].type !== 'mdat' || boxes[2].type !== 'moov') return false
+
+  const ftyp = boxes[0]
+  if (ftyp.end - ftyp.start < 16 || (ftyp.end - ftyp.start - 16) % 4 !== 0) return false
+  const brands = [ftyp.start + 8, ...Array.from({ length: (ftyp.end - ftyp.start - 16) / 4 }, (_, index) => ftyp.start + 16 + index * 4)]
+  if (!brands.some(offset => ['isom', 'iso2', 'mp41', 'mp42', 'avc1'].includes(data.toString('ascii', offset, offset + 4)))) return false
+  if (boxes[1].end - boxes[1].start <= 8) return false
+
+  let hasMovieHeader = false
+  let hasTrack = false
+  for (let offset = boxes[2].start + 8; offset < boxes[2].end;) {
+    const child = readIsoBmffBox(data, offset, boxes[2].end)
+    if (!child) return false
+    if (child.type === 'mvhd') hasMovieHeader = true
+    if (child.type === 'trak') hasTrack = true
+    offset = child.end
+  }
+  return hasMovieHeader && hasTrack
+}
+
+function appendedMotionPhotoStill(bytes: Buffer): Buffer | undefined {
+  let candidateCount = 0
+  for (let marker = bytes.indexOf('ftyp', 2, 'ascii'); marker >= 0; marker = bytes.indexOf('ftyp', marker + 4, 'ascii')) {
+    const boxStart = marker - 4
+    if (boxStart < 4 || bytes[boxStart - 2] !== 0xff || bytes[boxStart - 1] !== 0xd9) continue
+    if (++candidateCount > 8) return undefined
+    const jpeg = bytes.subarray(0, boxStart)
+    try {
+      inspectMediaImage(jpeg, attachmentImportLimits.maxFileBytes)
+      if (isAppendedMotionPhotoVideo(bytes.subarray(boxStart))) return jpeg
+    } catch { /* Candidate marker was not a complete JPEG. */ }
+  }
+  return undefined
+}
+
+function looksLikeSupportedImage(bytes: Buffer): boolean {
+  return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
+    (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) ||
+    (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')
+}
+
+function withImageExtension(name: string, extension: string): string {
+  const originalExtension = extname(name)
+  const stem = originalExtension ? name.slice(0, -originalExtension.length) : name
+  return `${stem || '微信图片'}${extension}`
+}
+
+function normalizeWechatImageName(file: { displayName: string; bytes: Buffer }) {
+  const extension = extname(file.displayName).toLowerCase()
+  const imageName = ['.png', '.jpg', '.jpeg', '.webp'].includes(extension)
+  const imageSignature = looksLikeSupportedImage(file.bytes)
+  if (!imageName && !imageSignature) return file
+  try {
+    const image = inspectMediaImage(file.bytes, attachmentImportLimits.maxFileBytes)
+    const actualExtension = image.mime === 'image/png' ? '.png' : image.mime === 'image/webp' ? '.webp' : '.jpg'
+    if (actualExtension === extension || (actualExtension === '.jpg' && extension === '.jpeg')) return file
+    return { ...file, displayName: withImageExtension(file.displayName, actualExtension) }
+  } catch {
+    if (imageName || (file.bytes[0] === 0xff && file.bytes[1] === 0xd8)) {
+      const still = appendedMotionPhotoStill(file.bytes)
+      if (still) return { displayName: withImageExtension(file.displayName, '.jpg'), bytes: still }
+    }
+    if (imageSignature) throw new Error('ATTACHMENT_IMAGE_SIGNATURE_INVALID')
+    return file
+  }
+}
+
+function uniqueWechatDisplayNames(files: Array<{ displayName: string; bytes: Buffer }>): Array<{ displayName: string; bytes: Buffer }> {
+  const used = new Set<string>()
+  return files.map(file => {
+    const extension = extname(file.displayName)
+    const stem = extension ? file.displayName.slice(0, -extension.length) : file.displayName
+    let displayName = file.displayName
+    for (let suffix = 2; used.has(displayName.normalize('NFC').toLowerCase()); suffix++) {
+      const marker = ` (${suffix})`
+      displayName = `${stem.slice(0, Math.max(1, 255 - marker.length - extension.length))}${marker}${extension}`
+    }
+    used.add(displayName.normalize('NFC').toLowerCase())
+    return displayName === file.displayName ? file : { ...file, displayName }
+  })
+}
+
 export type InputSnapshotRef = SharedInputSnapshotRef
 
 /** Scope-aware attachment use cases. The service delegates all filesystem paths to data. */
 export class AttachmentService {
   private readonly selectedOriginals = new Map<string, BoundOriginalFile>()
   private readonly folderPreviews = new Map<string, { id: string; scope: TaskOwnerScope; expiresAt: number; entries: AttachmentFolderEntry[] }>()
+  private readonly wechatPreviews = new Map<string, { scope: TaskOwnerScope; expiresAt: number; data: WechatTranscriptPreview; files: Array<{ displayName: string; bytes: Buffer }>; confirming: boolean }>()
+  readonly wechatShares = new WechatShareInbox(() => this.scopeProvider?.() ?? null)
 
   readonly queryTaskXlsx?: (scope: TaskOwnerScope, taskId: string, ref: AttachmentRef, query: XlsxQuery, signal?: AbortSignal) => ReturnType<RunXlsxQuery>
   readonly renderTaskPdfPage?: (scope: TaskOwnerScope, taskId: string, ref: AttachmentRef, page: number, signal?: AbortSignal) => ReturnType<RunPdfPage>
@@ -131,7 +243,72 @@ export class AttachmentService {
     const scope = this.currentScope()
     const preview = this.folderPreviews.get(sessionId)
     if (preview && this.sameOwner(preview.scope, scope)) this.folderPreviews.delete(sessionId)
+    const wechat = this.wechatPreviews.get(sessionId)
+    if (wechat && this.sameOwner(wechat.scope, scope)) this.wechatPreviews.delete(sessionId)
     return this.cancel(scope, sessionId)
+  }
+
+  async openWechatShare(input: WechatShareOwner & { shareId: string; sessionId: string; composerId: string }): Promise<WechatTranscriptPreview & { expiresAt: number }> {
+    const scope = this.currentScope(), epoch = this.epoch
+    if (!this.sameOwner(scope, input)) throw new AppError('AUTH_REQUIRED')
+    const session = await this.openWechatTranscriptSession(scope, epoch, input.sessionId)
+    if (session.target.kind !== 'compose' || session.target.composerId !== input.composerId || !input.composerId.startsWith('home-')) throw new AppError('INVALID_STATE')
+    const parsed = this.wechatShares.take(input, input.shareId)
+    if (!parsed) throw new Error('WECHAT_TRANSCRIPT_EXPIRED')
+    this.wechatPreviews.clear()
+    const { files: archivedFiles, ...transcript } = parsed
+    const files = uniqueWechatDisplayNames(archivedFiles.map(normalizeWechatImageName))
+    const data = { ...transcript, previewId: randomUUID(), files: files.map(file => ({ displayName: file.displayName, byteLength: file.bytes.byteLength })) }
+    const expiresAt = Date.now() + 120_000
+    const record = { scope, data, expiresAt, files, confirming: false }
+    this.wechatPreviews.set(input.sessionId, record)
+    setTimeout(() => {
+      if (this.wechatPreviews.get(input.sessionId) === record) this.wechatPreviews.delete(input.sessionId)
+    }, expiresAt - Date.now()).unref()
+    return { ...data, expiresAt }
+  }
+
+  async confirmWechatShare(input: WechatShareOwner & { sessionId: string; composerId: string; previewId: string }): Promise<AttachmentImportSession | undefined> {
+    const scope = this.currentScope(), epoch = this.epoch
+    if (!this.sameOwner(scope, input)) throw new AppError('AUTH_REQUIRED')
+    const session = await this.openWechatTranscriptSession(scope, epoch, input.sessionId)
+    if (session.target.kind !== 'compose' || session.target.composerId !== input.composerId || !input.composerId.startsWith('home-')) throw new AppError('INVALID_STATE')
+    const preview = this.wechatPreviews.get(input.sessionId)
+    if (!preview || preview.data.previewId !== input.previewId || !this.sameOwner(scope, preview.scope) || preview.expiresAt <= Date.now()) {
+      throw new Error('WECHAT_TRANSCRIPT_EXPIRED')
+    }
+    if (preview.confirming) throw new Error('WECHAT_TRANSCRIPT_EXPIRED')
+    preview.confirming = true
+    const { text, displayName } = preview.data
+    const files = uniqueWechatDisplayNames(text
+      ? [{ displayName, bytes: Buffer.from(text, 'utf8') }, ...preview.files]
+      : preview.files)
+    const validate = () => {
+      if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+      if (this.wechatPreviews.get(input.sessionId) !== preview || preview.expiresAt <= Date.now()) throw new Error('WECHAT_TRANSCRIPT_EXPIRED')
+    }
+    try {
+      const committed = await this.store.importFileBatch(scope, input.sessionId, files, validate)
+      validate()
+      if (this.wechatPreviews.get(input.sessionId) === preview) this.wechatPreviews.delete(input.sessionId)
+      return committed
+    } catch (error) {
+      if (this.wechatPreviews.get(input.sessionId) === preview) preview.confirming = false
+      throw error
+    }
+  }
+
+  cancelWechatSharePreview(owner: WechatShareOwner, sessionId: string, previewId: string): void {
+    if (!this.sameOwner(this.currentScope(), owner)) return
+    const preview = this.wechatPreviews.get(sessionId)
+    if (preview?.data.previewId === previewId && this.sameOwner(owner, preview.scope)) this.wechatPreviews.delete(sessionId)
+  }
+
+  private async openWechatTranscriptSession(scope: TaskOwnerScope, epoch: number, sessionId: string): Promise<AttachmentImportSession> {
+    const session = await this.get(scope, sessionId)
+    if (epoch !== this.epoch || !this.sameOwner(scope, this.currentScope())) throw new AppError('AUTH_REQUIRED')
+    if (!session || session.target.kind !== 'compose' || session.status !== 'open' || session.expiresAt <= Date.now()) throw new Error('ATTACHMENT_SESSION_EXPIRED')
+    return session
   }
 
   private sameOwner(a: TaskOwnerScope, b: TaskOwnerScope): boolean {
@@ -435,7 +612,7 @@ export class AttachmentService {
   }
 
   async releaseDraft(draftId: string): Promise<void> { await this.store.releaseDraft(this.currentScope(), draftId) }
-  async stop(): Promise<void> { this.epoch++; this.selectedOriginals.clear() }
+  async stop(): Promise<void> { this.epoch++; this.selectedOriginals.clear(); this.wechatPreviews.clear() }
 
   begin(scope: TaskOwnerScope, target: AttachmentImportTarget): Promise<AttachmentImportSession> { return this.store.begin(scope, target) }
   get(scope: TaskOwnerScope, sessionId: string): Promise<AttachmentImportSession | null> { return this.store.get(scope, sessionId) }

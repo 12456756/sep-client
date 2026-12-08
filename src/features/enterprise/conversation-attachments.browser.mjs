@@ -25,6 +25,137 @@ before(async () => {
 })
 after(async () => { await browser?.close(); await server?.close() })
 
+test('the home composer keeps normal file selection but no longer offers manual WeChat ZIP import', async () => {
+  const page = await browser.newPage({ viewport: { width: 760, height: 660 } })
+  page.setDefaultTimeout(10_000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    await page.addInitScript(() => {
+      const fixture = window.attachmentMenuFixture = { picked: 0, sent: 0 }
+      const item = { attachmentId: 'zip', displayName: 'bundle.zip', mediaType: 'application/zip', sha256: 'a'.repeat(64), byteLength: 100, extractionStatus: 'unsupported' }
+      const session = { sessionId: 'menu-session', status: 'open', attachments: [] }
+      window.electronAPI = {
+        beginAttachmentImport: async () => ({ success: true, data: session }),
+        selectAttachments: async () => {
+          fixture.picked++
+          return { success: true, data: { ...session, attachments: [item] } }
+        },
+        cancelAttachmentImport: async () => ({ success: true }),
+      }
+    })
+    await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+      import '/index.css';
+      import '/styles/enterprise.css';
+      import '/styles/home-v2.css';
+      import { createHomeDraft } from '/features/enterprise/home-draft.ts';
+      import { HomeAssistantCard } from '/components/enterprise/home/HomeAssistantCard.tsx';
+      import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
+      ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(FeedbackProvider, null,
+        React.createElement('div', { className: 'ent-shell', style: { display: 'block' } },
+          React.createElement(HomeAssistantCard, { draft: createHomeDraft(), employees: [], busy: false, demo: false,
+            onSubmit: async () => { window.attachmentMenuFixture.sent++; return false }, onCreate() {}, onManageConnectors() {} }))));
+    ` }))
+    await page.goto(base)
+    await page.getByRole('button', { name: '添加文件或连接器' }).click()
+    const menu = page.getByRole('menu', { name: '添加', exact: true })
+    await menu.waitFor()
+    assert.equal(await menu.getByRole('menuitem', { name: '导入微信聊天记录' }).count(), 0)
+    await menu.getByRole('menuitem', { name: '添加文件' }).click()
+    await page.getByRole('button', { name: '移除 bundle.zip', exact: true }).waitFor()
+    assert.equal(await page.getByRole('dialog', { name: '微信聊天记录预览' }).count(), 0)
+    assert.deepEqual(await page.evaluate(() => window.attachmentMenuFixture), { picked: 1, sent: 0 })
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
+test('Windows shares preview locally, cancel safely and update only the existing home draft', async () => {
+  const page = await browser.newPage({ viewport: { width: 550, height: 500 } })
+  page.setDefaultTimeout(10_000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  try {
+    await page.addInitScript(() => {
+      const stats = window.shareFixture = { opened: 0, cancelled: 0, added: 0, sent: 0 }
+      const session = { sessionId: 'home-fixture', status: 'open', attachments: [] }
+      let next
+      let notify
+      window.fixtureShare = requiresOpen => {
+        next = { shareId: 'new-' + stats.opened, requiresOpen, expiresAt: Date.now() + 60_000 }
+        notify?.()
+      }
+      window.electronAPI = {
+        beginAttachmentImport: async () => ({ success: true, data: session }),
+        cancelAttachmentImport: async () => ({ success: true }),
+        onWechatShareAvailable: callback => { notify = callback; return () => { notify = undefined } },
+        getWechatShareState: async () => ({ success: true, data: next }),
+        openWechatShare: async input => {
+          if (input.sessionId !== session.sessionId || input.memberId !== 'member' || input.enterpriseId !== 'enterprise' || !input.composerId.startsWith('home-')) throw Error('incorrect draft owner')
+          next = undefined
+          stats.opened++
+          return { success: true, data: { previewId: 'preview-' + stats.opened, displayName: '微信聊天记录.txt', text: 'SYNTHETIC-SHARE-01\nSYNTHETIC-SHARE-02', truncated: false,
+            files: [{ displayName: '测试图.png', byteLength: 64 }, { displayName: '测试文档.pdf', byteLength: 480 }], expiresAt: Date.now() + 60_000 } }
+        },
+        finishWechatShare: async input => {
+          if (!input.add) { if (input.previewId === 'preview-1') stats.cancelled++; return { success: true } }
+          stats.added++
+          return { success: true, data: { ...session, attachments: [
+            { attachmentId: 'chat', displayName: '微信聊天记录.txt', sha256: 'a'.repeat(64), byteLength: 40, mediaType: 'text/plain', extractionStatus: 'ready' },
+            { attachmentId: 'picture', displayName: '测试图.png', sha256: 'b'.repeat(64), byteLength: 64, mediaType: 'image/png', extractionStatus: 'not-required' },
+            { attachmentId: 'file', displayName: '测试文档.pdf', sha256: 'c'.repeat(64), byteLength: 480, mediaType: 'application/pdf', extractionStatus: 'ready' },
+          ] } }
+        },
+      }
+    })
+    await page.route(/\/main\.tsx(?:\?.*)?$/, route => route.fulfill({ contentType: 'text/javascript', body: `${entry}
+      import '/index.css';
+      import '/styles/enterprise.css';
+      import '/styles/home-v2.css';
+      import { createHomeDraft } from '/features/enterprise/home-draft.ts';
+      import { HomeAssistantCard } from '/components/enterprise/home/HomeAssistantCard.tsx';
+      import { MediaPreferenceScopeContext } from '/components/workspace/media-preference-scope.tsx';
+      import { FeedbackProvider } from '/components/feedback/FeedbackProvider.tsx';
+      const draft = createHomeDraft();
+      draft.text = 'Keep my draft';
+      ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(FeedbackProvider, null,
+        React.createElement(MediaPreferenceScopeContext.Provider, { value: { memberId: 'member', enterpriseId: 'enterprise' } },
+          React.createElement('div', { className: 'ent-shell', style: { display: 'block' } },
+            React.createElement(HomeAssistantCard, { draft, employees: [], busy: false, demo: false,
+              onSubmit: async () => { window.shareFixture.sent++; return false }, onCreate() {}, onManageConnectors() {} })))));
+    ` }))
+    await page.goto(base)
+    const editor = page.getByLabel('工作需求')
+    await editor.waitFor()
+    await page.evaluate(() => window.fixtureShare(true))
+    const dialog = page.getByRole('dialog', { name: '微信聊天记录预览' })
+    const open = page.getByRole('button', { name: '打开预览' })
+    await open.waitFor()
+    assert.equal(await dialog.count(), 0)
+    await open.click()
+    await dialog.getByText('SYNTHETIC-SHARE-01 SYNTHETIC-SHARE-02').waitFor()
+    for (const name of ['测试图.png', '测试文档.pdf']) await dialog.getByRole('list', { name: '收到的附件' }).getByText(name, { exact: true }).waitFor()
+    const cancel = dialog.getByRole('button', { name: '取消', exact: true })
+    assert.equal(await cancel.evaluate(element => document.activeElement === element), true)
+    await page.keyboard.press('Tab')
+    const add = dialog.getByRole('button', { name: '加入草稿' })
+    assert.equal(await add.evaluate(element => window.getComputedStyle(element).outlineStyle), 'solid')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('button', { name: '移除 微信聊天记录.txt' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '移除 测试图.png' }).count(), 0)
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; window.fixtureShare(false) })
+    await dialog.waitFor()
+    assert.equal(await dialog.evaluate(element => window.getComputedStyle(element).backgroundColor), 'rgb(37, 37, 37)')
+    await page.keyboard.press('Tab')
+    assert.equal(await add.evaluate(element => window.getComputedStyle(element).outlineStyle), 'solid')
+    await add.click()
+    for (const name of ['微信聊天记录.txt', '测试图.png', '测试文档.pdf']) await page.getByRole('button', { name: `移除 ${name}` }).waitFor()
+    assert.equal(await editor.inputValue(), 'Keep my draft')
+    assert.deepEqual(await page.evaluate(() => window.shareFixture), { opened: 2, cancelled: 1, added: 1, sent: 0 })
+    assert.deepEqual(errors, [])
+  } finally { await page.close() }
+})
+
 test('all attachment composers show a file-only drop hint across the editor and toolbar', async () => {
   const page = await browser.newPage()
   const errors = []

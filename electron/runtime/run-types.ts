@@ -12,7 +12,13 @@ export interface TaskToolPolicy {
   workspaceDir: string
   fileAccess?: 'workspace' | 'local'
   unattended?: boolean
+  /** Host-derived grant for explicitly authorized unattended full-local scheduled runs. */
+  scheduledFullFileAccess?: true
+  /** Effective scheduled permission tier, retained when file access is narrowed for execution. */
+  scheduledPermissionPreset?: 'read-only' | 'workspace-edit' | 'full-local'
+  confirmFileWrites?: boolean
   allowExternalSaveAs?: boolean
+  allowFixedTargetScriptReplacement?: boolean
   applicationDataRoot?: string
   conversationOutput?: import('../domain/conversation-artifacts').ConversationArtifactDirectory
   originalFiles?: ReadonlyMap<string, import('../domain/attachment-input').BoundOriginalFile>
@@ -49,7 +55,14 @@ export interface TaskWorkerPort {
   dispose(): Promise<void>
 }
 
+export interface ScheduledNativeAdmission {
+  owner: import('../data/scope-path').TaskOwnerScope
+  taskId: string
+  planHash: string
+}
+
 export interface QueuedRun {
+  scheduledNativeAdmission?: ScheduledNativeAdmission
   fullFileAccess?: boolean
   wechatTurn?: import('../domain/wechat-inbox').WechatConversationTurn
   /** Host-only admission guard for a verified connector binding. */

@@ -95,6 +95,15 @@ export interface PiAgentSessionConfig {
   scheduledTextDeliverables?: readonly import('../../domain/arrangement-delivery').ScheduledTextDeliverable[]
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
   registerCloudDocument?: (document: import('../../../src/shared/cloud-document-result').CloudDocumentResult, signal?: AbortSignal) => Promise<void>
+  /** Host publisher only. Never expose either callback as a model tool. */
+  beginNativeDelivery?: (callId: string) => Promise<(installedPath: string) => Promise<void>>
+  /** Test harness only; not populated by production bootstrap. */
+  nativeExecutionFixture?: import('../../domain/native-execution-fixture').NativeExecutionFixture
+  /** A host-bound backend for this chat turn; never deserialized from tool input. */
+  executePython?: typeof import('../../runtime/python-runtime').runPython
+  executePowerShell?: PiAgentSessionConfig['executePython']
+  scriptLifetime?: { signal: AbortSignal; assertCurrent: () => void }
+  pythonExportStateDir?: string
   /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
   isolatedTextOnly?: boolean
   isolatedImageInput?: boolean

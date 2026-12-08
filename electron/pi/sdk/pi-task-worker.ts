@@ -56,6 +56,12 @@ export interface PiTaskWorkerContext {
   scheduledTextDeliverables?: PiAgentSessionConfig['scheduledTextDeliverables']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
   registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']
+  beginNativeDelivery?: PiAgentSessionConfig['beginNativeDelivery']
+  nativeExecutionFixture?: PiAgentSessionConfig['nativeExecutionFixture']
+  executePython?: PiAgentSessionConfig['executePython']
+  executePowerShell?: PiAgentSessionConfig['executePowerShell']
+  scriptLifetime?: PiAgentSessionConfig['scriptLifetime']
+  pythonExportStateDir?: PiAgentSessionConfig['pythonExportStateDir']
   disableTools?: boolean
   disablePython?: boolean
   isolatedTextOnly?: PiAgentSessionConfig['isolatedTextOnly']
@@ -212,6 +218,12 @@ export class PiTaskWorker {
         scheduledTextDeliverables: this.context.scheduledTextDeliverables,
         registerWrittenFile: this.context.registerWrittenFile,
         registerCloudDocument: this.context.registerCloudDocument,
+        beginNativeDelivery: this.context.beginNativeDelivery,
+        nativeExecutionFixture: this.context.nativeExecutionFixture,
+        executePython: this.context.executePython,
+        executePowerShell: this.context.executePowerShell,
+        scriptLifetime: this.context.scriptLifetime,
+        pythonExportStateDir: this.context.pythonExportStateDir,
         disableTools: this.context.disableTools,
         isolatedTextOnly: this.context.isolatedTextOnly,
         disablePython: this.context.disablePython,

@@ -15,13 +15,15 @@ import { MediaQuoteApproval } from '../service/media-quote-approval'
 import { LocalMediaSettingsService } from '../service/local-media-settings-service'
 import { localMediaTarget } from '../domain/local-media-platform'
 import { finalDeliveryFileSchema } from '../domain/arrangement-delivery'
+import { WindowsWechatShareService } from '../service/windows-wechat-share-service'
+import { createWindowsWechatShareInstaller } from './create-windows-wechat-share-installer'
 /**
  * 后端组合根。
  *
  * 所有存储、服务和运行时依赖都在这里绑定。除运行时的惰性加载外，业务模块不创建
  * 隐藏单例，因此入口、生命周期和依赖方向都能从这个文件追踪。
  */
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { app, safeStorage, shell, systemPreferences } from 'electron'
 import { ConnectorService } from '../service/connector-service'
 import { WechatBindingService } from '../service/wechat-binding-service'
@@ -118,6 +120,16 @@ import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
 import type { ArrangementWorkPlan } from '../../src/shared/scheduled-tasks'
 
+declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
+declare const __SEP_ISOLATED_NATIVE_CANDIDATE__: boolean
+const isolatedNativeCandidate = typeof __SEP_ISOLATED_NATIVE_CANDIDATE__ !== 'undefined' && __SEP_ISOLATED_NATIVE_CANDIDATE__
+const internalScriptImages = typeof __SEP_NATIVE_CHAT_SCRIPT_IMAGES__ === 'undefined' ? null : __SEP_NATIVE_CHAT_SCRIPT_IMAGES__
+
+function nativeScheduledCandidateEnabled(): boolean {
+  return isolatedNativeCandidate && app.isPackaged && process.platform === 'win32' && process.arch === 'x64'
+    && internalScriptImages != null && process.env.SEP_NATIVE_CHAT_SANDBOX === '1'
+}
+
 const log = logger.child('build-backend')
 
 /** 认证失效清理的预算。stopAll 内部要等 worker.abort() 与在途事件落盘（C7）。 */
@@ -177,6 +189,7 @@ class BackendRuntime {
   readonly media: MediaService
   readonly mediaQuoteApproval: MediaQuoteApproval
   readonly speech: SpeechService
+  readonly windowsWechatShare: WindowsWechatShareService
   private readonly speechRuntime: LazyAsync<SpeechRuntimePort>
   readonly video?: MockVideoHostService
   private readonly videoRuns?: VideoRunService
@@ -205,6 +218,16 @@ class BackendRuntime {
     this.selectScheduledOutputDirectory = selectScheduledOutputDirectory
     this.skillImport = skillImport
     this.userDataDir = userDataDir
+    const devShareResources = app.isPackaged ? '' : process.env.SEP_WINDOWS_SHARE_TARGET_DEV_RESOURCES?.trim() ?? ''
+    const devShareEnabled = process.defaultApp === true && isAbsolute(devShareResources)
+    const shareResourcesRoot = devShareEnabled ? devShareResources : process.resourcesPath
+    const shareSupported = process.platform === 'win32' && process.arch === 'x64' && (app.isPackaged || devShareEnabled)
+    const shareProtocolClient = devShareEnabled ? {
+      isDefaultProtocolClient: (protocol: string) => app.isDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
+      setAsDefaultProtocolClient: (protocol: string) => app.setAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
+      removeAsDefaultProtocolClient: (protocol: string) => app.removeAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
+    } : app
+    this.windowsWechatShare = new WindowsWechatShareService(this, createWindowsWechatShareInstaller(shareProtocolClient, shareResourcesRoot, shareSupported, path => shell.openPath(path)))
     this.modelTraces = new ModelTraceStore(join(userDataDir, 'model-logs'))
     this.renderer = renderer
     this.isEncryptionAvailable = isEncryptionAvailable
@@ -754,6 +777,7 @@ class BackendRuntime {
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
+      nativeScriptsForNewDefinitions: nativeScheduledCandidateEnabled(),
       connectorRevision: async scope => (await this.connectors.binding(scope))?.revision ?? null,
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
@@ -807,7 +831,8 @@ class BackendRuntime {
   }
 
   /** 收干净所有在跑的 run。运行时没加载过就没有 run。 */
-  async stopAll(): Promise<void> {
+  async stopAll(options?: { forLogin: boolean }): Promise<void> {
+    this.attachments.wechatShares.changingWorkspace(options?.forLogin === true)
     this.connectorRuntime.peek()?.cancel()
     this.skills.cancelAllRewrites()
     this.conversationQueue.stop()
@@ -945,6 +970,12 @@ class BackendRuntime {
       log.warn('safeStorage encryption is not available on this platform')
     }
     const { TaskRuntime } = await import('../runtime/task-runtime')
+    const scriptRuntime = internalScriptImages && process.env.SEP_NATIVE_CHAT_SANDBOX === '1'
+      ? await import('../runtime/conversation-script-runtime') : undefined
+    const scriptOptions = { optIn: process.env.SEP_NATIVE_CHAT_SANDBOX, platform: process.platform, arch: process.arch, packaged: app.isPackaged,
+      imagePins: internalScriptImages, systemRoot: process.env.SystemRoot, resourcesPath: process.resourcesPath, userDataDir: this.userDataDir }
+    const scriptBackends = scriptRuntime?.internalConversationScriptBackends(scriptOptions, this.taskManager)
+    const scheduledScriptBackends = scriptRuntime?.internalScheduledScriptBackends(scriptOptions, nativeScheduledCandidateEnabled(), this.taskManager)
     const mediaTarget = localMediaTarget(process.platform, process.arch)
     const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
@@ -952,6 +983,9 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
+      conversationPythonBackend: scriptBackends?.python,
+      conversationPowerShellBackend: scriptBackends?.powershell,
+      scheduledScriptBackends,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,

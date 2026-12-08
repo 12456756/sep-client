@@ -1,0 +1,23 @@
+.feedback-dialog.wechat-transcript-dialog { width: 640px; row-gap: 16px; }
+.wechat-transcript-dialog-body { min-width: 0; overflow: auto; overflow-wrap: anywhere; }
+.wechat-transcript-file-name { margin-block-start: 12px; font-weight: 600; }
+.wechat-transcript-text { margin: 8px 0 0; padding: 12px; max-height: min(30dvh, 280px); overflow: auto; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 6px; font: inherit; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wechat-transcript-dialog .feedback-actions { align-items: end; }
+.wechat-transcript-dialog .feedback-field { margin: 0 auto 0 0; gap: 4px; min-width: 150px; }
+.wechat-transcript-dialog .feedback-field select { max-width: 100%; min-height: 36px; color: inherit; background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 40%, transparent); border-radius: 6px; padding-inline: 10px; font: inherit; }
+.wechat-transcript-text:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.wechat-transcript-files { margin: 6px 0 0; padding: 0; list-style: none; }
+.wechat-transcript-files li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 6px 0; }
+.wechat-transcript-files small { opacity: .8; white-space: nowrap; }
+.wechat-share-pending { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-end: 8px; }
+.wechat-share-pending span { margin-inline-end: auto; }
+.wechat-share-pending button { padding: 6px 10px; border: 1px solid color-mix(in srgb, currentColor 26%, transparent); border-radius: 6px; }
+.wechat-share-pending button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+:root[data-theme='dark'] .wechat-transcript-dialog select, .dark .wechat-transcript-dialog select, :root:has(.ent-shell.dark) .wechat-transcript-dialog select { color-scheme: dark; }
+@media (max-height: 580px) {
+  .feedback-dialog.wechat-transcript-dialog { padding: 16px; row-gap: 12px; }
+  .wechat-transcript-text { max-height: min(18dvh, 100px); }
+}
+@media (max-width: 440px) {
+  .wechat-transcript-dialog .feedback-field { flex-basis: 100%; }
+}

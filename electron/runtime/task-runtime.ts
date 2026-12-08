@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { TaskStatus, type TaskExecutionEvent, type ToolAuthorizationRequest } from '../../src/shared/types'
 import type { InputSnapshotRef } from '../../src/shared/attachment-contracts'
 import { ToolApprovals } from './run-approvals'
+import { NATIVE_FIXTURE_EXTERNAL_WRITE } from '../../src/shared/tool-approval'
 import { PiTaskWorker, type PiTaskWorkerOptions } from '../pi/sdk/pi-task-worker'
 import { TaskRunStore, type TaskRunStorePort } from '../data/task-run-store'
 import { ConversationArtifactStore } from '../data/conversation-artifact-store'
@@ -24,6 +25,7 @@ import type {
   EmployeeRuntimeConfig,
   QueuedTaskRun,
   QueuedRun,
+  ScheduledNativeAdmission,
   SessionRecoveryMode,
   TaskWorkerPort,
   ControlIntent,
@@ -106,6 +108,12 @@ export interface TaskRuntimeOptions {
   authorizeScheduledModel?: (modelId: string, subscriptionId: string) => Promise<EmployeeRuntimeConfig>
   authorizeModel?: (modelId: string, preferredSubscriptionId?: string) => Promise<EmployeeRuntimeConfig | null>
   createWorker?: (options: PiTaskWorkerOptions) => TaskWorkerPort
+  /** Synthetic runs only; deliberately not wired by application bootstrap. */
+  nativeExecutionFixture?: ConversationExecutorOptions['nativeExecutionFixture']
+  conversationPythonBackend?: ConversationExecutorOptions['conversationPythonBackend']
+  conversationPowerShellBackend?: ConversationExecutorOptions['conversationPowerShellBackend']
+  /** Native backends are paired with an occurrence grant supplied by the host runner. */
+  scheduledScriptBackends?: Pick<NonNullable<ArrangementExecutionOptions['scheduledScripts']>, 'python' | 'powershell'>
   taskRunStore?: TaskRunStorePort
   conversationArtifactStore?: ConversationArtifactStorePort
   localMedia?: import('./local-media-runtime').LocalMediaRuntime
@@ -143,6 +151,8 @@ export class TaskRuntime {
   private readonly authorizeScheduledEmployee: (subscriptionId: string, modelId: string) => Promise<EmployeeRuntimeConfig>
   private readonly authorizeScheduledModel: NonNullable<TaskRuntimeOptions['authorizeScheduledModel']>
   private readonly scheduledOperations: TaskRuntimeOptions['scheduledOperations']
+  private readonly scheduledScriptBackends: TaskRuntimeOptions['scheduledScriptBackends']
+  private scheduledScriptFailure?: Error
   private readonly wechatOutbound: TaskRuntimeOptions['wechatOutbound']
   private readonly connectorBinding: TaskRuntimeOptions['connectorBinding']
   private readonly authorizeModel: TaskRuntimeOptions['authorizeModel']
@@ -183,6 +193,7 @@ export class TaskRuntime {
   private readonly startingRuns = new Map<string, string>()
 
   constructor(options: TaskRuntimeOptions) {
+    this.scheduledScriptBackends = options.scheduledScriptBackends
     this.onConversationSettled = options.onConversationSettled
     this.createModelTrace = options.createModelTrace
     this.taskManager = options.taskManager
@@ -244,7 +255,7 @@ export class TaskRuntime {
           data: {
             requestId: request.requestId,
             toolName: request.toolName,
-            input: ['file_edit_once', 'file_select_original', 'file_save_as', ORIGINAL_DOCUMENT_REPLACE_TOOL].includes(request.toolName) ? undefined : request.input,
+            input: ['file_edit_once', 'file_select_original', 'file_save_as', ORIGINAL_DOCUMENT_REPLACE_TOOL, NATIVE_FIXTURE_EXTERNAL_WRITE].includes(request.toolName) ? undefined : request.input,
           },
         })
         options.onApprovalRequest(request)
@@ -268,6 +279,9 @@ export class TaskRuntime {
       onArtifact: options.onArtifact,
       workPlanStore: this.workPlanStore,
       createWorker: this.createWorker,
+      nativeExecutionFixture: options.createWorker ? options.nativeExecutionFixture : undefined,
+      conversationPythonBackend: options.conversationPythonBackend,
+      conversationPowerShellBackend: options.conversationPowerShellBackend,
       getRefreshToken: this.getRefreshToken,
       onAuthenticationRequired: this.onAuthenticationRequired,
       authorizeEmployee: this.authorizeEmployee,
@@ -347,7 +361,7 @@ export class TaskRuntime {
     }
   }
 
-  async executeTask(taskId: string, options: { conversation?: boolean; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; signal?: AbortSignal; beforeAdmission?: () => void; fullFileAccess?: boolean } = {}): Promise<void> {
+  async executeTask(taskId: string, options: { conversation?: boolean; knowledge?: import('../../src/shared/knowledge-selection').KnowledgeSelection; signal?: AbortSignal; beforeAdmission?: () => void; fullFileAccess?: boolean; scheduledNativeAdmission?: ScheduledNativeAdmission } = {}): Promise<void> {
     options.beforeAdmission?.()
     this.startLifecycleAudit()
     options.signal?.throwIfAborted()
@@ -457,6 +471,7 @@ export class TaskRuntime {
         const admittedTask = await this.taskManager.getTask(taskId)
         if (!admittedTask || admittedTask.activeRunId !== runId) return
         this.admission.push({ taskId, runId, subscriptionId: primarySubscriptionId, employee, prompt: activePlan.goal, conversation: false, arrangement: activePlan, knowledge: taskKnowledge, fullFileAccess: options.fullFileAccess,
+          ...(activePlan.scheduledOrigin && options.scheduledNativeAdmission ? { scheduledNativeAdmission: options.scheduledNativeAdmission } : {}),
           ...(activePlan.inputSnapshot?.attachments?.length ? { attachmentRefs: activePlan.inputSnapshot.attachments } : {}) })
         if (employee) {
           this.reportMonitorQueued({ taskId, runId, prompt: activePlan.goal, subscriptionId: primarySubscriptionId, title: task.title, modelId: employee.modelId, taskType: 'arrangement' })
@@ -1068,6 +1083,24 @@ export class TaskRuntime {
     let arrangement: ArrangementExecutor | null = null
     let scheduledOperationDenied = false
     try {
+      const grant = queued.scheduledNativeAdmission
+      const backends = this.scheduledScriptBackends
+      const origin = plan.scheduledOrigin
+      const scheduledScripts = backends && origin && !origin.localOnly && grant && grant.taskId === taskId && grant.planHash === plan.planHash &&
+        plan.planHash.startsWith(`${origin.occurrenceId}:`) && task.scheduledOrigin?.occurrenceId === origin.occurrenceId &&
+        task.scheduledOrigin.definitionId === origin.definitionId && scope?.memberId === grant.owner.memberId && scope.enterpriseId === grant.owner.enterpriseId &&
+        plan.owner.memberId === scope.memberId && plan.owner.enterpriseId === scope.enterpriseId ? {
+          ...backends,
+          assertCurrent: this.taskManager.captureCurrentScopeAssertion(),
+          invalidate: (error: Error) => { this.scheduledScriptFailure ??= error },
+        } : undefined
+      if (scheduledScripts) {
+        const assertOwner = scheduledScripts.assertCurrent
+        scheduledScripts.assertCurrent = () => {
+          assertOwner()
+          if (this.scheduledScriptFailure) throw this.scheduledScriptFailure
+        }
+      }
       if (scope && this.taskRunStore) {
         const modelId = queued.employee?.modelId ?? 'local'
         await this.taskRunStore.create(scope, {
@@ -1083,20 +1116,20 @@ export class TaskRuntime {
         })
         parentCreated = true
       }
-      const origin = plan.scheduledOrigin
       const scheduledTools = scope && origin
         ? this.scheduledOperations?.bind(scope, origin, taskId, plan.planHash) : undefined
       const wechatOutbound = scope && this.wechatOutbound && scheduledTools
         ? this.wechatOutbound(scope, queued.signal) : undefined
       arrangement = new ArrangementExecutor({
+        scheduledScripts,
         fullFileAccess: queued.fullFileAccess,
         scheduledTools,
         wechatOutbound,
         resolveConnectorBinding: scheduledTools && scope && origin?.connectorRevision && !origin.localOnly && this.connectorBinding ? async () => {
-          const binding = await this.connectorBinding!(scope)
-          if (binding && binding.revision === origin.connectorRevision) return binding
-          return undefined
-        } : undefined,
+            const binding = await this.connectorBinding!(scope)
+            if (binding && binding.revision === origin.connectorRevision) return binding
+            return undefined
+          } : undefined,
         createModelTrace: this.createModelTrace,
         scope,
         taskManager: this.taskManager,

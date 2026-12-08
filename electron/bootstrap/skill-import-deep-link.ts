@@ -1,16 +1,28 @@
 import type { App } from 'electron'
 import { parseSkillImportLink } from '../common/skill-import-link'
 import { logger } from '../common/logger'
+import { parseWindowsWechatShareArg } from '../runtime/windows-wechat-share'
 
 export type SkillImportLink = { instanceId: string; sessionId: string }
 
 /** Register synchronously, before whenReady, so macOS cold-start URLs cannot be lost. */
 export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'removeListener' | 'requestSingleInstanceLock' | 'quit'>,
-  options: { argv: readonly string[]; trustedInstances: ReadonlySet<string>; focus(): void }) {
+  options: { argv: readonly string[]; trustedInstances: ReadonlySet<string>; focus(): void; windowsShare?: boolean; acceptLinks?: boolean }) {
+  const acceptLinks = options.acceptLinks !== false
   const queue: SkillImportLink[] = []
   let consume: ((link: SkillImportLink) => Promise<void>) | undefined
   let draining = false
   let disposed = false
+  let onShare: ((id: string, cold: boolean) => void) | undefined
+  let earlyShare: { id: string; cold: boolean; at: number } | undefined
+  const shareFrom = (argv: readonly string[], cold: boolean) => {
+    if (!options.windowsShare || disposed) return false
+    const ids = argv.map(parseWindowsWechatShareArg).filter((id): id is string => id !== undefined)
+    if (ids.length !== 1) return false
+    if (onShare) onShare(ids[0], cold)
+    else earlyShare ??= { id: ids[0], cold, at: Date.now() }
+    return true
+  }
   const log = logger.child('skill-import-link')
   const drain = async () => {
     if (draining || !consume || disposed) return
@@ -23,6 +35,7 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
     } finally { draining = false }
   }
   const enqueue = (raw: string) => {
+    if (!acceptLinks) return
     const link = parseSkillImportLink(raw, options.trustedInstances)
     if (!link || disposed) return
     if (queue.some(item => item.instanceId === link.instanceId && item.sessionId === link.sessionId)) return
@@ -33,24 +46,33 @@ export function installSkillImportDeepLinks(application: Pick<App, 'on' | 'remov
   const onUrl = (event: { preventDefault(): void }, url: string) => { event.preventDefault(); enqueue(url) }
   const onSecondInstance = (_event: unknown, argv: string[]) => {
     const links = argv.filter(arg => arg.startsWith('sep-import:'))
-    if (!links.length) options.focus()
+    if (!shareFrom(argv, false) && !links.length) options.focus()
     for (const arg of links) enqueue(arg)
   }
-  application.on('open-url', onUrl)
+  if (acceptLinks) application.on('open-url', onUrl)
   const primary = application.requestSingleInstanceLock()
   if (!primary) {
     application.removeListener('open-url', onUrl)
     application.quit()
   } else {
     application.on('second-instance', onSecondInstance)
+    shareFrom(options.argv, true)
     for (const arg of options.argv) if (arg.startsWith('sep-import:')) enqueue(arg)
   }
   return {
     primary,
+    attachWindowsShare(handler: (id: string, cold: boolean) => void): void {
+      onShare = handler
+      const item = earlyShare
+      earlyShare = undefined
+      if (!disposed && item && Date.now() - item.at < 25_000) handler(item.id, item.cold)
+    },
     hasPendingLinks(): boolean { return queue.length > 0 },
     attach(handler: (link: SkillImportLink) => Promise<void>): void { consume = handler; void drain() },
     dispose(): void {
       disposed = true
+      earlyShare = undefined
+      onShare = undefined
       queue.length = 0
       application.removeListener('open-url', onUrl)
       application.removeListener('second-instance', onSecondInstance)

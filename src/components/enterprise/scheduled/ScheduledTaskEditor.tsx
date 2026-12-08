@@ -51,7 +51,6 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
   const [mode, setMode] = useState<ScheduledTaskDraft['mode']>(original && original.input.mode !== 'empty-text' ? original.input.mode ?? 'employee' : prefill?.mode === 'employee' || prefill?.mode === 'auto' ? prefill.mode : 'general')
   const [employeeId, setEmployeeId] = useState(original?.input.subscriptionId ?? prefill?.subscriptionId ?? '')
   const [timing, setTiming] = useState(() => initialTiming(original?.input))
-  const workspaceOnly = !!(original?.input.workspaceIdentity || original?.input.localWorkspaceIdentity)
   const initialRange = original?.input.dataRange
   const [rangeKind, setRangeKind] = useState<ScheduledDataRange['kind'] | ''>(initialRange?.kind ?? '')
   const [rangeFrom, setRangeFrom] = useState(initialRange?.kind === 'fixed' ? initialRange.from : '')
@@ -94,7 +93,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       : rangeKind === 'calendar' ? { kind: rangeKind, basis: rangeBasis, unit: rangeUnit, offset: rangePeriods === '' ? NaN : -Number(rangePeriods) }
       : rangeKind === 'rolling' ? { kind: rangeKind, basis: rangeBasis, hours: Number(rangeHours) } : undefined)
     if (!range.success) { setError('请检查数据日期范围：结束日期不得早于开始日期，周期与小时须填写有效整数。'); return }
-    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), ...(range.data ? { dataRange: range.data } : {}), permissions: scheduledPermissionsForPreset(workspaceOnly ? 'workspace-edit' : settings.permissions.preset), modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
+    const input = scheduleInputSchema.safeParse({ ...base, goal, ...(clientImages ? { clientImages } : {}), ...(range.data ? { dataRange: range.data } : {}), permissions: scheduledPermissionsForPreset(settings.permissions.preset), modelId: settings.modelId, ...(general ? {} : { subscriptionId: employeeId }) })
     if (!input.success) { setError('请检查标题、工作目录、执行设置和时间。'); return }
     submitting.current = true
     try {
@@ -112,7 +111,7 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       <label className="sr-only" htmlFor="scheduled-title">任务名称</label><input id="scheduled-title" className="ent-sch-title-input" value={name} maxLength={160} required onChange={event => setName(event.target.value)} placeholder="定时任务标题" />
       <div className="ent-sch-composer">
         <label className="sr-only" htmlFor="scheduled-goal">工作目标</label><textarea id="scheduled-goal" ref={input} value={goal} maxLength={16000} required rows={5} onChange={event => setGoal(event.target.value)} placeholder="描述要完成的工作及需要交付的文件" />
-        <ScheduledExecutionFields workspaceOnly={workspaceOnly} value={{ goal, mode, subscriptionId: employeeId, settings }} employees={workspace.myEmployees} onChange={patch => { if (patch.mode) setMode(patch.mode); if (patch.subscriptionId !== undefined) setEmployeeId(patch.subscriptionId); if (patch.settings) setSettings(value => ({ ...value, ...patch.settings })) }} action={<ComposerResizeHandle inputRef={input} />} onChooseFolder={async path => { try { return await workspace.chooseFolder(path) } catch { setError('无法选择目录，请重试。'); return null } }} />
+        <ScheduledExecutionFields value={{ goal, mode, subscriptionId: employeeId, settings }} employees={workspace.myEmployees} onChange={patch => { if (patch.mode) setMode(patch.mode); if (patch.subscriptionId !== undefined) setEmployeeId(patch.subscriptionId); if (patch.settings) setSettings(value => ({ ...value, ...patch.settings })) }} action={<ComposerResizeHandle inputRef={input} />} onChooseFolder={async path => { try { return await workspace.chooseFolder(path) } catch { setError('无法选择目录，请重试。'); return null } }} />
       </div>
       {(requiresImageCounts || original?.input.clientImages || !!imageCounts.generate || !!imageCounts.edit) && <div className="ent-sch-repeat" role="group" aria-label="客户端图片交付">
         <div className="ent-sch-time-row"><label htmlFor="scheduled-image-generate">客户端生图（张）</label><input id="scheduled-image-generate" type="number" min={0} max={32} value={imageCounts.generate} onChange={event => setImageCounts(counts => ({ ...counts, generate: Number(event.target.value) }))} /></div>
