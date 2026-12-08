@@ -174,14 +174,18 @@ test('download orchestration refreshes temporary URLs, waits for publication and
   const directory = await mkdtemp(join(tmpdir(), 'sep-pull-orchestrate-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'server-pull-plan.json'), JSON.stringify({ ...artifactIdentity(env), version: '1.2.3' }))
-  let urls = 0, downloads = 0, publications = 0, unavailableZipResponses = 1
+  let urls = 0, downloads = 0, publications = 0, unavailableMetadataResponses = 1, unavailableZipResponses = 1
   const retryDelays = []
   const metadata = { id: 77, name: artifactIdentity(env).artifactName, expired: false, size_in_bytes: 100, digest: `sha256:${'b'.repeat(64)}`, workflow_run: { id: 1234, head_sha: env.GITHUB_SHA } }
-  const api = async path => path.endsWith('/zip')
-    ? unavailableZipResponses-- > 0
-      ? { status: 404, headers: new Headers() }
-      : { status: 302, headers: new Headers({ location: `https://productionresultssa1.blob.core.windows.net/a?sig=${++urls}` }) }
-    : { json: async () => metadata }
+  const api = async path => {
+    if (path.endsWith('/zip')) {
+      return unavailableZipResponses-- > 0
+        ? { status: 404, headers: new Headers() }
+        : { status: 302, headers: new Headers({ location: `https://productionresultssa1.blob.core.windows.net/a?sig=${++urls}` }) }
+    }
+    if (unavailableMetadataResponses-- > 0) return { status: 404 }
+    return { json: async () => metadata }
+  }
   const remote = async (_context, request) => {
     assert(!JSON.stringify(request).includes('github-secret'))
     if (request.mode === 'download') {
@@ -194,7 +198,7 @@ test('download orchestration refreshes temporary URLs, waits for publication and
   }
   const options = { api, remote, ssh: async (_env, action) => action({}), sleep: async ms => retryDelays.push(ms) }
   assert.equal((await publishByServerPull('77', directory, { ...env, GH_TOKEN: 'github-secret' }, options)).status, 'published')
-  assert.deepEqual(retryDelays, [1000])
+  assert.deepEqual(retryDelays, [1000, 1000])
   assert.equal(urls, 2)
   assert.equal(publications, 1)
   publications = 0
