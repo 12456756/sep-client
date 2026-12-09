@@ -4,14 +4,31 @@ import { scheduledVerifiedWithWarnings } from '../../shared/scheduled-assessment
 import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-delivery'
 import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
+import type { ScheduledFollowup } from '../../shared/scheduled-output-requirements'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
-import type { WorkItem } from './types'
+import type { AppRoute, WorkItem } from './types'
 export { localDateTime, scheduledInstant } from '../../shared/zoned-time'
 export { terminalScheduledRuns as TERMINAL_RUNS } from '../../shared/scheduled-task-state'
 
 export function scheduledResultFiles(work: WorkItem) {
   return work.deliverables.flatMap(({ category, name, nodeId, deliverableId }) =>
     category === 'final' && nodeId && deliverableId ? [{ name, file: { taskId: work.id, nodeId, deliverableId } }] : [])
+}
+
+export function scheduledFollowupRoute(run: Pick<ScheduledOccurrence, 'status' | 'id' | 'taskId' | 'definitionId'>,
+  works: readonly WorkItem[]): AppRoute | undefined {
+  if (run.status !== 'completed') return
+  const linked = works.find(work => work.workType.state === 'resolved' && work.workType.kind === 'conversation' &&
+    work.scheduledFollowup?.taskId === run.taskId && work.scheduledFollowup.definitionId === run.definitionId &&
+    work.scheduledFollowup.occurrenceId === run.id)
+  if (linked) return { name: 'work', workId: linked.id }
+  const source = works.find(work => work.id === run.taskId && work.scheduledOrigin?.definitionId === run.definitionId &&
+    work.scheduledOrigin.occurrenceId === run.id)
+  if (source && scheduledResultFiles(source).length) return { name: 'arrange', mode: 'chat', scheduledSourceTaskId: source.id }
+}
+
+export function scheduledHistoryRoute(source: Pick<ScheduledFollowup, 'definitionId' | 'occurrenceId'>): AppRoute {
+  return { name: 'scheduled', taskId: source.definitionId, runId: source.occurrenceId, view: 'history' }
 }
 
 export const RUN_LABELS: Record<ScheduledRunStatus, string> = {

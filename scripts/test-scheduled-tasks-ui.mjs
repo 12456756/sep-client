@@ -187,12 +187,16 @@ function App() {
  return <div className={dark ? 'ent-shell dark' : 'ent-shell'}><AppSideNav enterpriseName='示例企业' enterpriseMark='企' current={route.name} needsMeCount={0} canManage={false} userName='测试成员' collapsed={false} onToggleCollapse={() => {}} onNavigate={navigate} onOpenSettings={() => {}} onCheckUpdate={() => {}} onLogout={() => {}} /><main className='ent-shell-main'><header className='ent-topbar'>定时任务</header><div className={followupMode ? 'ent-scroll ent-scroll-work' : 'ent-scroll'}>{route.name === 'scheduled' ? <ScheduledTasksPage workspace={workspace} scopeKey={scope} /> : followupMode ? <WorkHubPage workspace={workspace} /> : <WorkDetailPage workspace={workspace} workId={route.workId ?? 'work'} />}</div></main></div>;
 }
 if (followupMode) {
- const scheduledAt = Date.now() + 3600000;
+ const scheduledAt = Date.parse('2026-11-20T01:00:00Z');
  data.definitions.push({ id: 'recurring-report', revision: 4, enabled: true, deleted: false, nextRunAt: scheduledAt, planInputKey: 'key', createdAt: Date.now(), updatedAt: Date.now(),
   input: { name: '经营日报', goal: '生成经营日报', subscriptionId: 'employee', modelId: 'test-model', workDir: 'D:/reports', timezone: 'Asia/Shanghai', scheduledAt, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, recurrence: { frequency: 'daily', interval: 1 } },
   plan: { status: 'ready', objective: '生成经营日报', instruction: '制作经营日报', expectedOutput: 'report.xlsx', deliverables: [{ id: 'report', name: '经营日报', path: 'report.xlsx', format: 'xlsx', contentOutline: ['日报'], acceptanceCriteria: ['文件可用'] }] } });
  window.seedRun('completed');
  data.occurrences[0].finishedAt = Date.now();
+ const earlier = data.occurrences[0];
+ data.occurrences.push({ ...copy(earlier), id: 'newer-run', taskId: 'newer-work', status: 'failed',
+  scheduledAt: scheduledAt + 86400000, firstEligibleAt: scheduledAt + 86400000 });
+ data.definitions[0].input.name = '更名后的经营日报';
 }
 createRoot(document.getElementById('root')).render(<FeedbackProvider><React.StrictMode><App /></React.StrictMode></FeedbackProvider>);
 const importRoot = createRoot(document.body.appendChild(document.createElement('div')));
@@ -237,14 +241,25 @@ try {
       const button = page.getByRole('button', { name: '继续对话', exact: true })
       const newChat = page.getByRole('region', { name: '新建工作', exact: true })
       const editor = newChat.getByRole('textbox', { name: '工作目标', exact: true })
+      const source = page.getByRole('group', { name: '定时任务来源', exact: true })
+      const execution = page.getByRole('region', { name: '本次执行详情', exact: true })
+      const timepoints = page.getByRole('group', { name: '执行时间点', exact: true })
       const retryAttachment = viewport.width === 1280
       if (retryAttachment) await page.evaluate(() => { window.failFollowupAttachment = true })
+      if (viewport.width <= 760) {
+        await page.evaluate(() => window.scheduleNavigate({ name: 'scheduled', taskId: 'recurring-report', view: 'history' }))
+        await execution.getByRole('heading', { name: '2026/11/21 09:00:00' }).waitFor()
+        assert.equal(await button.count(), 0)
+        await timepoints.getByRole('button', { name: /2026\/11\/20 09:00:00/ }).click()
+      }
       try { await button.click({ timeout: 4000 }) }
       catch (error) {
         throw new Error(JSON.stringify({ viewport, errors, body: await page.locator('body').innerText() }), { cause: error })
       }
       await editor.waitFor()
       await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '工作目标')
+      await source.getByText('经营日报', { exact: true }).waitFor()
+      await source.getByText('2026/11/20 09:00:00', { exact: true }).waitFor()
       if (retryAttachment) await newChat.getByRole('button', { name: '重试添加', exact: true }).click()
       await newChat.getByText('经营日报.xlsx', { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => window.followupCalls.start.length), 0)
@@ -255,6 +270,8 @@ try {
       await newChat.getByRole('button', { name: '开始工作', exact: true }).click()
       const panel = page.getByRole('region', { name: '工作对话', exact: true })
       await panel.waitFor()
+      await source.getByText('经营日报', { exact: true }).waitFor()
+      await source.getByText('2026/11/20 09:00:00', { exact: true }).waitFor()
       const calls = await page.evaluate(() => window.followupCalls)
       const request = { action: 'attach', sessionId: 'followup-files',
         file: { taskId: 'work', nodeId: 'employee-work', deliverableId: 'report' } }
@@ -277,7 +294,12 @@ try {
       await panel.getByRole('textbox', { name: '给员工的下一句话' }).fill('使用新版做汇报')
       await panel.getByRole('button', { name: '发送', exact: true }).click()
       assert.deepEqual(await page.evaluate(() => window.followupCalls.continue), [{ taskId: 'followup-work', text: '使用新版做汇报' }])
-      await page.getByRole('button', { name: '查看定时来源', exact: true }).click()
+      await source.getByRole('button', { name: '查看本次执行记录', exact: true }).click()
+      await execution.getByRole('heading', { name: '2026/11/20 09:00:00' }).waitFor()
+      await execution.getByRole('button', { name: '继续对话', exact: true }).click()
+      await panel.waitFor()
+      await source.getByRole('button', { name: '查看本次执行记录', exact: true }).click()
+      await execution.getByRole('button', { name: '查看工作详情与成果', exact: true }).click()
       await button.click()
       await panel.waitFor()
       assert.equal(await page.evaluate(() => window.followupCalls.start.length), 1)

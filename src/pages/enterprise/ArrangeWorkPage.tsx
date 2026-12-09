@@ -22,6 +22,8 @@ import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterpris
 import { useModelPreference } from '../../components/workspace/model-preference-scope';
 import { useTaskModel } from '../../features/enterprise/use-task-model';
 import { scheduledResultFiles } from '../../features/enterprise/scheduled-task-model';
+import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
+import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
 
 interface Props {
   planningDraftId?: string;
@@ -79,6 +81,8 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
     modelId: planningDraftId ? runSettings.modelId || saved?.draft.planningModelId || saved?.progress?.modelId || ''
     : activeMode === 'manual' ? runSettings.modelId : taskModel.modelId };
   const scheduledSource = scheduledSourceTaskId ? workspace.works.find(work => work.id === scheduledSourceTaskId && work.scheduledOrigin) : undefined;
+  const scheduledOrigin = scheduledSource?.scheduledOrigin;
+  const scheduled = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!scheduledOrigin);
   useEffect(() => {
     if (!saved || hydrated.current) return;
     hydrated.current = true;
@@ -210,7 +214,9 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
 
   return (
     <div className={`ent-arr ent-arr-mode-${activeMode}${planningDraftId ? ' ent-arr-restored' : ''}`}>
-      {!planningDraftId && <div className="ent-arr-workbench-head">
+      {scheduledSource && scheduledOrigin && <ScheduledFollowupSource source={{ taskId: scheduledSource.id, ...scheduledOrigin }}
+        data={scheduled.data} fallbackTitle={scheduledSource.title} navigate={workspace.navigate} />}
+      {!planningDraftId && !scheduledOrigin && <div className="ent-arr-workbench-head">
         <div className="ent-arr-mode-switch" role="tablist" aria-label="安排工作模式">
           <button
             type="button"

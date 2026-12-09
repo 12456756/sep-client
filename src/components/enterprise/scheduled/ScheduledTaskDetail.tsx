@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FileText, Pencil, RotateCcw, Trash2 } from 'lucide-react'
+import { FileText, MessageCircle, Pencil, RotateCcw, Trash2 } from 'lucide-react'
 import type { ScheduledWorkPlan, ScheduledDefinition, ScheduledOccurrence } from '../../../shared/scheduled-tasks'
 import { retiredScheduledExecutionMessage } from '../../../shared/scheduled-tasks'
 import { describeScheduledWechatIntent, previewScheduledWechatIntent } from '../../../shared/scheduled-wechat-delivery'
@@ -8,7 +8,7 @@ import { isManualRetryStatus, manualRetryRestriction, scheduledRunRecordedAt, sc
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
-import { canResumeSchedule, definitionLabel, recurrenceLabel, runActions, scheduledRunPresentation, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
+import { canResumeSchedule, definitionLabel, recurrenceLabel, runActions, scheduledFollowupRoute, scheduledRunPresentation, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
 import { scheduledCreationLabels } from '../../../features/enterprise/scheduled-task-home'
 import { hasScheduledFullFileAccess } from '../../../shared/scheduled-tasks'
 import { EmployeeFace } from '../EmployeeFace'
@@ -62,6 +62,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
   const operation = command?.pending ? command.action : undefined
   const { active, busyReason, editReason } = scheduledTaskRestrictions(runs, operation)
   const selected = runs.find(run => run.id === route.runId) ?? runs[0]
+  const followupRoute = selected && scheduledFollowupRoute(selected, workspace.works)
   const topRetryId = selected?.manualRetry && selected.id === runs[0]?.id ? selected.id : null
   useEffect(() => { if (topRetryId && runListRef.current) runListRef.current.scrollTop = 0 }, [tab, topRetryId])
   const seenTime = runs.some(run => !run.manualRetry && run.scheduledAt === definition.input.scheduledAt)
@@ -136,6 +137,7 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
             <ScheduledAssessment run={selected} execution={workspace.works.find(work => work.id === selected.taskId)?.arrangementExecution} scopeKey={workspace.attachmentScopeKey} />
             <div className="ent-sch-actions">
               {workspace.works.some(work => work.id === selected.taskId) ? <button type="button" className="ent-btn primary" onClick={() => openWork(selected)}>查看工作详情与成果</button> : <span className="ent-sch-help">尚无可查看的工作详情</span>}
+              {followupRoute && <button type="button" className="ent-btn" onClick={() => workspace.navigate(followupRoute)}><MessageCircle size={16} aria-hidden />继续对话</button>}
               {retryableRun && (retried
                 ? <button type="button" className="ent-btn" onClick={() => openRun(retried.id)}>查看重试记录</button>
                 : <button type="button" className="ent-btn" disabled={Boolean(retryReason)} title={retryReason} onClick={() => void retryRun(retryableRun)}><RotateCcw size={16} aria-hidden />立即重试</button>)}

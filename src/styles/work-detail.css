@@ -258,6 +258,15 @@
 .ent-wk-file-diff pre { max-height: 8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ent-wk-file-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .ent-scheduled-followup { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.ent-scheduled-followup-source {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: 100%;
+}
+.ent-scheduled-followup-source > div {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; overflow-wrap: anywhere;
+}
+.ent-scheduled-followup-source strong { font-size: var(--ent-fs-ui); }
+.ent-scheduled-followup-source span { font-size: var(--ent-fs-ui); color: var(--ent-ink-3); }
+.ent-arr > .ent-scheduled-followup-source { flex: 0 0 auto; padding-bottom: 10px; border-bottom: 1px solid var(--ent-line); }
 .ent-scheduled-followup-form { display: grid; gap: 8px; width: 100%; }
 .ent-scheduled-followup-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;

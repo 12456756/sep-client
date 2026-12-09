@@ -7,8 +7,28 @@ import {
   MAX_SCHEDULED_OUTPUT_REQUIREMENTS, scheduledOutputRequirementsSchema, supportsScheduledOutputRequirement,
   type ScheduledOutputRequirement,
 } from '../../../shared/scheduled-output-requirements'
-import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
+import type { ScheduledFollowup } from '../../../shared/scheduled-output-requirements'
+import type { ScheduledDefinition, ScheduledSnapshot } from '../../../shared/scheduled-tasks'
+import { scheduledRunRecordedAt } from '../../../shared/scheduled-task-state'
+import { scheduledHistoryRoute, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
+
+export function ScheduledFollowupSource({ source, data, fallbackTitle, navigate }: {
+  source: ScheduledFollowup; data: ScheduledSnapshot | null; fallbackTitle?: string; navigate: EnterpriseWorkspace['navigate']
+}) {
+  const run = data?.occurrences.find(item => item.id === source.occurrenceId &&
+    item.definitionId === source.definitionId && item.taskId === source.taskId)
+  const definition = data?.definitions.find(item => item.id === source.definitionId)
+  return <div className="ent-scheduled-followup-source" role="group" aria-label="定时任务来源">
+    <div>
+      <strong>{run?.input.name ?? definition?.input.name ?? fallbackTitle ?? '定时任务'}</strong>
+      {run && <span title={run.input.timezone}>{scheduleTime(scheduledRunRecordedAt(run), run.input.timezone)}</span>}
+    </div>
+    <button type="button" className="ent-btn sm ghost" onClick={() => navigate(scheduledHistoryRoute(source))}>
+      <History size={15} aria-hidden />查看本次执行记录
+    </button>
+  </div>
+}
 
 const ruleLabels = { 'text-contains': '包含文字', 'xlsx-sheet': '包含工作表', 'xlsx-header': '包含列名' } as const
 type RuleKind = keyof typeof ruleLabels
@@ -118,13 +138,12 @@ export function ScheduledFollowupRequirements({ work, workspace, schedule }: { w
     }
   }
   return <section className="ent-flow-act ent-scheduled-followup" aria-label="定时任务来源和产出要求">
-    <div className="ent-scheduled-followup-actions">
-      <button type="button" className="ent-btn sm ghost" onClick={() => workspace.navigate({ name: 'work', workId: source.taskId })}>
-        <History size={15} aria-hidden />查看定时来源
-      </button>
-      {!!targets.length && <button ref={trigger} type="button" className="ent-btn sm" aria-expanded={editing} onClick={() => { if (!draft) begin() }}>应用到以后每次执行</button>}
+    <ScheduledFollowupSource source={source} data={schedule.data} navigate={workspace.navigate}
+      fallbackTitle={workspace.works.find(item => item.id === source.taskId)?.title} />
+    {!!targets.length && <div className="ent-scheduled-followup-actions">
+      <button ref={trigger} type="button" className="ent-btn sm" aria-expanded={editing} onClick={() => { if (!draft) begin() }}>应用到以后每次执行</button>
       {saved ? <span className="ent-hint" role="status">产出要求已保存</span> : null}
-    </div>
+    </div>}
     {draft ? <form ref={formRef} className="ent-scheduled-followup-form" onSubmit={event => { event.preventDefault(); void apply() }}>
       {draft.rules.map(rule => {
         const target = targets.find(candidate => keyOf(candidate) === keyOf(rule))
