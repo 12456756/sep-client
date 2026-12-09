@@ -1672,7 +1672,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
             ...(mcp.builtinBrowser && config.browserProfileScopeDir ? ['可复用本账号保存在 CSEP 的网站登录态。先打开目标网站核验登录，不从其他对话继承标签页。浏览器正被占用时报告原因，不循环重试。'] : []),
             '需要登录、扫码或验证码时报告未执行。表单使用普通网页工具操作，根据站点实际反馈验证结果。']
           : mcp.builtinBrowser ? [...PLAYWRIGHT_HANDOFF_GUIDELINES, ...(config.browserProfileScopeDir && !config.toolPolicy?.unattended
-            ? ['同一企业和成员的桌面对话默认复用 CSEP 浏览器保存的网站登录态，但不复用其他对话的标签页。先打开目标网页并核验登录状态，只有确实需要登录或验证时才请求人工接管。其他对话正在使用浏览器时，说明原因，不要循环重试。']
+            ? ['同一企业和成员的桌面对话默认复用 CSEP 浏览器保存的网站登录态，但不复用其他对话的标签页。先打开目标网页并核验登录状态，只有确实需要登录或验证时才请求人工接管。若其他会话占用账号浏览器资料，当前会话会自动切换到不含保存登录态的独立临时上下文；根据工具结果告知用户，若需登录则在当前会话请求人工接管。']
             : [])] : [])].join('\n')
         : mcp.browserUnavailable ? '本轮内置浏览器工具初始化失败。可以继续处理无需浏览器的工作；若必须获取网页资料而无其他授权来源，请明确说明未能核实，不要编造。' : undefined
       const executionPrompt = !config.disableTools && !config.toolPolicy?.unattended

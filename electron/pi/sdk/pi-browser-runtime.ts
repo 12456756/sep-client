@@ -33,6 +33,7 @@ const operationTimeoutMs = 90_000
 const handoffTimeoutMs = 220_000
 const transientConnectionError = /^net::ERR_(?:CONNECTION_CLOSED|CONNECTION_RESET|NETWORK_CHANGED)$/
 class BrowserLaunchError extends Error {}
+class BrowserProfileBusyError extends BrowserLaunchError {}
 const browserLaunchMessage = '无法启动浏览器。请检查 Microsoft Edge 或 Google Chrome 是否已安装且允许启动。'
 const inlineSnapshotSchema = z.object({ depth: z.number().optional(), boxes: z.boolean().optional() }).strict()
 const simpleClick = z.object({ target: z.string().regex(/^(?:f[1-9]\d{0,8})?e[1-9]\d{0,8}$/), element: z.string().max(500).optional(),
@@ -101,6 +102,7 @@ export class BrowserModeSession {
   private visibilityApplied = false
   private lost = false
   private disposed = false
+  private profileFallbackNoticePending = false
   private opening?: Promise<BrowserContext>
   private changing?: Promise<boolean>
   private watchedNavigation?: { url: string; failedPage?: Page; httpStatus?: number; responseLimit?: BrowserRateLimit }
@@ -122,7 +124,7 @@ export class BrowserModeSession {
     if (previous === this) return
     if (previous?.cleanupFailed) throw new BrowserLaunchError('无法确认之前的浏览器已关闭，请关闭 CSEP 的浏览器窗口后重启客户端。')
     if (previous && (previous.unattended || previous.activeOperations || previous.opening || previous.changing)) {
-      throw new BrowserLaunchError('其他对话或定时任务正在使用浏览器，请等它完成后再试。')
+      throw new BrowserProfileBusyError('其他对话或定时任务正在使用浏览器，请等它完成后再试。')
     }
     // Reserve the profile synchronously, before waiting for the previous browser to flush it.
     owners.set(key, this)
@@ -155,6 +157,11 @@ export class BrowserModeSession {
   rateLimitSnapshot(): ReadonlyMap<string, BrowserRateLimit> { return this.accessGuard.snapshot() }
   inspectRateLimit(page?: Page): Promise<BrowserRateLimit | undefined> { return this.accessGuard.inspect(page) }
   openedPages(): Page[] { return this.context?.pages() ?? [] }
+  takeProfileFallbackNotice(): boolean {
+    const pending = this.profileFallbackNoticePending
+    this.profileFallbackNoticePending = false
+    return pending
+  }
 
   async watchNavigation(destination: URL, signal: AbortSignal, run: () => Promise<McpToolResult>): Promise<{
     result: McpToolResult; canRetry: boolean; blocked?: BrowserRateLimit; httpStatus?: number
@@ -275,7 +282,14 @@ export class BrowserModeSession {
     }
     signal.throwIfAborted()
     try {
-      if (profileRoot) await this.claimProfile(profileRoot)
+      if (profileRoot) {
+        try { await this.claimProfile(profileRoot) }
+        catch (error) {
+          if (!(error instanceof BrowserProfileBusyError) || this.unattended) throw error
+          profileRoot = undefined
+          this.profileFallbackNoticePending = true
+        }
+      }
       for (const channel of channels) {
         signal.throwIfAborted()
         const context = await this.openCandidate(playwright, channel, profileRoot, signal)
@@ -587,6 +601,10 @@ async function createBuiltinBrowserRuntime(
         clearTimeout(timer)
         if (onAbort) operationSignal.removeEventListener('abort', onAbort)
       }
+    }).then(result => {
+      if (!browser.takeProfileFallbackNotice()) return result
+      return { ...result, content: [...result.content, { type: 'text' as const,
+        text: '账号浏览器资料正被其他会话使用，本次已切换到独立临时浏览器上下文，没有加载或保存账号的登录态。需要登录时，请在当前会话请求浏览器人工接管。' }] }
     })
     const navigate = active.tools.find(tool => tool.name === BROWSER_NAVIGATE_TOOL)
     const linkClaims = new Map<string, { page: Page; source: string; target: string; href: string }>()
