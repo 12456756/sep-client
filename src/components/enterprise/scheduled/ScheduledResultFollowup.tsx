@@ -1,8 +1,6 @@
-import { ArrowUp, FileText, History, MessageCircle, Plus, Trash2 } from 'lucide-react'
+import { History, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { GENERAL_ASSISTANT_ID } from '../../../features/enterprise/general-assistant'
-import { defaultConversationRunSettings } from '../../../features/enterprise/run-settings'
-import type { WorkDeliverable, WorkItem } from '../../../features/enterprise/types'
+import type { WorkItem } from '../../../features/enterprise/types'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
 import {
@@ -11,95 +9,6 @@ import {
 } from '../../../shared/scheduled-output-requirements'
 import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
-
-type FinalFile = WorkDeliverable & { nodeId: string; deliverableId: string }
-
-export function ScheduledResultFollowup({ work, workspace }: { work: WorkItem; workspace: EnterpriseWorkspace }) {
-  const files = work.deliverables.filter((file): file is FinalFile => file.category === 'final' && !!file.nodeId && !!file.deliverableId)
-  const linked = workspace.works.find(item => item.scheduledFollowup?.taskId === work.id && item.workType.state === 'resolved' && item.workType.kind === 'conversation')
-  const [editing, setEditing] = useState(false)
-  const [feedback, setFeedback] = useState('')
-  const [selected, setSelected] = useState(() => new Set(files.length === 1 ? [files[0]!.id] : []))
-  const [pending, setPending] = useState(false)
-  const starting = useRef(false)
-  const input = useRef<HTMLTextAreaElement>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const { capture } = useOperationFeedback(`${workspace.attachmentScopeKey}:${work.id}`)
-  useEffect(() => { if (editing) input.current?.focus() }, [editing])
-  if (!files.length && !linked) return null
-  const chosen = files.length === 1 ? files : files.filter(file => selected.has(file.id))
-  const unavailable = pending || workspace.busy
-  const send = async () => {
-    if (starting.current || unavailable || !feedback.trim() || !chosen.length) return
-    const notice = capture()
-    const api = window.electronAPI
-    let sessionId: string | undefined
-    let started = false
-    starting.current = true
-    setPending(true)
-    try {
-      const session = await api.beginAttachmentImport({ target: { kind: 'compose', composerId: crypto.randomUUID() } })
-      sessionId = session.data?.sessionId
-      if (!notice.isCurrent()) return
-      if (!session.success || !session.data || !sessionId) {
-        notice.show(session.error?.message ?? '附件无法准备，请重试。')
-        return
-      }
-      let attachments = session.data.attachments
-      for (const file of chosen) {
-        const result = await api.runResultFileAction({ action: 'attach', sessionId,
-          file: { taskId: work.id, nodeId: file.nodeId, deliverableId: file.deliverableId },
-        })
-        if (!notice.isCurrent()) return
-        if (!result.success || !result.data) {
-          notice.show(`${file.name}：${result.error?.message ?? '无法读取本次产物，请检查文件后重试。'}`)
-          return
-        }
-        attachments = result.data.attachments
-      }
-      started = await workspace.startConversation(GENERAL_ASSISTANT_ID, feedback.trim(), {
-        permissions: defaultConversationRunSettings('workspace-edit').permissions,
-        attachmentSessionId: sessionId, attachmentRefs: attachments.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })),
-        scheduledSourceTaskId: work.id,
-      })
-    } catch (error) {
-      notice.fail(error, 'create')
-    } finally {
-      if (sessionId && !started) await api.cancelAttachmentImport({ sessionId }).catch(() => undefined)
-      starting.current = false
-      if (notice.isCurrent()) setPending(false)
-    }
-  }
-  return <section className="ent-flow-act ent-scheduled-followup" aria-label="定时产物对话">
-    <button ref={trigger} type="button" className="ent-btn sm" onClick={() => {
-      if (linked) workspace.navigate({ name: 'work', workId: linked.id })
-      else setEditing(true)
-    }} aria-expanded={linked ? undefined : editing}><MessageCircle size={15} aria-hidden />继续对话</button>
-    {editing && !linked ? <form className="ent-scheduled-followup-form" onSubmit={event => { event.preventDefault(); void send() }}>
-      <div className="ent-scheduled-followup-files" aria-label="本次产物">
-        {files.map(file => files.length === 1
-          ? <span key={file.id}><FileText size={14} aria-hidden />{file.name}</span>
-          : <label key={file.id}><input type="checkbox" disabled={unavailable} checked={selected.has(file.id)} onChange={event => {
-            const checked = event.target.checked
-            setSelected(current => {
-              const next = new Set(current)
-              if (checked) next.add(file.id)
-              else next.delete(file.id)
-              return next
-            })
-          }} />{file.name}</label>)}
-      </div>
-      <textarea ref={input} aria-label="对本次产物的修改意见" placeholder="输入你想继续处理的内容" rows={3} maxLength={16000}
-        value={feedback} disabled={unavailable} onChange={event => setFeedback(event.target.value)} />
-      <div className="ent-scheduled-followup-actions">
-        <button type="button" className="ent-btn sm ghost" disabled={unavailable} onClick={() => { setEditing(false); trigger.current?.focus() }}>取消</button>
-        <button type="submit" className="ent-btn sm primary" disabled={unavailable || !feedback.trim() || !chosen.length}>
-          <ArrowUp size={15} aria-hidden />{pending ? '正在准备…' : '发送'}
-        </button>
-      </div>
-    </form> : null}
-  </section>
-}
 
 const ruleLabels = { 'text-contains': '包含文字', 'xlsx-sheet': '包含工作表', 'xlsx-header': '包含列名' } as const
 type RuleKind = keyof typeof ruleLabels

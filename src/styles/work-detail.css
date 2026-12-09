@@ -259,19 +259,13 @@
 .ent-wk-file-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .ent-scheduled-followup { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .ent-scheduled-followup-form { display: grid; gap: 8px; width: 100%; }
-.ent-scheduled-followup-actions, .ent-scheduled-followup-files {
+.ent-scheduled-followup-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
 }
-.ent-scheduled-followup-files { font-size: var(--ent-fs-ui); }
-.ent-scheduled-followup-files > span, .ent-scheduled-followup-files > label {
-  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
-}
-.ent-scheduled-followup-files svg { flex: none; }
-.ent-scheduled-followup-form :is(textarea, select, input:not([type=checkbox])) {
+.ent-scheduled-followup-form :is(select, input) {
   min-width: 0; width: 100%; padding: 6px 8px; border: 1px solid var(--ent-line-strong);
   border-radius: 6px; background: var(--ent-panel); color: var(--ent-ink); font: inherit;
 }
-.ent-scheduled-followup-form textarea { resize: vertical; }
 .ent-scheduled-requirement-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .ent-scheduled-requirement-row :is(select, input) { flex: 1 1 105px; }
 .ent-scheduled-requirement-row select:first-child { flex-basis: 155px; }

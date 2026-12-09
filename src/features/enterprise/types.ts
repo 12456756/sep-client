@@ -309,7 +309,7 @@ export type AppRoute =
   | { name: 'employees'; scope?: 'mine' | 'all' }
   | { name: 'employee'; employeeId: string }
   /** employeeId 只在 chat 下有意义：从员工页点「安排工作」时预选那位同事。 */
-  | { name: 'arrange'; templateId?: string; mode?: ArrangeMode; employeeId?: string }
+  | { name: 'arrange'; templateId?: string; mode?: ArrangeMode; employeeId?: string; scheduledSourceTaskId?: string }
   | { name: 'records'; bucket?: 'all' | 'active' | 'mine' | 'done' | 'stopped'; workType?: 'all' | 'conversation' | 'arrangement'; search?: string }
   | { name: 'scheduled'; taskId?: string; view?: 'new' | 'edit' | 'configuration' | 'history' | 'creations'; runId?: string; editSection?: 'data-range' }
   | { name: 'work'; workId: string; executionTaskId?: string }

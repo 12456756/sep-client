@@ -24,6 +24,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { ScheduledTasksPage } from './src/pages/enterprise/ScheduledTasksPage';
 import { WorkDetailPage } from './src/pages/enterprise/WorkDetailPage';
+import { WorkHubPage } from './src/pages/enterprise/WorkHubPage';
 import { WorkScheduleDialog } from './src/components/enterprise/scheduled/WorkScheduleDialog';
 import { AppSideNav } from './src/components/enterprise/AppSideNav';
 import { FeedbackProvider } from './src/components/feedback/FeedbackProvider';
@@ -99,7 +100,12 @@ window.electronAPI = {
   async cancelAttachmentImport() { return { success: true }; },
   async runResultFileAction(request) {
    followupCalls.attachments.push(copy(request));
-   return { success: true, data: { sessionId: request.sessionId, attachments: [{ attachmentId: 'report-copy', sha256: 'a'.repeat(64) }] } };
+   if (window.failFollowupAttachment) {
+    window.failFollowupAttachment = false;
+    return { success: false, error: { message: '测试：附件暂不可用' } };
+   }
+   return { success: true, data: { sessionId: request.sessionId, attachments: [{ attachmentId: 'report-copy', sha256: 'a'.repeat(64),
+    displayName: '经营日报.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', byteLength: 1024, extractionStatus: 'ready', warnings: [] }] } };
   },
   async conversationQueue() { return { success: true, queue: { paused: false, items: [], failed: null } }; },
   async getArrangementDiscussion() { return { success: true, discussion: { messages: [], running: false } }; },
@@ -164,7 +170,7 @@ function App() {
  const work = {id: 'work', title: '行业周报执行结果', goal: '研究行业并生成文件', kind: 'flow', workType: {state: 'resolved', kind: 'arrangement'}, status: 'completed', progress: 100, currentEmployeeId: employee.id, currentEmployeeName: employee.name, steps: [], nextUserAction: null, createdAt: Date.now(), updatedAt: Date.now(), participants: [employee.id], deliverables: [{id: 'report', name: '行业报告.docx', path: 'D:/reports/report.docx', note: '研究成果'}], timeline: [], messages: [{id: 'message', role: 'employee', employeeId: employee.id, employeeName: employee.name, content: '报告已完成。', createdAt: Date.now()}], activities: [], sharedContext: {goal: '', confirmedInputs: [], previousResults: [], userNotes: []}, stopReason: null, workDir: 'D:/reports', scheduledOrigin: {definitionId: data.definitions[0]?.id, occurrenceId: data.occurrences[0]?.id}};
  if (followupMode) Object.assign(work.deliverables[0], { name: '经营日报.xlsx', path: 'D:/reports/report.xlsx', category: 'final', nodeId: 'employee-work', deliverableId: 'report' });
  const workspace = {
-  route, employees, myEmployees: employees, works: conversation ? [work, conversation] : [work], attachmentScopeKey: scope,
+  route, employees, myEmployees: employees, works: conversation ? [work, conversation] : [work], attachmentScopeKey: scope, templates: [],
   navigate, replaceRoute: setRoute, canGoBack: true, goBack: () => setRoute(history.current.pop()), chooseFolder: async () => 'D:/客户资料/报告成果/包含较长路径的目录/项目资料',
   async startConversation(employeeId, text, options) {
    followupCalls.start.push({ employeeId, text, options: copy(options) });
@@ -178,7 +184,7 @@ function App() {
   },
   async sendMessage(taskId, text) { followupCalls.continue.push({ taskId, text }); return true; },
  };
- return <div className={dark ? 'ent-shell dark' : 'ent-shell'}><AppSideNav enterpriseName='示例企业' enterpriseMark='企' current={route.name} needsMeCount={0} canManage={false} userName='测试成员' collapsed={false} onToggleCollapse={() => {}} onNavigate={navigate} onOpenSettings={() => {}} onCheckUpdate={() => {}} onLogout={() => {}} /><main className='ent-shell-main'><header className='ent-topbar'>定时任务</header><div className='ent-scroll'>{route.name === 'scheduled' ? <ScheduledTasksPage workspace={workspace} scopeKey={scope} /> : <WorkDetailPage workspace={workspace} workId={route.workId ?? 'work'} />}</div></main></div>;
+ return <div className={dark ? 'ent-shell dark' : 'ent-shell'}><AppSideNav enterpriseName='示例企业' enterpriseMark='企' current={route.name} needsMeCount={0} canManage={false} userName='测试成员' collapsed={false} onToggleCollapse={() => {}} onNavigate={navigate} onOpenSettings={() => {}} onCheckUpdate={() => {}} onLogout={() => {}} /><main className='ent-shell-main'><header className='ent-topbar'>定时任务</header><div className={followupMode ? 'ent-scroll ent-scroll-work' : 'ent-scroll'}>{route.name === 'scheduled' ? <ScheduledTasksPage workspace={workspace} scopeKey={scope} /> : followupMode ? <WorkHubPage workspace={workspace} /> : <WorkDetailPage workspace={workspace} workId={route.workId ?? 'work'} />}</div></main></div>;
 }
 if (followupMode) {
  const scheduledAt = Date.now() + 3600000;
@@ -229,20 +235,30 @@ try {
     await page.goto(`http://127.0.0.1:${server.address().port}/?${flags}`)
     if (resultFollowupOnly) {
       const button = page.getByRole('button', { name: '继续对话', exact: true })
+      const newChat = page.getByRole('region', { name: '新建工作', exact: true })
+      const editor = newChat.getByRole('textbox', { name: '工作目标', exact: true })
+      const retryAttachment = viewport.width === 1280
+      if (retryAttachment) await page.evaluate(() => { window.failFollowupAttachment = true })
       try { await button.click({ timeout: 4000 }) }
       catch (error) {
         throw new Error(JSON.stringify({ viewport, errors, body: await page.locator('body').innerText() }), { cause: error })
       }
-      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '对本次产物的修改意见')
+      await editor.waitFor()
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '工作目标')
+      if (retryAttachment) await newChat.getByRole('button', { name: '重试添加', exact: true }).click()
+      await newChat.getByText('经营日报.xlsx', { exact: true }).waitFor()
       assert.equal(await page.evaluate(() => window.followupCalls.start.length), 0)
+      assert.equal(await button.count(), 0)
+      assert.equal(await editor.inputValue(), '')
       const opinion = '把华东区单独做一张表，再加一列同比'
-      await page.getByRole('textbox', { name: '对本次产物的修改意见' }).fill(opinion)
-      await page.getByRole('button', { name: '发送', exact: true }).click()
+      await editor.fill(opinion)
+      await newChat.getByRole('button', { name: '开始工作', exact: true }).click()
       const panel = page.getByRole('region', { name: '工作对话', exact: true })
       await panel.waitFor()
       const calls = await page.evaluate(() => window.followupCalls)
-      assert.deepEqual(calls.attachments, [{ action: 'attach', sessionId: 'followup-files',
-        file: { taskId: 'work', nodeId: 'employee-work', deliverableId: 'report' } }])
+      const request = { action: 'attach', sessionId: 'followup-files',
+        file: { taskId: 'work', nodeId: 'employee-work', deliverableId: 'report' } }
+      assert.deepEqual(calls.attachments, retryAttachment ? [request, request] : [request])
       assert.equal(calls.start.length, 1)
       assert.equal(calls.start[0].text, opinion)
       assert.equal(calls.start[0].options.scheduledSourceTaskId, 'work')

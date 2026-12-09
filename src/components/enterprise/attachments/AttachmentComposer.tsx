@@ -31,6 +31,7 @@ interface Props {
   onSelectStarted?: () => void
   onSelectFinished?: (attachments: AttachmentView[] | null) => void
   onBusyChange?: (busy: boolean) => void
+  onError?: (message: string) => void
   listContainer?: HTMLDivElement | null
   connectorId?: ConnectorId
   onConnectorChange: (id?: ConnectorId) => void
@@ -41,10 +42,12 @@ export interface AttachmentComposerOperations {
   addFile(file: Parameters<AddFileToConversation>[0]): Promise<AttachmentView[] | undefined>
 }
 
-export function AttachmentComposer({ target, bindingKey, disabled = false, allowFolderPaste, retainedState, onChange, onSessionChange, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished, onBusyChange, listContainer, connectorId, onConnectorChange, addFileRef, operationsRef, visibleAttachments, conversationXlsx = false }: Props) {
+export function AttachmentComposer({ target, bindingKey, disabled = false, allowFolderPaste, retainedState, onChange, onSessionChange, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished, onBusyChange, onError, listContainer, connectorId, onConnectorChange, addFileRef, operationsRef, visibleAttachments, conversationXlsx = false }: Props) {
   const { capture } = useOperationFeedback(bindingKey)
   const notice = capture()
-  const composer = useAttachmentComposer({ target, bindingKey, disabled, allowFolderPaste, retainedState, onError: message => notice.show(message), onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished })
+  const composer = useAttachmentComposer({ target, bindingKey, disabled, allowFolderPaste, retainedState,
+    onError: message => { if (notice.isCurrent()) (onError ?? notice.show)(message) },
+    onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished })
   const { attachments, select, addFile } = composer
   const folderButton = useRef<HTMLButtonElement>(null)
   useImperativeHandle(addFileRef, () => async file => { await addFile(file) }, [addFile])

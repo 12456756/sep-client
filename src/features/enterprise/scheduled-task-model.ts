@@ -5,8 +5,14 @@ import { scheduledWechatSubmittedCode } from '../../shared/scheduled-wechat-deli
 import { WECHAT_SEND_TOOL } from '../../shared/wechat-connector'
 import { scheduledTaskStateLabels, terminalScheduledRuns, type ScheduledTaskState } from '../../shared/scheduled-task-state'
 import type { ScheduledTaskOperation } from './scheduled-task-client'
+import type { WorkItem } from './types'
 export { localDateTime, scheduledInstant } from '../../shared/zoned-time'
 export { terminalScheduledRuns as TERMINAL_RUNS } from '../../shared/scheduled-task-state'
+
+export function scheduledResultFiles(work: WorkItem) {
+  return work.deliverables.flatMap(({ category, name, nodeId, deliverableId }) =>
+    category === 'final' && nodeId && deliverableId ? [{ name, file: { taskId: work.id, nodeId, deliverableId } }] : [])
+}
 
 export const RUN_LABELS: Record<ScheduledRunStatus, string> = {
   pending: '等待执行', preparing: '检查执行条件', launching: '正在启动', running: '正在执行',

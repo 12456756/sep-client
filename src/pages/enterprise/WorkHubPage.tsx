@@ -27,7 +27,8 @@ export function WorkHubPage({ workspace }: { workspace: EnterpriseWorkspace }) {
     return groups.find(group => group.work.id === id || group.work.recordKey === id || group.executions.some(work => work.id === id))?.work.id ?? id
   }
   const [state, setState] = useState<WorkHubState>(() => enterWorkHubRoute({ filters: readWorkRecordFilters(route), selectedWorkId: null }, route))
-  const [creation, setCreation] = useState<CreationRoute>(() => route.name === 'arrange' ? route : { name: 'arrange' })
+  const followupSourceId = route.name === 'arrange' ? route.scheduledSourceTaskId : undefined
+  const [creation, setCreation] = useState<CreationRoute>(() => route.name === 'arrange' && !followupSourceId ? route : { name: 'arrange' })
   const [creationVersion, setCreationVersion] = useState(0)
   const [listOpen, setListOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1180)
   const [order, setOrder] = useState(() => refreshWorkOrder(groupedWorks))
@@ -40,14 +41,14 @@ export function WorkHubPage({ workspace }: { workspace: EnterpriseWorkspace }) {
   }
   useLayoutEffect(() => {
     setState(current => enterWorkHubRoute(current, route))
-    if (route.name === 'arrange') setCreation(route)
+    if (route.name === 'arrange' && !route.scheduledSourceTaskId) setCreation(route)
     setWorkMenu(null)
     setScheduleSource(null)
   }, [route])
   useLayoutEffect(() => { setWorkMenu(null); setScheduleSource(null) }, [workspace.attachmentScopeKey])
   const nextOrder = refreshWorkOrder(groupedWorks, order)
   useLayoutEffect(() => { setOrder(current => refreshWorkOrder(groupedWorks, current)) }, [groupedWorks])
-  const creationRoute = route.name === 'arrange' ? route : creation
+  const creationRoute = route.name === 'arrange' && !followupSourceId ? route : creation
   const selectedWorkId = route.name === 'arrange' ? null : route.name === 'work' ? resolveWorkId(route.workId)
     : groupedWorks.some(work => work.id === resolveWorkId(state.selectedWorkId)) ? resolveWorkId(state.selectedWorkId) : null
   const selectedGroup = groups.find(group => group.work.id === selectedWorkId)
@@ -72,9 +73,12 @@ export function WorkHubPage({ workspace }: { workspace: EnterpriseWorkspace }) {
       {!listOpen && <div className="ent-work-reopen"><IconHint label="展开工作列表"><button type="button" className="ent-work-icon" aria-label="展开工作列表" onClick={() => setListOpen(true)}><PanelLeftOpen size={18} aria-hidden /></button></IconHint><span>工作</span></div>}
       {excluded && <div className="ent-work-excluded" role="status"><span>当前工作不符合列表筛选，仍保留此对话。</span><button type="button" onClick={() => updateFilters(resetWorkRecordFilters())}>清除筛选</button></div>}
       {/* Keep the creation composer mounted while reading work so unsent input survives. */}
-      <section className="ent-work-create" hidden={Boolean(selectedWorkId)} aria-label="新建工作">
+      <section className="ent-work-create" hidden={Boolean(selectedWorkId || followupSourceId)} aria-label="新建工作">
         <ArrangeWorkPage key={creationVersion} workspace={workspace} templateId={creationRoute.templateId} employeeId={creationRoute.employeeId} mode={creationRoute.mode ?? 'pick'} onWorkCreated={() => setCreationVersion(version => version + 1)} />
       </section>
+      {followupSourceId && <section className="ent-work-create" aria-label="新建工作">
+        <ArrangeWorkPage key={followupSourceId} workspace={workspace} mode="chat" scheduledSourceTaskId={followupSourceId} />
+      </section>}
       {selectedWork?.planningDraft ? <ArrangeWorkPage key={selectedWork.planningDraft.id} workspace={workspace} mode="auto" planningDraftId={selectedWork.planningDraft.id} />
         : selectedGroup && !selectedExecution ? <WorkExecutionList group={selectedGroup} onSelect={executionTaskId => workspace.navigate({ name: 'work', workId: selectedGroup.work.id, executionTaskId })} />
         : selectedExecution ? <>

@@ -27,8 +27,8 @@ import { useTextReferenceComposer } from '../../components/enterprise/attachment
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
-import { ScheduledFollowupRequirements, ScheduledResultFollowup } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
-import { scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { ScheduledFollowupRequirements } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
+import { scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
@@ -72,6 +72,9 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!(origin || work.scheduledFollowup));
   const scheduledRun = origin ? schedule.data?.occurrences.find(item => item.id === origin.occurrenceId && item.definitionId === origin.definitionId && item.taskId === work.id) : undefined;
   const scheduledPresentation = scheduledRun && scheduledRunPresentation(scheduledRun);
+  const linkedConversation = scheduledRun?.status === 'completed' ? workspace.works.find(item =>
+    item.scheduledFollowup?.taskId === work.id && item.workType.state === 'resolved' && item.workType.kind === 'conversation') : undefined;
+  const canFollowUp = scheduledRun?.status === 'completed' && (linkedConversation || scheduledResultFiles(work).length > 0);
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
     ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
@@ -186,6 +189,9 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
         <WorkTypeTag workType={work.workType} />
         <h1>{work.title}</h1>
         <div className="ent-wk-head-actions">
+          {canFollowUp && <button type="button" className="ent-btn sm" onClick={() => workspace.navigate(linkedConversation
+            ? { name: 'work', workId: linkedConversation.id }
+            : { name: 'arrange', mode: 'chat', scheduledSourceTaskId: work.id })}><MessageCircle size={15} aria-hidden />继续对话</button>}
           {isConversation && !origin && !work.fromWechat ? <WechatConversationAttachments taskId={work.id} /> : null}
           <IconHint label="产出结果" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看产出结果" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'results'} onClick={() => openInspector('results')}><FileOutput size={16} aria-hidden /></button></IconHint>
           {isConversation ? <IconHint label="工作过程" side="bottom"><button type="button" className="ent-icon-btn ent-wk-inspector-trigger" aria-label="查看工作过程" aria-haspopup="dialog" aria-controls={`work-inspector-${work.id}`} aria-expanded={panel === 'process'} onClick={() => openInspector('process')}><LoaderCircle size={16} aria-hidden /></button></IconHint> : null}
@@ -243,7 +249,6 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           </section>}
 
           {scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />}
-          {scheduledRun?.status === 'completed' && <ScheduledResultFollowup work={work} workspace={workspace} />}
           {isConversation && work.scheduledFollowup && <ScheduledFollowupRequirements work={work} workspace={workspace} schedule={schedule} />}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
             <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />

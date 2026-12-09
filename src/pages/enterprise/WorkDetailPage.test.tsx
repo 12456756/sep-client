@@ -40,7 +40,7 @@ import { InlineFileApproval, InlineFileApprovals, isInlineFileApproval } from '.
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../shared/python-tool';
 import { ScheduledOperationResults } from '../../components/enterprise/scheduled/ScheduledOperationResults';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
-import { ScheduledFollowupRequirements, ScheduledResultFollowup } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
+import { ScheduledFollowupRequirements } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
 import * as scheduledTaskModel from '../../features/enterprise/scheduled-task-model';
 import type { ScheduledOccurrence } from '../../shared/scheduled-tasks';
 
@@ -91,7 +91,7 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/use-scheduled-tasks': { useScheduledTasks: () => ({ data: scheduledRecord ? { occurrences: [scheduledRecord] } : null, error: null, loading: !scheduledRecord }) },
   '../../features/enterprise/scheduled-task-model': scheduledTaskModel,
   '../../components/enterprise/scheduled/ScheduledAssessment': { ScheduledAssessment },
-  '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupRequirements, ScheduledResultFollowup },
+  '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupRequirements },
   '../../features/enterprise/work-process': workProcess,
   '../../features/enterprise/use-reduced-motion': { usePrefersReducedMotion: () => false },
   '../../features/enterprise/vocabulary': vocabulary,
@@ -674,7 +674,7 @@ describe('WorkDetailPage media entry', () => {
       scheduledRecord = occurrence;
       const completed = renderDetail(source);
       assert.match(completed, /继续对话/);
-      assert.doesNotMatch(completed, /aria-label="工作对话"/);
+      assert.doesNotMatch(completed, /aria-label="工作对话"|对本次产物的修改意见/);
 
       const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
       assert.doesNotMatch(renderDetail(unregistered), /继续对话/);
