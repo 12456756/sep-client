@@ -215,7 +215,7 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
   return (
     <div className={`ent-arr ent-arr-mode-${activeMode}${planningDraftId ? ' ent-arr-restored' : ''}`}>
       {scheduledSource && scheduledOrigin && <ScheduledFollowupSource source={{ taskId: scheduledSource.id, ...scheduledOrigin }}
-        data={scheduled.data} fallbackTitle={scheduledSource.title} navigate={workspace.navigate} />}
+        schedule={scheduled} fallbackTitle={scheduledSource.title} workspace={workspace} />}
       {!planningDraftId && !scheduledOrigin && <div className="ent-arr-workbench-head">
         <div className="ent-arr-mode-switch" role="tablist" aria-label="安排工作模式">
           <button

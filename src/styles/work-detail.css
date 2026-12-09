@@ -257,16 +257,19 @@
 .ent-wk-file-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: 12px; margin-top: 8px; }
 .ent-wk-file-diff pre { max-height: 8rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ent-wk-file-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-.ent-scheduled-followup { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.ent-scheduled-followup { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 6px 20px; border-bottom: 1px solid var(--ent-line); max-height: 36vh; overflow-y: auto; }
 .ent-scheduled-followup-source {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; width: 100%;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; width: 100%; min-width: 0;
 }
-.ent-scheduled-followup-source > div {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; overflow-wrap: anywhere;
+.ent-scheduled-followup-identity {
+  display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere;
 }
-.ent-scheduled-followup-source strong { font-size: var(--ent-fs-ui); }
-.ent-scheduled-followup-source span { font-size: var(--ent-fs-ui); color: var(--ent-ink-3); }
-.ent-arr > .ent-scheduled-followup-source { flex: 0 0 auto; padding-bottom: 10px; border-bottom: 1px solid var(--ent-line); }
+.ent-scheduled-followup-identity svg { flex: none; color: var(--ent-ink-3); }
+.ent-scheduled-followup-identity strong { min-width: 0; font-size: var(--ent-fs-ui); font-weight: 600; overflow-wrap: anywhere; }
+.ent-scheduled-followup-identity time { color: var(--ent-ink-3); font-size: var(--ent-fs-note); font-variant-numeric: tabular-nums; }
+.ent-scheduled-followup-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; }
+.ent-scheduled-followup-toolbar .ent-btn.sm { padding-inline: 7px; }
+.ent-arr > .ent-scheduled-followup-source { flex: 0 0 auto; padding-block: 6px; border-bottom: 1px solid var(--ent-line); }
 .ent-scheduled-followup-form { display: grid; gap: 8px; width: 100%; }
 .ent-scheduled-followup-actions {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;

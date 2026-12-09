@@ -16,24 +16,24 @@ import { ComposerResizeHandle } from '../ComposerResizeHandle'
 import { describeScheduledDataRange, scheduledDataBasisSchema, scheduledDataUnitSchema } from '../../../shared/scheduled-data-range'
 import { inferScheduledDataRange, initialScheduledRangeFields, parseScheduledRangeFields } from '../../../features/enterprise/scheduled-data-range-form'
 
-interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; defaultDirectory?: string; openDataRange?: boolean }
+interface Props { definition?: ScheduledDefinition; initialDraft?: ScheduledTaskDraft; workspace: EnterpriseWorkspace; model: ScheduledTasksModel; defaultDirectory?: string; openDataRange?: boolean; onSaved?(definition: ScheduledDefinition): void }
 
-export function ScheduledTaskEditor(props: Props) {
+export function ScheduledTaskEditor(props: Props & { onClose?(): void; restoreFocus?(): void }) {
   const [parsing, setParsing] = useState(false)
   const [requestId] = useState(() => crypto.randomUUID())
   const panel = useRef<HTMLDivElement>(null)
   const [container] = useState(() => typeof document === 'undefined' ? undefined : document.querySelector<HTMLElement>('.ent-shell') ?? undefined)
-  const close = () => props.workspace.replaceRoute(props.definition ? { name: 'scheduled', taskId: props.definition.id, view: 'configuration' } : { name: 'scheduled' })
+  const close = () => props.onClose ? props.onClose() : props.workspace.replaceRoute(props.definition ? { name: 'scheduled', taskId: props.definition.id, view: 'configuration' } : { name: 'scheduled' })
   const busy = props.model.taskCommands.get(scheduledSaveTarget(requestId, props.definition?.id))?.pending || parsing
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close() }}>
-    <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content ref={panel} className="ent-sch-modal" aria-describedby={undefined} onOpenAutoFocus={event => { event.preventDefault(); (props.openDataRange && panel.current?.querySelector<HTMLSelectElement>('#scheduled-range-kind') || panel.current?.querySelector<HTMLInputElement>('.ent-sch-title-input'))?.focus() }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy || panel.current?.querySelector(':is(.ent-model-trigger, .ent-chat-whobtn)[aria-expanded="true"]')) event.preventDefault() }}>
+    <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content ref={panel} className="ent-sch-modal" aria-describedby={undefined} onOpenAutoFocus={event => { event.preventDefault(); (props.openDataRange && panel.current?.querySelector<HTMLSelectElement>('#scheduled-range-kind') || panel.current?.querySelector<HTMLInputElement>('.ent-sch-title-input'))?.focus() }} onCloseAutoFocus={event => { if (props.restoreFocus) { event.preventDefault(); props.restoreFocus() } }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy || panel.current?.querySelector(':is(.ent-model-trigger, .ent-chat-whobtn)[aria-expanded="true"]')) event.preventDefault() }}>
       <Dialog.Title className="sr-only">{props.definition ? '编辑定时任务' : '新建定时任务'}</Dialog.Title>
       <ScheduledTaskEditorForm {...props} requestId={requestId} onClose={close} parsing={parsing} onParsingChange={setParsing} />
     </Dialog.Content></Dialog.Portal>
   </Dialog.Root>
 }
 
-export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', openDataRange = false, requestId, onClose, parsing = false, onParsingChange = () => {} }: Props & { requestId: string; onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
+export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, model, defaultDirectory = '', openDataRange = false, requestId, onClose, onSaved, parsing = false, onParsingChange = () => {} }: Props & { requestId: string; onClose(): void; parsing?: boolean; onParsingChange?(value: boolean): void }) {
   const input = useRef<HTMLTextAreaElement>(null)
   // Freeze the revision so polling cannot silently replace the draft during editing.
   const [original] = useState(definition)
@@ -108,7 +108,8 @@ export function ScheduledTaskEditorForm({ definition, initialDraft, workspace, m
       const result = await model.save(requestId, input.data, saved.current)
       if (result?.success && result.data) {
         saved.current = result.data
-        workspace.replaceRoute({ name: 'scheduled', taskId: result.data.id, view: 'configuration' })
+        if (onSaved) onSaved(result.data)
+        else workspace.replaceRoute({ name: 'scheduled', taskId: result.data.id, view: 'configuration' })
       }
     } finally { submitting.current = false }
   }

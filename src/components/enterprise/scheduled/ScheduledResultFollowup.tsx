@@ -1,5 +1,5 @@
-import { History, Plus, Trash2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { CalendarClock, History, Pencil, Plus, Trash2 } from 'lucide-react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { WorkItem } from '../../../features/enterprise/types'
 import type { EnterpriseWorkspace } from '../../../features/enterprise/useEnterpriseWorkspace'
 import type { ScheduledTasksModel } from '../../../features/enterprise/use-scheduled-tasks'
@@ -8,25 +8,59 @@ import {
   type ScheduledOutputRequirement,
 } from '../../../shared/scheduled-output-requirements'
 import type { ScheduledFollowup } from '../../../shared/scheduled-output-requirements'
-import type { ScheduledDefinition, ScheduledSnapshot } from '../../../shared/scheduled-tasks'
+import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { scheduledRunRecordedAt } from '../../../shared/scheduled-task-state'
-import { scheduledHistoryRoute, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
+import { scheduledHistoryRoute, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
+import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
 import { useOperationFeedback } from '../../feedback/use-operation-feedback'
+const ScheduledTaskEditor = lazy(() => import('./ScheduledTaskEditor').then(module => ({ default: module.ScheduledTaskEditor })))
+const WorkScheduleDialog = lazy(() => import('./WorkScheduleDialog').then(module => ({ default: module.WorkScheduleDialog })))
 
-export function ScheduledFollowupSource({ source, data, fallbackTitle, navigate }: {
-  source: ScheduledFollowup; data: ScheduledSnapshot | null; fallbackTitle?: string; navigate: EnterpriseWorkspace['navigate']
+export function ScheduledFollowupSource({ source, schedule, fallbackTitle, workspace, children }: {
+  source: ScheduledFollowup; schedule: ScheduledTasksModel; fallbackTitle?: string; workspace: EnterpriseWorkspace; children?: ReactNode
 }) {
+  const data = schedule.data
   const run = data?.occurrences.find(item => item.id === source.occurrenceId &&
     item.definitionId === source.definitionId && item.taskId === source.taskId)
   const definition = data?.definitions.find(item => item.id === source.definitionId)
+  const runs = data?.occurrences.filter(item => item.definitionId === source.definitionId) ?? []
+  const command = schedule.taskCommands.get(source.definitionId)
+  const { editReason } = scheduledTaskRestrictions(runs, command?.pending ? command.action : undefined)
+  const creationOwnsDefinition = data?.creations?.some(item => ownsScheduledDefinition(item, source.definitionId))
+  const disabledReason = creationOwnsDefinition ? '任务正在创建中。' : editReason
+  const [editing, setEditing] = useState(false)
+  const [savedRevision, setSavedRevision] = useState<number | null>(null)
+  const editButton = useRef<HTMLButtonElement>(null)
+  const historyButton = useRef<HTMLButtonElement>(null)
+  const restoreFocus = () => (editButton.current && !editButton.current.disabled ? editButton.current : historyButton.current)?.focus({ preventScroll: true })
+  const close = () => setEditing(false)
+  const saved = (item: ScheduledDefinition) => {
+    setSavedRevision(item.revision)
+    close()
+    void schedule.refresh()
+  }
+  const configure = () => workspace.navigate({ name: 'scheduled', taskId: source.definitionId, view: 'configuration' })
+  const awaitingEnable = savedRevision !== null && definition && !definition.deleted && !definition.enabled && definition.revision >= savedRevision
   return <div className="ent-scheduled-followup-source" role="group" aria-label="定时任务来源">
-    <div>
-      <strong>{run?.input.name ?? definition?.input.name ?? fallbackTitle ?? '定时任务'}</strong>
-      {run && <span title={run.input.timezone}>{scheduleTime(scheduledRunRecordedAt(run), run.input.timezone)}</span>}
+    <div className="ent-scheduled-followup-identity">
+      <CalendarClock size={15} aria-hidden />
+      <strong title={run?.input.name ?? definition?.input.name ?? fallbackTitle}>{run?.input.name ?? definition?.input.name ?? fallbackTitle ?? '定时任务'}</strong>
+      {run && <time dateTime={new Date(scheduledRunRecordedAt(run)).toISOString()} title={run.input.timezone}>{scheduleTime(scheduledRunRecordedAt(run), run.input.timezone)}</time>}
     </div>
-    <button type="button" className="ent-btn sm ghost" onClick={() => navigate(scheduledHistoryRoute(source))}>
-      <History size={15} aria-hidden />查看本次执行记录
-    </button>
+    <div className="ent-scheduled-followup-toolbar">
+      <button ref={historyButton} type="button" className="ent-btn sm ghost" aria-label="查看本次执行记录" onClick={() => workspace.navigate(scheduledHistoryRoute(source))}>
+        <History size={15} aria-hidden />执行记录
+      </button>
+      {definition && !definition.deleted && <button ref={editButton} type="button" className="ent-btn sm ghost" aria-haspopup="dialog"
+        disabled={Boolean(disabledReason)} title={disabledReason} onClick={() => setEditing(true)}><Pencil size={14} aria-hidden />编辑任务</button>}
+      {children}
+      {awaitingEnable && <button type="button" className="ent-btn sm ghost" onClick={configure}>已保存，待确认启用</button>}
+    </div>
+    {editing && definition && !definition.deleted && <Suspense fallback={null}>{definition.plan?.kind === 'arrangement' && definition.plan.source
+      ? <WorkScheduleDialog key={definition.id} definition={definition} scopeKey={workspace.attachmentScopeKey} onClose={close}
+        onCreated={saved} restoreFocus={restoreFocus} />
+      : <ScheduledTaskEditor key={definition.id} definition={definition} workspace={workspace} model={schedule} onClose={close}
+        onSaved={saved} restoreFocus={restoreFocus} />}</Suspense>}
   </div>
 }
 
@@ -137,13 +171,12 @@ export function ScheduledFollowupRequirements({ work, workspace, schedule }: { w
       if (notice.isCurrent()) setPending(false)
     }
   }
-  return <section className="ent-flow-act ent-scheduled-followup" aria-label="定时任务来源和产出要求">
-    <ScheduledFollowupSource source={source} data={schedule.data} navigate={workspace.navigate}
-      fallbackTitle={workspace.works.find(item => item.id === source.taskId)?.title} />
-    {!!targets.length && <div className="ent-scheduled-followup-actions">
-      <button ref={trigger} type="button" className="ent-btn sm" aria-expanded={editing} onClick={() => { if (!draft) begin() }}>应用到以后每次执行</button>
+  return <section className="ent-scheduled-followup" aria-label="定时任务来源和产出要求">
+    <ScheduledFollowupSource source={source} schedule={schedule} workspace={workspace}
+      fallbackTitle={workspace.works.find(item => item.id === source.taskId)?.title}>
+      {!!targets.length && <button ref={trigger} type="button" className="ent-btn sm ghost" aria-expanded={editing} onClick={() => { if (!draft) begin() }}>应用到以后每次执行</button>}
       {saved ? <span className="ent-hint" role="status">产出要求已保存</span> : null}
-    </div>}
+    </ScheduledFollowupSource>
     {draft ? <form ref={formRef} className="ent-scheduled-followup-form" onSubmit={event => { event.preventDefault(); void apply() }}>
       {draft.rules.map(rule => {
         const target = targets.find(candidate => keyOf(candidate) === keyOf(rule))
