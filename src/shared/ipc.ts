@@ -6,7 +6,7 @@ import type {
 } from './account-settings-contracts'
 import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
 import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
-import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
+import type { CadPreviewToolRequest, CadPreviewToolResult, ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
 import type { LocalMediaSettings, LocalMediaSettingsAction } from './local-media-settings'
 import type { WindowCloseBehavior, WindowCloseCommand } from './window-close'
 import type { SpeechAudio, SpeechPermission, SpeechResult, SpeechStart } from './speech-contracts'
@@ -495,6 +495,7 @@ export interface ElectronAPI {
   previewArrangementDocument: (input: ReadableDocumentPreviewRequest) => Promise<IpcCommandResult & { data?: DocumentPreview }>
   saveWordCopy: (input: DocumentPreviewRequest) => Promise<IpcCommandResult & { cancelled?: boolean }>
   previewResultFile: (input: ResultMediaPreviewRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
+  requestCadPreviewTool: (input: CadPreviewToolRequest) => Promise<IpcCommandResult & { data?: CadPreviewToolResult }>
   releaseResultFilePreview: (input: { url: string }) => Promise<IpcCommandResult>
   revealResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { archiveFailed?: boolean }>
   getResultFileSaveStatus: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultArchiveStatus }>

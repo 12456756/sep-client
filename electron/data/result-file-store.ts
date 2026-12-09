@@ -27,6 +27,7 @@ type VerifiedVideoStore = VideoStorePort & {
 const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm',
   step: stepPreviewMime, stp: stepPreviewMime }
 export interface OpenResultFile {
+  name?: string
   mime: string
   kind: ResultFilePreview['kind']
   size: number
@@ -269,7 +270,8 @@ export class ResultFileStore implements ResultFileStorePort {
       }
       await validate()
       return {
-        mime, kind: cad ? 'cad' : mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'video', size: before.size, validate,
+        mime, kind: cad ? 'cad' : mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'video',
+        name: basename(file.path), size: before.size, validate,
         authorize: async () => {
           const current = await this.resolvePreview(scope, input)
           if (current.version !== file.version || current.path !== file.path || current.mime !== mime || current.expected?.size !== file.expected?.size) throw new AppError('INVALID_STATE')

@@ -39,7 +39,7 @@ async function publishResult(output: ConnectorWorkspaceOutput, name: string, byt
   throw new ConnectorInputError('同名 CAD 文件过多，请使用另一个模型名称。')
 }
 
-async function findUvx(): Promise<string | undefined> {
+export async function findUvx(): Promise<string | undefined> {
   const program = process.platform === 'win32' ? 'uvx.exe' : 'uvx'
   const roots = [join(homedir(), '.local', 'bin'), join(homedir(), '.cargo', 'bin'), ...(process.env.PATH ?? '').split(delimiter)]
   for (const root of new Set(roots.filter(isAbsolute))) {

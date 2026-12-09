@@ -387,6 +387,7 @@ const electronAPI = {
   previewArrangementDocument: input => ipcRenderer.invoke(INVOKE_CHANNELS.ARRANGE_PREVIEW_DOCUMENT, input),
   saveWordCopy: input => ipcRenderer.invoke(INVOKE_CHANNELS.WORK_SAVE_WORD_COPY, input),
   previewResultFile: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_PREVIEW, input),
+  requestCadPreviewTool: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_CAD_TOOL, input),
   releaseResultFilePreview: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_RELEASE, input),
   revealResultFile: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_REVEAL, input),
   getResultFileSaveStatus: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_SAVE_STATUS, input),

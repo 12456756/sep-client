@@ -19,6 +19,7 @@ export const INVOKE_CHANNELS = {
   SKILL_IMPORT_REVOKE: 'skill-import:revoke',
   SKILL_IMPORT_VISIBLE: 'skill-import:visible',
   RESULT_FILE_PREVIEW: 'result-file:preview',
+  RESULT_FILE_CAD_TOOL: 'result-file:cad-tool',
   RESULT_FILE_RELEASE: 'result-file:release',
   RESULT_FILE_REVEAL: 'result-file:reveal',
   RESULT_FILE_SAVE_STATUS: 'result-file:save-status',
