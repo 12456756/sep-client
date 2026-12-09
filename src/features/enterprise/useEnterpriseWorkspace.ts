@@ -108,6 +108,7 @@ export interface ArrangeSeed {
  * 技能还没有下发通道，所以页面必须写清它现在生效到哪一层。
  */
 export interface ConversationOptions {
+  scheduledSourceTaskId?: string;
   knowledge?: KnowledgeSelection;
   modelId?: string;
   permissions?: ArrangementDraftDocument['permissions'];
@@ -779,13 +780,18 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         draft = updated.draft;
       }
       const input = { draftId: draft.id, expectedRevision: draft.revision };
-      const started = await api.confirmAndStartArrangement({ ...input, idempotencyKey: crypto.randomUUID(), ...(fullFileAccess ? { approveConversationFullFileAccess: true as const } : {}) });
+      const started = await api.confirmAndStartArrangement({ ...input, idempotencyKey: crypto.randomUUID(),
+        ...(fullFileAccess ? { approveConversationFullFileAccess: true as const } : {}),
+        ...(options?.scheduledSourceTaskId ? { scheduledSourceTaskId: options.scheduledSourceTaskId } : {}),
+      });
       if (!notice.isCurrent()) return false;
       if (!started.success || !started.execution) throw responseError(started, 'start');
       if (started.task) setTasks(current => {
         const latest = current.find(task => task.id === started.task!.id);
         // A pushed run/failure can arrive before the creation response.
-        return mergeTaskUpdate(current, latest ? { ...latest, workType: started.task!.workType } : started.task!, deletedTaskIds);
+        return mergeTaskUpdate(current, latest ? { ...latest, workType: started.task!.workType,
+          ...(started.task!.scheduledFollowup ? { scheduledFollowup: started.task!.scheduledFollowup } : {}),
+        } : started.task!, deletedTaskIds);
       });
       setActiveEmployeeByWork(current => ({ ...current, [started.execution!.id]: employeeId }));
       navigate({ name: 'work', workId: started.execution.id });

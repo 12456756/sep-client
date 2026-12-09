@@ -33,6 +33,7 @@ export const INVOKE_CHANNELS = {
   SCHEDULE_INTERPRET_TIME: 'schedule:interpret-time',
   SCHEDULE_CREATE: 'schedule:create',
   SCHEDULE_EDIT: 'schedule:edit',
+  SCHEDULE_APPLY_OUTPUT_REQUIREMENTS: 'schedule:apply-output-requirements',
   SCHEDULE_PLAN: 'schedule:plan',
   SCHEDULE_CONFIRM: 'schedule:confirm',
   SCHEDULE_PAUSE: 'schedule:pause',

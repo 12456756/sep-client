@@ -301,6 +301,7 @@ export interface WorkPlan {
     execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null
     connectorCatalog?: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog; localOnly?: true
     fullFileAccess?: true; publicationDirectory?: string
+    outputRequirements?: import('../../src/shared/scheduled-output-requirements').ScheduledOutputRequirement[]
   }
   knowledge?: KnowledgeSelection
   id: string

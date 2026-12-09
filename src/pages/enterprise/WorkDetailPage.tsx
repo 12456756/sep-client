@@ -27,6 +27,7 @@ import { useTextReferenceComposer } from '../../components/enterprise/attachment
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
+import { ScheduledFollowupRequirements, ScheduledResultFollowup } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
 import { scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
@@ -68,7 +69,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const isConversation = work.kind === 'conversation';
   const team = useTeam(work, workspace);
   const origin = work.scheduledOrigin;
-  const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!origin);
+  const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!(origin || work.scheduledFollowup));
   const scheduledRun = origin ? schedule.data?.occurrences.find(item => item.id === origin.occurrenceId && item.definitionId === origin.definitionId && item.taskId === work.id) : undefined;
   const scheduledPresentation = scheduledRun && scheduledRunPresentation(scheduledRun);
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
@@ -242,6 +243,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           </section>}
 
           {scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />}
+          {scheduledRun?.status === 'completed' && <ScheduledResultFollowup work={work} workspace={workspace} />}
+          {isConversation && work.scheduledFollowup && <ScheduledFollowupRequirements work={work} workspace={workspace} schedule={schedule} />}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
             <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
           </section> : <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}

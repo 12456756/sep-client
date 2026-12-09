@@ -43,7 +43,7 @@ export interface ResultFileStorePort {
 
 export interface CommittedResultSave { file: ResultFileRequest; intent: ResultSaveIntent; subscriptionId?: string }
 
-export interface ResultActionFile { path: string; name: string; version: string; temporaryOpen?: boolean; modifiedAt?: number; sourceStamp?: string; archiveVersion?: string; verifiedBytes?: Uint8Array }
+export interface ResultActionFile { path: string; name: string; version: string; temporaryOpen?: boolean; modifiedAt?: number; sourceStamp?: string; archiveVersion?: string; verifiedBytes?: Uint8Array; expected?: { size: number; sha256: string } }
 
 const actionVersion = (version: string, info: Stats) =>
   JSON.stringify([version, info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs])
@@ -213,7 +213,7 @@ export class ResultFileStore implements ResultFileStorePort {
       if (info.isSymbolicLink()) throw new ResultFilePathError('link')
       if (!info.isFile()) throw new ResultFilePathError('notFile')
       const version = actionVersion(file.version, info)
-      return { path: file.path, name: file.name ?? basename(file.path), version, temporaryOpen: file.temporaryOpen, verifiedBytes: file.verifiedBytes,
+      return { path: file.path, name: file.name ?? basename(file.path), version, temporaryOpen: file.temporaryOpen, verifiedBytes: file.verifiedBytes, expected: file.expected,
         modifiedAt: Math.max(info.mtimeMs, info.ctimeMs), sourceStamp: archiveSourceStamp(info), archiveVersion: file.expected ? file.version : version }
     } catch (error) {
       if (error instanceof AppError) throw error

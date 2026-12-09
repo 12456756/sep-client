@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { dialog } from 'electron'
 import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema } from '../../../src/shared/scheduled-tasks'
 import { scheduledCreationRequestSchema } from '../../../src/shared/scheduled-creation'
+import { applyScheduledOutputRequirementsSchema } from '../../../src/shared/scheduled-output-requirements'
 import { INVOKE_CHANNELS } from '../channels'
 import { NO_INPUT, route } from '../router'
 import type { RequestContext } from '../request-context'
@@ -26,6 +27,9 @@ export const scheduledRoutes = [
   route(INVOKE_CHANNELS.SCHEDULE_LIST, NO_INPUT, async ctx => ({ success: true, data: await ctx.scheduledTasks.list() })),
   route(INVOKE_CHANNELS.SCHEDULE_CREATE, z.object({ requestId: id, input: scheduleInputSchema }).strict(), async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.create(value.requestId, value.input, undefined, selectOutputDirectory(ctx)) }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.SCHEDULE_EDIT, mutation.extend({ input: scheduleInputSchema }), async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.edit(value.id, value.expectedRevision, value.input, undefined, selectOutputDirectory(ctx)) }), { trustedMainFrame: true }),
+  route(INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS, applyScheduledOutputRequirementsSchema, async (ctx, value) => ({
+    success: true, data: await ctx.scheduledTasks.applyOutputRequirements(value),
+  }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.SCHEDULE_PLAN, mutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.plan(value.id, value.expectedRevision) })),
   route(INVOKE_CHANNELS.SCHEDULE_CONFIRM, mutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.confirm(value.id, value.expectedRevision) }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.SCHEDULE_PAUSE, mutation, async (ctx, value) => ({ success: true, data: await ctx.scheduledTasks.pause(value.id, value.expectedRevision) })),

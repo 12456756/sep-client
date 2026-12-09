@@ -364,6 +364,7 @@ export interface ElectronAPI {
   interpretScheduleTime: (value: import('./scheduled-tasks').ScheduleTimeRequest) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduleTimeResult }>
   createScheduledTask: (value: { requestId: string; input: import('./scheduled-tasks').ScheduleInput }) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   editScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation & { input: import('./scheduled-tasks').ScheduleInput }) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
+  applyScheduledOutputRequirements: (value: import('./scheduled-output-requirements').ApplyScheduledOutputRequirements) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   planScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   confirmScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
   pauseScheduledTask: (value: import('./scheduled-tasks').ScheduleMutation) => Promise<IpcCommandResult & { data?: import('./scheduled-tasks').ScheduledDefinition }>
@@ -529,7 +530,7 @@ export interface ElectronAPI {
   validateArrangementDraft: (draftId: string) => Promise<unknown>
   preflightArrangementDraft: (input: { draftId: string; expectedRevision: number }) => Promise<ArrangementDraftPreflightResult>
   confirmArrangementDraft: (input: { draftId: string; expectedRevision: number; idempotencyKey: string }) => Promise<unknown>
-  confirmAndStartArrangement: (input: { draftId: string; expectedRevision: number; idempotencyKey: string; fullFileAccess?: true; approveConversationFullFileAccess?: true }) => Promise<{ success: boolean; plan?: ArrangementPlanSnapshot; task?: TaskReadView; execution?: { id: string; status: 'queued' | 'running' }; error?: TaskError }>
+  confirmAndStartArrangement: (input: { draftId: string; expectedRevision: number; idempotencyKey: string; fullFileAccess?: true; approveConversationFullFileAccess?: true; scheduledSourceTaskId?: string }) => Promise<{ success: boolean; plan?: ArrangementPlanSnapshot; task?: TaskReadView; execution?: { id: string; status: 'queued' | 'running' }; error?: TaskError }>
   planArrangementDraft: (input: PlanArrangementDraftInput) => Promise<ArrangementPlanningStartResult>
   cancelArrangementPlanning: (input: CancelArrangementPlanningInput) => Promise<ArrangementPlanningCancelResult>
   requestEmployeeAccess: (input: RequestEmployeeAccessInput) => Promise<ArrangementDraftResult>

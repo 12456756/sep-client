@@ -26,6 +26,7 @@ export interface DeliveryFileOptions {
   repairSnapshots?: boolean
   /** Main-process media coordinator receipts, never model/renderer-provided records. */
   mediaFiles?: readonly FinalDeliveryFile[]
+  inspectContent?(file: FinalDeliveryFile, bytes: Buffer): Promise<DeliveryIssue[]>
 }
 
 export interface ResolvedDeliveryFiles {
@@ -218,6 +219,9 @@ export async function validateDeliveryFiles(workspace: string, node: Arrangement
       signal?.throwIfAborted()
       const file = { id: expected.id, path: expected.path, format: expected.format, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), nodeRunId, validatedAt: Date.now(),
         ...(expected.contentPolicy ? { contentPolicy: expected.contentPolicy } : {}) }
+      const contentIssues = await options.inspectContent?.(file, bytes)
+      signal?.throwIfAborted()
+      if (contentIssues?.length) { issues.push(...contentIssues); continue }
       files.push(options.taskDirectory ? await saveSnapshot(options.taskDirectory, file, bytes, 'confirmed', signal) : file)
     } catch (error) { signal?.throwIfAborted(); issues.push(deliveryFileIssue(error, expected.id, expected.path)) }
   }
