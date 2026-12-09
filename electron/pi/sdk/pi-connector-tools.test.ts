@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { attachConnectorTools } from './pi-connector-tools'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { attachConnectorTools, connectorWorkspaceOutput } from './pi-connector-tools'
+import type { PiAgentSessionConfig } from './pi-agent-runtime'
+import { CadgenWorkspaceRuntime } from '../../runtime/cadgen-workspace'
 import type { McpRuntime } from './pi-mcp-client'
 import type { ConnectorBinding } from '../../domain/connectors'
 import { ConnectorInputError } from '../../domain/connectors'
@@ -10,6 +15,49 @@ import { connectorIdSchema, type ConnectorId } from '../../../src/shared/connect
 import { evaluateToolCall } from '../../../pi-extension/guard'
 import type { CloudDocumentResult } from '../../../src/shared/cloud-document-result'
 import type { ScheduledConnectorCatalog, ScheduledConnectorTool } from '../../../src/shared/scheduled-tasks'
+
+test('CAD connector delivers the script and declared artifacts through the managed conversation result directory', async t => {
+  const workspaceDir = await mkdtemp(join(await realpath(tmpdir()), 'csep-cadgen-output-'))
+  t.after(() => rm(workspaceDir, { recursive: true, force: true }))
+  await mkdir(join(workspaceDir, 'results'))
+  const original = join(workspaceDir, 'results', 'base.step')
+  await writeFile(original, 'existing file')
+  const scope = { enterpriseId: 'e', memberId: 'm' }
+  let record: unknown
+  let runs = 0
+  const provider = new CadgenWorkspaceRuntime({ read: async () => record, write: async (_scope, value) => { record = value } },
+    () => scope, async () => process.execPath, async () => {}, async job => {
+      runs++
+      assert.deepEqual(job.formats, ['step', 'pdf'])
+      return [{ format: 'step', bytes: Buffer.from('ISO-10303-21;') }, { format: 'pdf', bytes: Buffer.from('%PDF-1.7') }]
+    })
+  await provider.connect(scope)
+  const binding = await provider.binding(scope)
+  const registered: string[] = []
+  const config = { workspaceDir, registerWrittenFile: async (file: string) => { registered.push(file) },
+    toolPolicy: { workspaceDir, allowedTools: ['read', 'write'], allowedPaths: [], deniedPaths: [],
+      fileAccess: 'workspace', preset: 'workspace-edit', commandPolicy: 'disabled', approvalMode: 'confirm-each',
+      conversationOutput: { status: 'ready', relativePath: 'results' } } } satisfies Partial<PiAgentSessionConfig>
+  const base: McpRuntime = { tools: [], permissions: new Map(), dispose: async () => {} }
+  assert.equal(attachConnectorTools(base, binding, workspaceDir).tools.length, 0)
+  const output = connectorWorkspaceOutput(config)
+  assert.ok(output)
+  await assert.rejects(output.publish('../outside.step', Buffer.from('x'), new AbortController().signal))
+  const runtime = attachConnectorTools(base, binding, workspaceDir, undefined, undefined, undefined, undefined, output)
+  assert.deepEqual(runtime.tools.map(tool => tool.name), ['cad_toolbox_reference', 'cad_toolbox_schema', 'cad_toolbox_execute'])
+  assert.equal(runtime.permissions.get('cad_toolbox_execute'), 'confirm-each')
+  const tool = runtime.tools.find(item => item.name === 'cad_toolbox_execute')!
+  const code = 'print("model")'
+  const input = { args: ['build', JSON.stringify({ name: 'base', formats: ['step', 'pdf'], code })] }
+  const response = await tool.execute('build', input, undefined)
+  assert.equal(response.details.isError, false)
+  assert.deepEqual(JSON.parse(response.content[0].text).registeredFiles, ['results/base - 2.step', 'results/base.pdf', 'results/base.py'])
+  assert.equal(await readFile(original, 'utf8'), 'existing file')
+  assert.equal(await readFile(registered[2]!, 'utf8'), code)
+  await provider.disconnect(scope)
+  assert.equal((await tool.execute('revoked', input, undefined)).details.isError, true)
+  assert.equal(runs, 1)
+})
 
 test('full DingTalk tools use registered approvals and preserve MCP tools and disposal', async () => {
   let disposed = false

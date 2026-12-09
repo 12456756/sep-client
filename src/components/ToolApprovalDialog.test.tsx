@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
 import { FeedbackController } from '../shared/feedback-controller'
-import { NATIVE_FIXTURE_EXTERNAL_WRITE, OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval, toolApprovalTimeoutMs } from '../shared/tool-approval'
+import { CAD_BUILD_TOOL_NAME, NATIVE_FIXTURE_EXTERNAL_WRITE, OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, removeResolvedFileApproval, removeResolvedNativeFixtureApproval, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../shared/python-tool'
@@ -189,6 +189,15 @@ test('host settlement drops only the matching external replacement request', () 
   const event = { ...request, sequence: 2, occurredAt: timestamp, type: 'approval_resolved', data: { requestId: 'one', approved: false } }
   assert.deepEqual(removeResolvedNativeFixtureApproval([request, other], { ...event, runId: 'old' }), [request, other])
   assert.deepEqual(removeResolvedNativeFixtureApproval([request, other], event), [other])
+})
+
+test('CAD approval discloses native account permissions', () => {
+  const ui = mount(CAD_BUILD_TOOL_NAME, {}, Date.now() + 60_000, undefined, { registeredTool: true })
+  try {
+    const dialog = ui.feedback.getSnapshot()
+    assert.match(dialog?.message ?? '', /当前系统账号.*读取或修改.*访问网络/)
+    assert.deepEqual(ui.decisions, [])
+  } finally { ui.cleanup() }
 })
 
 test('schedule approvals show the exact time change or deletion consequences before committing', async () => {

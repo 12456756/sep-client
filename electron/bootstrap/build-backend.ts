@@ -607,6 +607,7 @@ class BackendRuntime {
     this.resultFiles = new ResultFileService({
       scope: this,
       archive: this.resultArchive,
+      openCadApp: async (...args) => (await import('../runtime/cadgen-inline-preview')).openCadgenInlinePreview(...args),
       store: new ResultFileStore(userDataDir, previewFiles, taskId => this.tasks.get(taskId), mediaStore, videoStore,
         (...args) => this.attachments.resolveTaskFile(...args), (...args) => this.attachments.resolveMediaPreview(...args)),
       reveal: path => shell.showItemInFolder(path),

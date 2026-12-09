@@ -4,6 +4,7 @@ import type { TaskExecutionEvent, ToolAuthorizationRequest } from './types'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from './python-tool'
 
 export const OFFICE_TOOL_NAME = 'mcp__officecli__officecli'
+export const CAD_BUILD_TOOL_NAME = 'cad_toolbox_execute'
 export const NATIVE_FIXTURE_EXTERNAL_WRITE = 'native_fixture_external_write'
 export const isFileWriteApproval = (tool: string) => tool === 'file_edit_once' || tool === 'file_save_as' || tool === ORIGINAL_DOCUMENT_REPLACE_TOOL
 

@@ -2,7 +2,7 @@ import '../../electron/common/undici-polyfill'
 import { app, BrowserWindow, clipboard, ipcMain } from 'electron'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { WorkPlanStore } from '../../electron/data/work-plan-store'
 import { AttachmentStore } from '../../electron/data/attachment-store'
 import { AttachmentService } from '../../electron/service/attachment-service'
@@ -74,6 +74,9 @@ void app.whenReady().then(async () => {
   const localVideoPath = 'local-edit.mp4'
   const localVideoFixture = process.env.SEP_RESULT_TEST_LOCAL_VIDEO
   await writeFile(join(workspace, localVideoPath), localVideoFixture ? await readFile(localVideoFixture) : files[1]!.bytes)
+  const stepFixture = process.env.SEP_RESULT_TEST_STEP
+  const stepName = stepFixture && process.env.SEP_RESULT_TEST_CADGEN ? basename(stepFixture) : 'enclosure.step'
+  if (stepFixture) await writeFile(join(workspace, stepName), await readFile(stepFixture))
   const scopeSource = { currentScope: () => scope }
   const archive = new ResultArchiveService(new ResultArchiveStore(root), scopeSource, () => root, () => 0)
   const generated = join(root, 'generated')
@@ -120,6 +123,8 @@ void app.whenReady().then(async () => {
   const imported = (await attachments.importFiles(attachmentSession.sessionId, 'test-attachments', [...files.map(file => file.path), ...extraAttachments.map(([name]) => name)].map(name => join(workspace, name)))).map(result => result.item)
   await attachments.claimTask(attachmentSession.sessionId, 'conversation-attachments-test', imported.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })))
   const store = new ResultFileStore(root, new DocumentPreviewStore(root, plans, checkpoints), async taskId => {
+    if (taskId === 'conversation-cad-test' && stepFixture) return { ...task, id: taskId, files: [stepName],
+      workType: { state: 'resolved', kind: 'conversation' } }
     if (['conversation-local-video-test', 'conversation-test', 'conversation-attachments-test'].includes(taskId)) return { ...task, id: taskId,
       files: taskId === 'conversation-local-video-test' ? [localVideoPath] : [], workType: { state: 'resolved', kind: 'conversation' } }
     return task
@@ -127,6 +132,10 @@ void app.whenReady().then(async () => {
   const service = new ResultFileService({
     scope: scopeSource, store, archive,
     reveal: path => { revealed.push(path) },
+    ...(process.env.SEP_RESULT_TEST_CADGEN ? {
+      openCadApp: (file, signal, assert) => import('../../electron/runtime/cadgen-inline-preview')
+        .then(({ openCadgenInlinePreview }) => openCadgenInlinePreview(file, signal, assert)),
+    } : {}),
   })
   const documentRuntime = createDocumentPreviewRuntime()
   const documentService = new DocumentPreviewService({
@@ -150,6 +159,7 @@ void app.whenReady().then(async () => {
   })
   invoke('preview', service.preview.bind(service))
   invoke('release', service.release.bind(service))
+  invoke('cad-preview-tool', service.cadPreviewTool.bind(service))
   invoke('attachment-image', async (input: import('../../src/shared/attachment-contracts').AttachmentPreviewRequest) => 'taskId' in input
     ? attachments.previewTaskAttachment(input.taskId, input.attachmentId, input.sha256)
     : attachments.previewDraftAttachment(input.sessionId, input.attachmentId, input.sha256))

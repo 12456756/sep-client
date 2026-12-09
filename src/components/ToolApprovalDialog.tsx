@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { z } from 'zod'
 import { useFeedback } from './feedback/FeedbackProvider'
-import { approvalBrowserOrigin, isBrowserHandoffRequest, isDetectedBrowserHandoff, isFileWriteApproval, NATIVE_FIXTURE_EXTERNAL_WRITE, nativeFixtureExternalWriteSchema, OFFICE_TOOL_NAME, toolApprovalSummaryMessage, toolApprovalTimeoutMs } from '../shared/tool-approval'
+import { approvalBrowserOrigin, CAD_BUILD_TOOL_NAME, isBrowserHandoffRequest, isDetectedBrowserHandoff, isFileWriteApproval, NATIVE_FIXTURE_EXTERNAL_WRITE, nativeFixtureExternalWriteSchema, OFFICE_TOOL_NAME, toolApprovalSummaryMessage, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import type { ToolAuthorizationRequest } from '../shared/types'
 import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatScheduleLocalTime } from '../shared/scheduled-creation'
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
@@ -96,6 +96,7 @@ function compositionApproval(input: unknown): string | undefined {
 }
 const messages: Readonly<Record<string, string>> = {
   bash: '允许员工在本机执行命令？此操作可能修改文件或访问系统资源。',
+  [CAD_BUILD_TOOL_NAME]: '允许用当前系统账号运行生成的 CAD Python 脚本？脚本可以读取或修改该账号可访问的文件，也可以访问网络。',
   [RUN_PYTHON_TOOL]: '允许运行本次生成的 Python 代码？文件访问仍遵循本次任务权限。',
   write: '允许员工创建或覆盖文件？覆盖后原有内容可能无法恢复。',
   edit: '允许员工修改文件内容？',

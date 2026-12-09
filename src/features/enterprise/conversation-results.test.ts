@@ -36,6 +36,18 @@ test('retains files when historical messages are unavailable', () => {
   assert.equal(groupConversationResults(work, [], []).get('unassigned')?.length, 1)
 })
 
+test('keeps historical CAD results with their URL-encoded mentions', () => {
+  const models = ['夹具 底板.step', '直齿轮.step']
+  const work = { id: 'task', lastRunId: 'gear', messages: [
+    { id: 'base', role: 'employee', runId: 'base', createdAt: 1,
+      content: '[预览 STEP](http://127.0.0.1:3245/?file=C:/workspace/' + encodeURIComponent(models[0]!) + ')' },
+    { id: 'gear', role: 'employee', runId: 'gear', createdAt: 2, content: '已生成直齿轮.step' },
+  ], deliverables: models.map((name, index) => ({ id: `task-file-${index}`, name, path: 'C:\\workspace\\' + name, format: 'step' })) } as unknown as WorkItem
+  const groups = groupConversationResults(work, buildConversationReplies(work, false), [])
+  assert.deepEqual(groups.get('reply:base')?.map(result => result.file.name), [models[0]])
+  assert.deepEqual(groups.get('reply:gear')?.map(result => result.file.name), [models[1]])
+})
+
 test('uses saved file IDs per run across repeated writes, mixed tools and an empty native call', () => {
   const messages = ['one', 'two', 'cancel'].map((runId, i) => ({ id: runId, runId, role: 'employee', createdAt: i, content: 'conflict.txt' }))
   const names = ['report.txt', 'managed.txt', 'conflict.txt']

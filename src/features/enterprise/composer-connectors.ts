@@ -10,6 +10,7 @@ export const composerConnectorNames: Record<ConnectorId, string> = {
   'mail-assistant': '邮件助手',
   kdocs: '金山文档',
   github: 'GitHub',
+  'cad-toolbox': 'CAD 建模工具箱',
 }
 
 export function withComposerConnector(text: string, connectorId?: ConnectorId): string {

@@ -18,7 +18,8 @@ export const resultFileRequestSchema = z.union([
   z.object({ taskId: localId, jobId: localId, outputId: localId }).strict(),
 ])
 export type ResultFileRequest = z.infer<typeof resultFileRequestSchema>
-export const resultMediaPreviewRequestSchema = z.union([resultFileRequestSchema, attachmentPreviewRequestSchema])
+const inlineCadPreviewRequest = z.object({ taskId: localId, fileId: localId, inlineCad: z.literal(true) }).strict()
+export const resultMediaPreviewRequestSchema = z.union([resultFileRequestSchema, attachmentPreviewRequestSchema, inlineCadPreviewRequest])
 export type ResultMediaPreviewRequest = z.infer<typeof resultMediaPreviewRequestSchema>
 export const resultFileActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['open', 'open-with', 'copy-path', 'save-as', 'retry-archive']), file: resultFileRequestSchema }).strict(),
@@ -44,10 +45,20 @@ export const resultSaveIntentSchema = z.object({
 }).strict()
 export type ResultSaveIntent = z.infer<typeof resultSaveIntentSchema>
 
-const openableExtensions = new Set('pdf doc docx xls xlsx ppt pptx odt ods odp txt md markdown csv tsv json xml yaml yml log png jpg jpeg webp gif bmp tif tiff avif heic ico mp4 webm mov mp3 wav m4a ogg flac zip 7z'.split(' '))
+const openableExtensions = new Set('pdf doc docx xls xlsx ppt pptx odt ods odp txt md markdown csv tsv json xml yaml yml log png jpg jpeg webp gif bmp tif tiff avif heic ico mp4 webm mov mp3 wav m4a ogg flac zip 7z step stp'.split(' '))
 export function canOpenResultFile(name: string): boolean {
   const dot = name.lastIndexOf('.')
   return dot > 0 && openableExtensions.has(name.slice(dot + 1).toLowerCase())
 }
 export const resultFileReleaseSchema = z.object({ url: z.string().regex(/^sep-result:\/\/preview\/[a-f0-9]{64}$/) }).strict()
-export interface ResultFilePreview { url: string; mime: string; kind: 'image' | 'video' | 'audio' }
+export const cadPreviewToolRequestSchema = resultFileReleaseSchema.extend({
+  name: z.enum(['cad_sync', 'cad_http']),
+  arguments: z.record(z.string(), z.unknown()),
+})
+export type CadPreviewToolRequest = z.infer<typeof cadPreviewToolRequestSchema>
+export interface CadPreviewToolResult { content: unknown[]; structuredContent?: Record<string, unknown>; isError?: boolean }
+export interface CadInlinePreview { url: string; toolResult: CadPreviewToolResult }
+export const stepPreviewMime = 'model/step'
+export const stepPreviewMaxBytes = 24 * 1024 * 1024
+export function isStepFile(name: string): boolean { return /\.(?:step|stp)$/i.test(name) }
+export interface ResultFilePreview { url: string; mime: string; kind: 'image' | 'video' | 'audio' | 'cad'; cadApp?: CadInlinePreview }

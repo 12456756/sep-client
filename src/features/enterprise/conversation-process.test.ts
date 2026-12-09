@@ -26,6 +26,7 @@ import * as wechatConnector from '../../shared/wechat-connector'
 import * as attachmentPreview from '../../components/enterprise/attachments/AttachmentMediaPreview'
 import * as attachmentMediaFormats from '../../shared/attachment-media-formats'
 import * as documentPreview from '../../shared/document-preview'
+import * as resultFiles from '../../shared/result-files'
 import { selectTranscriptEvent } from './arrangement-transcript'
 
 const filename = fileURLToPath(new URL('../../components/enterprise/ConversationMessages.tsx', import.meta.url))
@@ -40,6 +41,7 @@ const dependencies: Record<string, unknown> = {
   './attachments/AttachmentMediaPreview': attachmentPreview,
   '../../shared/attachment-media-formats': attachmentMediaFormats,
   '../../shared/document-preview': documentPreview,
+  '../../shared/result-files': resultFiles,
   '../ContentCopyMenu': { useContentCopy: () => ({ showMenu() {}, menu: null }), imageCopyHandlers: () => ({}) },
   '../../features/enterprise/conversation-media': {},
   '../../features/enterprise/conversation-results': conversationResults,
@@ -332,4 +334,36 @@ test('places generated document and media cards after their reply text and befor
   assert.match(html, /预览文档：销售总结.md/)
   assert.match(html, /result-file-card-media/)
   assert.equal((html.match(/aria-label="产物 /g) ?? []).length, 2)
+})
+
+test('keeps registered CAD, drawing and image results hidden until their reply finishes', () => {
+  const names = ['外壳.step', '工程图.pdf']
+  const work = { id: 'task', currentEmployeeId: 'employee', currentEmployeeName: '工程师', createdAt: 1, updatedAt: 2,
+    isActive: true, activeRunId: 'run',
+    messages: [
+      { id: 'history', role: 'employee', content: '旧报告已保存。', createdAt: 1, runId: 'previous' },
+      { id: 'reply', role: 'employee', content: '已生成外壳，正在整理说明。', createdAt: 2, runId: 'run' },
+    ],
+    deliverables: [...names, '旧报告.md'].map((name, index) => ({ id: `task-file-${index}`, name, path: `成果/task/${name}`, note: '' })),
+    conversationFileDeliveries: [{ runId: 'run', fileIndexes: [0, 1] }, { runId: 'previous', fileIndexes: [2] }],
+  } as WorkItem
+  const render = (snapshot: WorkItem) => renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work: snapshot, employees: [], preparing: false, runs: [], loading: false, error: null, onReload() {},
+    media: [{ runId: 'run', file: { id: 'image', name: '产品图.png', format: 'png', path: '', note: '' }, request: { taskId: 'task', assetId: 'image' } }],
+  }))
+  const streaming = render(work)
+  assert.match(streaming, /已生成外壳，正在整理说明。/)
+  assert.match(streaming, /aria-label="产物 旧报告\.md"/)
+  assert.doesNotMatch(streaming, /aria-label="产物 (外壳\.step|工程图\.pdf|产品图\.png)"/)
+
+  const html = render({ ...work, isActive: false, activeRunId: null, messages: [...work.messages,
+    { id: 'final-reply', role: 'employee', content: '模型与图纸尺寸已核对。', createdAt: 3, runId: 'run' }] })
+  const card = html.indexOf('aria-label="产物 外壳.step"')
+  const heading = html.indexOf('result-file-cad-header')
+  const preview = html.indexOf('result-file-preview-cad')
+  const prose = html.indexOf('模型与图纸尺寸已核对。')
+  assert.ok(prose >= 0 && prose < card && card < heading && heading < preview)
+  assert.ok(prose < html.indexOf('aria-label="产物 工程图.pdf"'))
+  assert.ok(prose < html.indexOf('aria-label="产物 产品图.png"'))
+  assert.equal((html.match(/aria-label="产物 外壳\.step"/g) ?? []).length, 1)
 })

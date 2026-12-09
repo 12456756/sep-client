@@ -149,11 +149,21 @@ async function executePython(executable: string, cwd: string, work: string, lib:
   // libuv supplies PATH on Windows when the key is omitted.
   const env: NodeJS.ProcessEnv = { PATH: '', TEMP: cwd, TMP: cwd, TMPDIR: cwd }
   if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot ?? 'C:\\Windows'
-  const child = spawn(executable, ['run', '-C', 'cache=n',
+  return runPythonProcess(executable, ['run', '-C', 'cache=n',
     '-S', 'inherit-env=n,inherit-network=n,tcp=n,udp=n,allow-ip-name-lookup=n,threads=n,http=n,hostcall-fuel=67108864,max-resources=128',
     '-W', 'max-memory-size=134217728,fuel=5000000000', '--dir', `${lib}::/usr/local/lib`, '--dir', `${work}::.`,
-    '--argv0', '/python.wasm', join(dirname(executable), 'python.wasm'), '-I', '-S', '-B', '-X', 'utf8', '-'], {
-    cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
+    '--argv0', '/python.wasm', join(dirname(executable), 'python.wasm'), '-I', '-S', '-B', '-X', 'utf8', '-'],
+  { cwd, env, signal, timeoutMs, input: code })
+}
+
+export async function runPythonProcess(executable: string, args: string[], options: {
+  cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs: number; input?: string
+}): Promise<PythonResult> {
+  const { cwd, env, signal, timeoutMs, input } = options
+  signal?.throwIfAborted()
+  const child = spawn(executable, args, {
+    cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32',
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   })
   const stdout = boundedOutput(child.stdout), stderr = boundedOutput(child.stderr)
   let status: PythonResult['status'] = 'finished'
@@ -180,7 +190,7 @@ async function executePython(executable: string, cwd: string, work: string, lib:
   let drain: ReturnType<typeof setTimeout> | undefined
   try {
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      child.once('error', () => reject(new Error('Could not start the bundled Python runtime.')))
+      child.once('error', () => reject(new Error('Could not start the Python runtime.')))
       child.once('close', resolve)
       child.once('exit', code => {
         // Descendants can retain inherited output handles after the interpreter exits.
@@ -193,7 +203,7 @@ async function executePython(executable: string, cwd: string, work: string, lib:
       child.stdin?.on('error', () => { /* Child exit status and stderr report the failure. */ })
       signal?.addEventListener('abort', abort, { once: true })
       if (signal?.aborted) abort()
-      child.stdin?.end(code, 'utf8')
+      child.stdin?.end(input ?? '', 'utf8')
     })
     clearInterval(watchdog)
     monitor.abort()

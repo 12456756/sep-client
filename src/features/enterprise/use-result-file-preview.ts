@@ -1,11 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ResultMediaPreviewRequest } from '../../shared/result-files'
+import type { ResultFilePreview, ResultMediaPreviewRequest } from '../../shared/result-files'
 
-export interface ResultFilePreviewSource {
-  url: string
-  mime: string
-  kind: 'image' | 'video' | 'audio'
-}
+export type ResultFilePreviewSource = ResultFilePreview
 
 export function useResultFilePreview(request: ResultMediaPreviewRequest, version?: string) {
   const [preview, setPreview] = useState<ResultFilePreviewSource | null>(null)

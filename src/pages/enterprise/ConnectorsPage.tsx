@@ -1,4 +1,4 @@
-import { CheckCircle2, Info, LoaderCircle, Mail, Plug, RefreshCw, Search, Unplug } from 'lucide-react';
+import { Box, CheckCircle2, Info, LoaderCircle, Mail, Plug, RefreshCw, Search, Unplug } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { CONNECTOR_CATALOG } from '../../features/enterprise/connector-catalog';
 import type { ConnectorDefinition } from '../../features/enterprise/connector-catalog';
@@ -14,7 +14,7 @@ import '../../styles/connectors.css';
 function ConnectorLogo({ connector }: { connector: ConnectorDefinition }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   return <span className="connector-logo">
-    {connector.id === 'mail-assistant' ? <Mail size={25} aria-hidden /> : failed ? <Plug size={25} aria-hidden /> : <img src={connector.logoUrl} alt="" onError={() => setFailed(true)} />}
+    {connector.id === 'mail-assistant' ? <Mail size={25} aria-hidden /> : connector.id === 'cad-toolbox' ? <Box size={25} aria-hidden /> : failed ? <Plug size={25} aria-hidden /> : <img src={connector.logoUrl} alt="" onError={() => setFailed(true)} />}
   </span>;
 }
 
@@ -38,7 +38,8 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
   const formOpen = mailOpen || githubOpen || mailAssistantOpen;
   const failure = connection.error && !formOpen ? <div className="connector-error" role="alert">{connection.error}<button type="button" className="ent-btn ghost" onClick={() => { void connection.refresh(); }}><RefreshCw size={14} aria-hidden />重试</button></div> : null;
   const providerNotice = selected.id === 'kdocs' ? state.notice || '支持 WPS 个人账号；企业账号请使用 WPS 365' : selected.id === 'wecom' && connected ? undefined : state.notice || (douyin && authorizing ? '请用抖音「扫一扫」完成授权。' : undefined);
-  const notice = formOpen ? null : !available ? '请在桌面客户端中连接账号' : preparationText || state.error || providerNotice || (selected.id === 'github' ? connected ? state.readOnly ? '只读访问' : '已启用 Issue、评论与 PR 创建' : '使用 GitHub.com 个人访问令牌连接' : authorizing ? (selected.id === 'qqmail' ? '正在验证邮箱收发服务' : state.phase === 'setup' ? `请在浏览器中完成${selected.name}应用配置，随后继续账号授权` : `请在浏览器中完成${selected.name}授权`) : documentsOnly ? '当前仅有文档授权，请升级授权以连接更多业务' : null);
+  const localCad = selected.id === 'cad-toolbox';
+  const notice = formOpen ? null : !available ? localCad ? '请在桌面客户端中连接' : '请在桌面客户端中连接账号' : preparationText || state.error || providerNotice || (selected.id === 'github' ? connected ? state.readOnly ? '只读访问' : '已启用 Issue、评论与 PR 创建' : '使用 GitHub.com 个人访问令牌连接' : authorizing ? (selected.id === 'qqmail' ? '正在验证邮箱收发服务' : state.phase === 'setup' ? `请在浏览器中完成${selected.name}应用配置，随后继续账号授权` : `请在浏览器中完成${selected.name}授权`) : documentsOnly ? '当前仅有文档授权，请升级授权以连接更多业务' : null);
   return <article className="connector-card" aria-label={`${selected.name}连接器`}>
         <div className="connector-card-heading"><ConnectorLogo connector={selected} /><div><h3>{selected.name}</h3><span>{selected.category}</span></div>{status}</div>
         {failure}<p className="connector-card-description">{selected.description}</p>
@@ -51,7 +52,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
         {douyin && available && !authorizing && !preparing ? <DouyinConnectorActions enabled={connected} onStart={onDouyinStart} /> : null}
         {preparing && state.dependency ? <progress className="connector-progress" aria-label={`${selected.name}组件下载进度`} value={state.dependency.received} max={state.dependency.total} /> : null}
         <footer>
-          <span>{selected.id === 'mail-assistant' ? connected ? state.accountLabel || '邮箱已连接' : '邮箱授权码连接'
+          <span>{localCad ? 'cadgen MCP 0.7.21' : selected.id === 'mail-assistant' ? connected ? state.accountLabel || '邮箱已连接' : '邮箱授权码连接'
             : preparing ? '准备连接器组件'
             : documentsOnly ? '文档已连接，可升级授权'
             : connected ? (['qqmail', 'github', 'douyin'].includes(selected.id) && state.accountLabel) || `${selected.name}账号已连接`
@@ -66,7 +67,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
               else if (selected.id === 'qqmail') setMailOpen(true);
               else if (selected.id === 'mail-assistant') setMailAssistantOpen(true);
               else void connection.connect();
-            }}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Plug size={15} aria-hidden />}{documentsOnly ? '升级授权' : connected ? '重新授权' : state.status === 'error' ? '重试连接' : `连接${selected.name}`}</button> : null}
+            }}>{busy ? <LoaderCircle size={15} className="spin" aria-hidden /> : <Plug size={15} aria-hidden />}{documentsOnly ? '升级授权' : connected ? localCad ? '重新连接' : '重新授权' : state.status === 'error' ? '重试连接' : `连接${selected.name}`}</button> : null}
           </div>
         </footer>
         {mailOpen ? <QQMailConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}

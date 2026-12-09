@@ -1,11 +1,12 @@
 import { Children, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
-import { messageRemarkPlugins } from '../../features/enterprise/message-markdown';
+import { hideCadViewerLinks, messageRemarkPlugins } from '../../features/enterprise/message-markdown';
 
 const COPY_FEEDBACK_MS = 2500;
 
 interface MessageContentProps {
   content: string;
+  hideCadViewerLinks?: boolean;
 }
 
 interface CopyTextProps {
@@ -41,10 +42,11 @@ function textOf(children: ReactNode): string {
 }
 
 // 不执行原始 HTML，不加载远程图片；模型输出的链接仅允许网页协议。
+const messageLink = ({ href, children }: { href?: string; children?: ReactNode }) => href
+  ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+  : <span>{children}</span>;
 const components: Components = {
-  a: ({ href, children }) => href
-    ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-    : <span>{children}</span>,
+  a: messageLink,
   img: ({ alt }) => <span className="ent-hint">[图片：{alt || '未加载'}]</span>,
   table: ({ children }) => <div className="ent-markdown-table" tabIndex={0} role="region" aria-label="表格，可横向滚动"><table>{children}</table></div>,
   pre: ({ children }) => <div className="ent-code-block">
@@ -54,8 +56,10 @@ const components: Components = {
 };
 const safeUrl = (url: string): string => /^https?:\/\//i.test(url) ? url : '';
 
-export const MessageContent = memo(function MessageContent({ content }: MessageContentProps) {
+const conversationPlugins = [...messageRemarkPlugins, hideCadViewerLinks];
+
+export const MessageContent = memo(function MessageContent({ content, hideCadViewerLinks: hideViewer }: MessageContentProps) {
   return <div className="ent-markdown">
-    <Markdown skipHtml remarkPlugins={messageRemarkPlugins} components={components} urlTransform={safeUrl}>{content}</Markdown>
+    <Markdown skipHtml remarkPlugins={hideViewer ? conversationPlugins : messageRemarkPlugins} components={components} urlTransform={safeUrl}>{content}</Markdown>
   </div>;
 });

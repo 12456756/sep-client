@@ -62,6 +62,17 @@ test('HTML, remote images and unsafe links retain the existing display restricti
   assert.match(html, /\[图片：视频封面\]/)
 })
 
+test('CAD Viewer links and their empty list entries disappear from conversation replies', () => {
+  const url = 'http://127.0.0.1:3245/?file=c:/Work/%E9%BD%BF%E8%BD%AE.step'
+  const content = `模型已生成。\n\n- [在 CAD Viewer 中预览 STEP](${url})\n- [查看网页](https://example.com/)\n\n[打开模型][cad]\n\n[cad]: ${url}`
+  const html = renderToStaticMarkup(React.createElement(MessageContent, { content, hideCadViewerLinks: true }))
+  assert.match(html, /<p>模型已生成。<\/p>/)
+  assert.match(html, /<li><a href="https:\/\/example.com\/"/)
+  assert.equal(html.match(/<li>/g)?.length, 1)
+  assert.doesNotMatch(html, /CAD Viewer|打开模型|127\.0\.0\.1|<p><\/p>/)
+  assert.match(render(content), /href="http:\/\/127\.0\.0\.1/)
+})
+
 test('summaries extract readable text with Chinese emphasis, links, code and block boundaries', () => {
   assert.equal(messageSummary('工具返回**生成成功、已保存**。\n\n- **实际规格：**1080×1920\n- [查看记录](https://example.com)\n\n`**原样代码**`'),
     '工具返回生成成功、已保存。 实际规格：1080×1920 查看记录 **原样代码**')

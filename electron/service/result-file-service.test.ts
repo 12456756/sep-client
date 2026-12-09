@@ -58,6 +58,47 @@ test('release and authentication cleanup revoke media access and close handles',
   assert.equal(f.closes(), 2); assert.equal((await f.service.handle(new Request(next.url))).status, 404)
 })
 
+test('inline CAD apps use a separate origin and are revoked with their verified result', async () => {
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  let scope: TaskOwnerScope | null = owner
+  let appClosed = false
+  const toolCalls: unknown[] = []
+  const file: OpenResultFile = {
+    name: 'assembly.step', mime: 'model/step', kind: 'cad', size: 14,
+    validate: async () => undefined, authorize: async () => undefined, close: async () => undefined,
+    stream: () => new ReadableStream(),
+  }
+  const service = new ResultFileService({ scope: { currentScope: () => scope }, store: {
+    open: async () => file, revealPath: async () => '/workspace/assembly.step',
+    actionFile: async () => ({ path: '/workspace/assembly.step', name: 'assembly.step', version: '1' }),
+  }, reveal: () => undefined, openCadApp: async () => ({ html: '<!doctype html>', toolResult: { content: [] },
+    close: async () => { appClosed = true }, request: async input => { toolCalls.push(input); return { content: [] } },
+  }) })
+  const request = { taskId: 'task', fileId: 'task-file-0' }
+  const plain = await service.preview(request)
+  assert.equal(plain.cadApp, undefined)
+  const preview = await service.preview({ ...request, inlineCad: true })
+  const token = preview.url.split('/').at(-1)
+  assert.equal(preview.cadApp?.url, `sep-result://${token}.cad-app/index.html`)
+  const app = await service.handle(new Request(preview.cadApp!.url))
+  assert.equal(app.status, 200)
+  assert.equal(await app.text(), '<!doctype html>')
+  assert.match(app.headers.get('Content-Security-Policy')!, /connect-src data: blob:;.*sandbox allow-scripts allow-same-origin/)
+  assert.equal((await service.handle(new Request(new URL('another-page', preview.cadApp!.url)))).status, 404)
+  assert.equal((await service.handle(new Request(preview.cadApp!.url, { method: 'POST' }))).status, 405)
+  const tool = { url: preview.url, name: 'cad_sync' as const, arguments: {} }
+  await assert.rejects(service.cadPreviewTool({ ...tool, url: plain.url }))
+  await service.cadPreviewTool(tool)
+  assert.deepEqual(toolCalls, [tool])
+  scope = { ...owner, memberId: 'other' }
+  await assert.rejects(service.cadPreviewTool(tool))
+  assert.equal((await service.handle(new Request(preview.cadApp!.url))).status, 403)
+  assert.equal(appClosed, true)
+  await assert.rejects(service.cadPreviewTool(tool))
+  assert.equal((await service.handle(new Request(preview.cadApp!.url))).status, 404)
+  service.clear()
+})
+
 test('scope changes and file edits deny requests, including an already created stream', async () => {
   const f = fixture(), preview = await f.service.preview(input)
   f.setScope({ memberId: 'other', enterpriseId: 'enterprise' })

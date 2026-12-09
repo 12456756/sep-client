@@ -13,6 +13,7 @@ import { imageCopyHandlers, useContentCopy, type CopyMenuHandler } from '../Cont
 import { AttachmentMediaPreview, formatAttachmentBytes } from './attachments/AttachmentMediaPreview'
 import { attachmentPreviewKind } from '../../shared/attachment-media-formats'
 import { attachmentDocumentFormat } from '../../shared/document-preview'
+import { isStepFile } from '../../shared/result-files'
 import { ResultFileCard } from '../workspace/ResultFileCard'
 import { DocumentPreviewButton } from '../workspace/DocumentPreviewButton'
 import { SaveWordCopyButton } from '../workspace/SaveWordCopyButton'
@@ -94,7 +95,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     const run = item.runId ? byRun.get(item.runId) : undefined
     const entries = run?.entries ?? []
     const hasContent = item.messages.some(message => message.content.trim())
-    const replyResults = results.get(item.id)
+    const replyResults = item.active ? undefined : results.get(item.id)
     const processError = item.id === lastReply?.id ? error : null
     const latestFailure = work.status === 'failed' && work.lastRunId && item.runId === work.lastRunId &&
       work.stopReason === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE ? work.stopReason : undefined
@@ -113,7 +114,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       </div> : null}
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
         ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
-        : <MessageContent key={message.id} content={message.content} />)}
+        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
@@ -169,10 +170,15 @@ function ScheduleDraftControls({ draft, onAction, review, editTime, disabled }: 
   </div>
 }
 
+function isCadResult({ file, request }: ConversationResult) {
+  return !request && isStepFile(file.name)
+}
+
 function ConversationResultCards({ taskId, results }: { taskId: string; results?: ConversationResult[] }) {
   if (!results?.length) return null
   return <div className="result-file-list ent-conversation-results" aria-label="生成的文件">
-    {results.map(result => <ResultFileCard key={result.file.id} taskId={taskId} file={result.file} mediaRequest={result.request} />)}
+    {results.map(result => <ResultFileCard key={result.file.id} taskId={taskId} file={result.file} mediaRequest={result.request}
+      previewInConversation={isCadResult(result)} />)}
   </div>
 }
 

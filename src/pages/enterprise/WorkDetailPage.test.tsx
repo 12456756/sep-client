@@ -27,7 +27,7 @@ import { SaveWordCopyButton } from '../../components/workspace/SaveWordCopyButto
 import { useResultFilePreview } from '../../features/enterprise/use-result-file-preview';
 import * as contentCopy from '../../components/ContentCopyMenu';
 import * as fileMenuActions from '../../components/workspace/file-menu-actions';
-import { resultFileReleaseSchema } from '../../shared/result-files';
+import * as resultFiles from '../../shared/result-files';
 import type { WorkItem } from '../../features/enterprise/types';
 import { buildWorkItem } from '../../features/enterprise/work-mapping';
 import type { ClientTask } from '../../shared/types';
@@ -54,7 +54,7 @@ const cardDependencies: Record<string, unknown> = { react: React, 'react/jsx-run
   './SaveWordCopyButton': { SaveWordCopyButton }, '../ContentCopyMenu': contentCopy,
   '../feedback/FeedbackProvider': { useFeedback },
   './file-menu-actions': fileMenuActions,
-  '../../shared/result-files': { resultFileReleaseSchema }, './result-file-card.css': {} };
+  '../../shared/result-files': resultFiles, './result-file-card.css': {} };
 compileFunction(cardSource, ['require', 'exports', 'module'], { filename: cardFilename })((id: string) => { assert.ok(Object.hasOwn(cardDependencies, id), `unexpected card import: ${id}`); return cardDependencies[id] }, cardModule.exports, cardModule);
 const { ResultFileCard, ResultFileMedia, resultFileRequest } = cardModule.exports as typeof import('../../components/workspace/ResultFileCard');
 

@@ -1,0 +1,1 @@
+.cadgen-inline-preview { display: block; width: 100%; height: clamp(320px, 55vh, 500px); border: 0; background: var(--ent-panel-subtle); }

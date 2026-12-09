@@ -48,6 +48,10 @@ export function createConnectorRegistry(options: {
   }
   const managed = (runtime: ConnectorRuntimePort, dependency: ConnectorDependencyPort): ConnectorRuntimePort => new ManagedConnector(runtime, dependency, currentScope)
   const registry = new ConnectorRegistry({
+    'cad-toolbox': async () => {
+      const { CadgenWorkspaceRuntime } = await import('../runtime/cadgen-workspace')
+      return new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope)
+    },
     github: async () => {
       const { GitHubWorkspaceRuntime } = await import('../runtime/github-workspace')
       return new GitHubWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'github'), currentScope, request: options.request })

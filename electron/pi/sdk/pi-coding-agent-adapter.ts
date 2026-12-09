@@ -26,7 +26,7 @@ import {
   type BashOperations,
 } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { attachConnectorTools, scheduledConnectorOperationKey } from './pi-connector-tools'
+import { attachConnectorTools, connectorWorkspaceOutput, scheduledConnectorOperationKey } from './pi-connector-tools'
 import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 import { z } from 'zod'
@@ -88,10 +88,11 @@ import { ToolProgressGuard, TOOL_RESULT_UNCERTAIN, UncertainToolWrites, toolOper
 import { prepareCommonSkills, type CommonSkillsResult } from './common-skills'
 import { attachOfficeRuntime, officeTaskPolicy } from './pi-office-runtime'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
-import { managedFileTools, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
+import { managedFileTools, PDF_EXPORT_TOOL, pdfExportEnabled, scheduledTextDeliveryEnabled } from './pi-managed-file-tools'
 import { managedReadTools } from './pi-managed-read-tools'
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
+import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
 import { powerShellTool, powerShellToolAllowed, pythonFixtureTool, pythonTool, pythonToolAllowed, scriptToolSummary } from './pi-python-tool'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
@@ -513,7 +514,7 @@ export function sessionToolOptions(
     ? [...BUILTIN_TOOL_NAMES]
     : toolPolicy ? [...toolPolicy.allowedTools] : [...DEFAULT_SESSION_TOOLS]
   return { tools: [...new Set([
-    ...allowedTools.filter(name => !isScriptTool(name) && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
+    ...allowedTools.filter(name => !isScriptTool(name) && name !== PDF_EXPORT_TOOL && name !== LOCAL_MEDIA_TOOL && name !== CREATE_SCHEDULED_TASK_TOOL && name !== WECHAT_SEND_FILE_TOOL && name !== WECHAT_SEND_TOOL && !scheduleManagementNames.has(name) && (!name.startsWith('mcp__') || registeredMcpNames.includes(name)) &&
       (!name.startsWith('media_') || registeredMediaNames.includes(name as MediaToolName)) &&
       (!name.startsWith('video_') || registeredVideoNames.includes(name as VideoToolName))),
     ...(!toolPolicy || allowedTools.length > 0 ? [CURRENT_TIME_TOOL_NAME] : []),
@@ -521,6 +522,7 @@ export function sessionToolOptions(
     ...registeredMediaNames,
     ...registeredVideoNames,
     ...(attachmentsEnabled ? [CONVERSATION_ATTACHMENT_TOOL] : []),
+    ...(pdfExportEnabled(toolPolicy) ? [PDF_EXPORT_TOOL] : []),
     ...(localMediaEnabled ? [LOCAL_MEDIA_TOOL] : []),
     ...(conversationScheduleEnabled ? [CREATE_SCHEDULED_TASK_TOOL] : []),
     ...(wechatSendEnabled ? [WECHAT_SEND_FILE_TOOL] : []),
@@ -972,6 +974,10 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         return scheduledTextDeliveryEnabled(config) && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: 'Scheduled text delivery is not enabled for this node.' }
       }
+      if (toolName === PDF_EXPORT_TOOL) {
+        return !config.disableTools && pdfExportEnabled(config.toolPolicy) && pi.getActiveTools().includes(toolName)
+          ? { block: false } : { block: true, reason: 'PDF export is unavailable under this file policy.' }
+      }
       if (toolName === WECHAT_SEND_TOOL) {
         return !config.disableTools && config.sendWechat && pi.getActiveTools().includes(toolName)
           ? { block: false } : { block: true, reason: '本轮没有微信发送授权。' }
@@ -1119,7 +1125,8 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
-      const approved = await authorize(toolName, mcp.connectorWriteIdentity?.(toolName, event.input) ?? event.input, { toolName, input: summary ? {} : redactValue(event.input),
+      const approved = await authorize(toolName, mcp.connectorWriteIdentity?.(toolName, event.input) ?? event.input,
+        { toolName, input: summary || toolName === CAD_BUILD_TOOL_NAME ? {} : redactValue(event.input),
         ...(registeredMcp ? { registeredTool: true } : {}), ...(summary ? { summary } : {}) })
       return approved
         ? { block: false }
@@ -1626,13 +1633,15 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     }
     const connector = canUseMcp ? config.connectorBinding : undefined
     const browserTools = browserToolAvailability(config)
-    const discoveredMcp = attachConnectorTools(await createHostMcpRuntime([...servers, ...(connector?.servers ?? [])], config.workspaceDir, builtinBrowser,
+    const hostMcp = await createHostMcpRuntime([...servers, ...(connector?.servers ?? [])], config.workspaceDir, builtinBrowser,
       connector ? new Map(connector.servers.map(server => [server.name, connector.fetch])) : undefined,
       detection => config.authorizeTool({ toolName: BROWSER_MODE_TOOL, input: { operation: 'manual-handoff', ...(detection ? { autoDetect: true } : {}) } }, detection), config.scheduledTools ? undefined : config.browserOwner,
       browserTools.has(BROWSER_SAVE_ASSETS) ? config.browserArtifactTaskId : undefined,
       config.scheduledTools || !config.toolPolicy?.unattended ? config.browserProfileScopeDir : undefined,
-      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
-      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor)
+      config.scheduledTools)
+    const discoveredMcp = attachConnectorTools(hostMcp,
+      connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
+      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor, connectorWorkspaceOutput(config))
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
       catch (error) { await discoveredMcp.dispose(); throw error }

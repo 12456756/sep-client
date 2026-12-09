@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
@@ -21,6 +21,17 @@ const errors = []
 const loadFailures = []
 let reactUrl = ''
 let domUrl = ''
+
+async function paintedCanvasPixels(screenshot) {
+  return electron.evaluate(({ nativeImage }, data) => {
+    const bitmap = nativeImage.createFromBuffer(Buffer.from(data, 'base64')).toBitmap()
+    let different = 0
+    for (let i = 4; i < bitmap.length; i += 4) {
+      if (Math.abs(bitmap[i] - bitmap[0]) + Math.abs(bitmap[i + 1] - bitmap[1]) + Math.abs(bitmap[i + 2] - bitmap[2]) > 30) different++
+    }
+    return different
+  }, screenshot.toString('base64'))
+}
 
 async function assertImageCopy(image, copy) {
   const expected = await image.evaluate(async element => {
@@ -59,6 +70,8 @@ try {
   const address = listener.address()
   assert.ok(address && typeof address === 'object')
   server = await createServer({ configFile: 'vite.preview.config.ts', logLevel: 'error', cacheDir: join(directory, 'vite-cache'),
+    optimizeDeps: { entries: ['index.html', 'features/enterprise/__fixtures__/result-files-harness.tsx',
+      'components/workspace/step-preview-worker.ts'], include: ['react', 'react-dom/client'] },
     server: { middlewareMode: { server: listener }, hmr: { server: listener, port: address.port } },
     plugins: [{ name: 'result-test-page', configureServer(vite) {
       vite.middlewares.use('/__result-test', (_request, response) => {
@@ -101,6 +114,79 @@ try {
   const resultTrigger = page.getByRole('button', { name: '查看产出结果', exact: true })
   const cloudDialog = page.locator('.ent-wk-inspector[open]')
   await mkdir(screenshotDirectory, { recursive: true })
+  if (process.env.SEP_RESULT_TEST_STEP) {
+    const official = Boolean(process.env.SEP_RESULT_TEST_CADGEN)
+    const name = official ? basename(process.env.SEP_RESULT_TEST_STEP) : 'enclosure.step'
+    for (const [theme, viewport] of [['light', { width: 980, height: 760 }], ['dark', { width: 420, height: 800 }]]) {
+      await page.setViewportSize(viewport)
+      const query = new URLSearchParams({ cad: join(directory, 'workspace'), cadFile: name, cadStreaming: '1',
+        ...(theme === 'dark' ? { dark: '1' } : {}) })
+      await page.goto(`${origin}/__result-test?${query}`)
+      const reply = page.locator('[data-run-id="cad-run"]')
+      const card = reply.getByRole('article', { name: `产物 ${name}` })
+      await reply.getByText('正在整理模型说明。', { exact: true }).waitFor()
+      assert.equal(await card.count(), 0)
+      assert.equal(await reply.locator('iframe, canvas').count(), 0)
+      await page.getByRole('button', { name: '完成回复', exact: true }).click()
+      await reply.getByText('外壳已生成。', { exact: true }).waitFor()
+      const viewer = reply.getByRole('region', { name: `${name} 的三维预览` })
+      const reset = viewer.getByRole('button', { name: '重置视角' })
+      const frame = reply.getByTitle(`${name} 的三维预览`, { exact: true })
+      const scene = frame.contentFrame()
+      const canvas = official ? scene.locator('canvas:visible').first() : viewer.locator('canvas')
+      if (official) {
+        await canvas.waitFor({ timeout: 45_000 }).catch(async error => {
+          const status = await scene.locator('body').innerText({ timeout: 1000 }).catch(() => '')
+          throw new Error(`CAD viewer did not show its canvas: ${status}`, { cause: error })
+        })
+      } else await reset.waitFor()
+      await canvas.scrollIntoViewIfNeeded()
+      const box = await canvas.boundingBox()
+      assert.ok(box && box.width > 200 && box.width <= viewport.width && box.height > 180)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+      const screenshot = join(screenshotDirectory, `cad-${theme}.png`)
+      const face = scene.getByRole('button', { name: 'Jump to front view' })
+      if (official) {
+        assert.match(await frame.getAttribute('src'), /^sep-result:\/\/[a-f0-9]{64}\.cad-app\/index\.html$/)
+        await face.waitFor({ timeout: 45_000 }).catch(async error => {
+          const status = await scene.locator('body').innerText({ timeout: 1000 }).catch(() => '')
+          throw new Error(`CAD viewer controls unavailable: ${status}`, { cause: error })
+        })
+        await scene.getByText('Loading geometry', { exact: true }).waitFor({ state: 'hidden', timeout: 45_000 })
+      }
+      const initial = await canvas.screenshot({ path: screenshot })
+      assert.ok(await paintedCanvasPixels(initial) > 1000, 'the canvas must contain a visible mesh')
+      await reply.screenshot({ path: join(screenshotDirectory, `cad-reply-${theme}.png`) })
+      if (official) {
+        await face.press('Enter')
+        await delay(450)
+        assert.ok(!initial.equals(await canvas.screenshot()), 'orientation control must change drawn mesh pixels')
+      } else {
+        const x = box.x + box.width / 2, y = box.y + box.height / 2
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.move(x + 45, y - 30, { steps: 6 })
+        await page.mouse.up()
+        await delay(100)
+        const rotated = await canvas.screenshot()
+        assert.ok(!initial.equals(rotated), 'drag must change drawn mesh pixels')
+        await page.mouse.wheel(0, -260)
+        await delay(100)
+        const zoomed = await canvas.screenshot()
+        assert.ok(!rotated.equals(zoomed), 'wheel must change drawn mesh pixels')
+        await reset.click()
+        await page.mouse.move(x, y)
+        assert.ok(!zoomed.equals(await canvas.screenshot()), 'reset must change drawn mesh pixels')
+      }
+      assert.equal(await reply.getByText('在 CAD Viewer 中预览 STEP', { exact: true }).count(), 0)
+      assert.equal(await reply.locator('a[href*="127.0.0.1:3245"]').count(), 0)
+      assert.equal(await card.evaluate(element => Boolean(element.compareDocumentPosition(
+        element.closest('[data-run-id]').querySelector('.ent-markdown')) & window.Node.DOCUMENT_POSITION_PRECEDING)), true)
+      assert.equal(await electron.evaluate(({ BrowserWindow }) => Reflect.get(BrowserWindow.getAllWindows()[0].webContents, 'resultTestExternalUrl')), undefined)
+      assert.equal(new URL(page.url()).origin, origin)
+    }
+    console.log(`PASS Electron STEP: visible owned model, ${official ? 'official cadgen orientation controls' : 'local rotation, zoom and reset'}, and no external navigation`)
+  }
   for (const [theme, viewport] of [['light', { width: 1280, height: 900 }], ['dark', { width: 420, height: 800 }]]) {
     await page.setViewportSize(viewport)
     await page.goto(`${origin}/__result-test?cloud=1${theme === 'dark' ? '&dark=1' : ''}`)
@@ -241,6 +327,7 @@ try {
   await page.getByRole('button', { name: '放大查看 product.png', exact: true }).click()
   const imageDialog = page.getByRole('dialog', { name: '图片预览 product.png' })
   const largeImage = imageDialog.getByRole('img', { name: 'product.png', exact: true })
+  await imageDialog.locator('button[aria-label="复制图片"]:enabled').waitFor()
   await largeImage.press('Shift+F10')
   await imageDialog.getByRole('menuitem', { name: '复制图片' }).waitFor()
   assert.deepEqual(await imageDialog.getByRole('menuitem').allTextContents(), [...arrangementActions, '复制图片'])
@@ -493,11 +580,12 @@ try {
   assert.equal(await resultCards.nth(1).locator('video').count(), 1)
   const videoFolder = resultCards.nth(1).getByRole('button', { name: /所在文件夹/ })
   await videoFolder.click()
-  await page.waitForFunction(async () => {
-    const state = await window.resultTest.state()
-    return state.revealCalls.some(input => input.jobId === 'video-job' && input.outputId === 'video-output-1')
-  })
-  const conversationState = await page.evaluate(() => window.resultTest.state())
+  let conversationState = await page.evaluate(() => window.resultTest.state())
+  for (let attempt = 0; attempt < 50 && conversationState.revealed.at(-1) !== conversationState.videoPath; attempt++) {
+    await delay(100)
+    conversationState = await page.evaluate(() => window.resultTest.state())
+  }
+  assert.equal(conversationState.revealed.at(-1), conversationState.videoPath)
   assert.ok(conversationState.revealCalls.some(input => input.jobId === 'video-job' && input.outputId === 'video-output-1'))
   const copiedVideo = await copyPath(resultVideo)
   const savedVideo = relative(join(directory, 'generated'), copiedVideo)

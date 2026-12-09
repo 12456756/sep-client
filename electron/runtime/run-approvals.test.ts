@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict'
 import { ToolApprovals } from './run-approvals'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
+import { CAD_BUILD_TOOL_NAME } from '../../src/shared/tool-approval'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
 
 const handoff = { taskId: 'task', runId: 'run', subscriptionId: 'sub', toolName: 'mcp__playwright__browser_set_mode',
@@ -41,6 +42,7 @@ test('existing consent and unattended execution do not inherit the interactive t
     { toolName: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: {}, registeredTool: true },
     { toolName: 'bash', input: {} },
     { toolName: 'media_generate_image', input: {} },
+    { toolName: CAD_BUILD_TOOL_NAME, input: {}, registeredTool: true },
     { toolName: 'dingtalk_execute', input: { args: ['--format=json', 'pat', 'grant'] }, registeredTool: true },
     { toolName: 'mail_assistant_execute', input: {}, registeredTool: true, summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: 'Hello' } },
     { toolName: 'mcp__playwright__browser_snapshot', input: {}, registeredTool: true, summary: { kind: 'browser-snapshot', savesFile: true } },
