@@ -255,7 +255,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           </section> : <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
             scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue ? undefined : openScheduledHistory}
             busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />}
-          {!isConversation && (!origin || over) && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
+          {!isConversation && !origin && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
           {!origin && <InlineFileApproval taskId={work.id} />}
         </div>
 

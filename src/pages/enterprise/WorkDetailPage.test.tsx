@@ -674,7 +674,7 @@ describe('WorkDetailPage media entry', () => {
       scheduledRecord = occurrence;
       const completed = renderDetail(source);
       assert.match(completed, /继续对话/);
-      assert.doesNotMatch(completed, /aria-label="工作对话"|对本次产物的修改意见/);
+      assert.doesNotMatch(completed, /aria-label="(?:工作对话|编排会话)"|对本次产物的修改意见/);
 
       const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
       assert.doesNotMatch(renderDetail(unregistered), /继续对话/);
@@ -708,8 +708,8 @@ describe('WorkDetailPage media entry', () => {
       assert.match(html, /data-work-status="failed"/);
       assert.match(html, /aria-label="定时执行异常".*未能交付报表.*aria-label="查看执行记录"/);
       assert.match(html, /aria-label="成果核对".*report\.txt · 产出目录 · 未达成/);
-      assert.match(html, /aria-label="编排执行过程".*aria-label="编排会话"/);
-      assert.doesNotMatch(html, /aria-label="工作对话"/);
+      assert.match(html, /aria-label="编排执行过程"/);
+      assert.doesNotMatch(html, /aria-label="(?:工作对话|编排会话)"/);
       assert.doesNotMatch(html, /操作执行记录|重试此节点|定时计划已完成|全部工作已完成/);
       const routes: unknown[] = [];
       const mounted = mountDetail(scheduledWork, { navigate: route => { routes.push(route); } });
@@ -725,8 +725,8 @@ describe('WorkDetailPage media entry', () => {
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
       const completedHtml = renderDetail(scheduledWork);
       assert.match(completedHtml, />已完成</);
-      assert.match(completedHtml, /aria-label="编排执行过程".*aria-label="编排会话"/);
-      assert.doesNotMatch(completedHtml, /aria-label="工作对话"/);
+      assert.match(completedHtml, /aria-label="编排执行过程"/);
+      assert.doesNotMatch(completedHtml, /aria-label="(?:工作对话|编排会话)"/);
       scheduledRecord = { ...record, id: 'another-occurrence', status: 'completed', finishedAt: 5 };
       assert.doesNotMatch(renderDetail(scheduledWork), /aria-label="编排会话"/);
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
