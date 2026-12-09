@@ -16,6 +16,8 @@ import { prepareCommonSkills } from './common-skills'
 import { OFFICE_TOOL_NAME } from './pi-office-policy'
 import { translatePiNativeSystemPrompt } from './pi-native-system-prompt'
 import { BROWSER_MODE_TOOL, BrowserModeSession } from './pi-browser-runtime'
+import { SharedBrowserOwner } from './pi-browser-owner'
+import { BROWSER_READ_PUBLIC_PAGES } from './pi-public-browser-tool'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL } from './pi-browser-page-tools'
 import { createPlaywrightMcpServer, isRoutineBrowserCall, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
 import { evaluateDingTalkCommand } from '../../runtime/dingtalk-command'
@@ -779,6 +781,25 @@ describe('conversation attachments through the real Pi SDK', () => {
 })
 
 describe('browser instructions in real provider requests', () => {
+  it('routes an interactive chat through the public batch tool and rejects non-public targets', async t => {
+    if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
+      t.skip('Requires default browser configuration.'); return
+    }
+    const browserOwner = new SharedBrowserOwner()
+    try {
+      const { bodies, approvals } = await mediaSession({
+        browserOwner, mcpServers: undefined, disableSkills: true,
+        toolPolicy: { ...readOnlyPolicy, approvalMode: 'confirm-each' },
+      }, { name: BROWSER_READ_PUBLIC_PAGES, input: { urls: ['http://127.0.0.1/'] } })
+      const [first, second] = bodies
+      assert.ok(first.tools?.some(tool => tool.function.name === BROWSER_READ_PUBLIC_PAGES))
+      assert.match(first.messages.filter(message => message.role === 'system').map(message => messageText(message.content)).join('\n'),
+        /同时读取多个已知的公开网页/)
+      assert.match(messageText(second.messages.find(message => message.role === 'tool')!.content), /"status"\s*:\s*"blocked"/)
+      assert.equal(approvals, 0)
+    } finally { await browserOwner.dispose() }
+  })
+
   for (const stage of ['package resolution', 'tool discovery']) it(`continues a local task when built-in browser ${stage} fails`, async t => {
     if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
       t.skip('Requires default browser configuration.'); return
