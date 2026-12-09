@@ -15,16 +15,18 @@ export function scheduledResultFiles(work: WorkItem) {
     category === 'final' && nodeId && deliverableId ? [{ name, file: { taskId: work.id, nodeId, deliverableId } }] : [])
 }
 
+export function scheduledFollowupConversation(run: Pick<ScheduledOccurrence, 'id' | 'taskId' | 'definitionId'>, works: readonly WorkItem[]) {
+  return works.find(work => work.workType.state === 'resolved' && work.workType.kind === 'conversation' &&
+    work.scheduledFollowup?.taskId === run.taskId && work.scheduledFollowup.definitionId === run.definitionId &&
+    work.scheduledFollowup.occurrenceId === run.id)
+}
+
 export function scheduledFollowupRoute(run: Pick<ScheduledOccurrence, 'status' | 'id' | 'taskId' | 'definitionId'>,
   works: readonly WorkItem[]): AppRoute | undefined {
   if (run.status !== 'completed') return
-  const linked = works.find(work => work.workType.state === 'resolved' && work.workType.kind === 'conversation' &&
-    work.scheduledFollowup?.taskId === run.taskId && work.scheduledFollowup.definitionId === run.definitionId &&
-    work.scheduledFollowup.occurrenceId === run.id)
-  if (linked) return { name: 'work', workId: linked.id }
   const source = works.find(work => work.id === run.taskId && work.scheduledOrigin?.definitionId === run.definitionId &&
     work.scheduledOrigin.occurrenceId === run.id)
-  if (source && scheduledResultFiles(source).length) return { name: 'arrange', mode: 'chat', scheduledSourceTaskId: source.id }
+  if (source && (scheduledResultFiles(source).length || scheduledFollowupConversation(run, works))) return { name: 'work', workId: source.id }
 }
 
 export function scheduledHistoryRoute(source: Pick<ScheduledFollowup, 'definitionId' | 'occurrenceId'>): AppRoute {

@@ -21,9 +21,6 @@ import type { AttachmentImportSession, AttachmentView } from '../../shared/attac
 import { generalAssistant, GENERAL_ASSISTANT_ID } from '../../features/enterprise/general-assistant';
 import { useModelPreference } from '../../components/workspace/model-preference-scope';
 import { useTaskModel } from '../../features/enterprise/use-task-model';
-import { scheduledResultFiles } from '../../features/enterprise/scheduled-task-model';
-import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
-import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
 
 interface Props {
   planningDraftId?: string;
@@ -31,7 +28,6 @@ interface Props {
   templateId?: string;
   employeeId?: string;
   mode: ArrangeMode;
-  scheduledSourceTaskId?: string;
   onWorkCreated?: () => void;
 }
 
@@ -47,7 +43,7 @@ function stepsFromTemplate(template: WorkTemplate, employees: SiliconEmployee[])
   return steps.map((step, index) => (index ? { ...step, dependsOn: [steps[index - 1]!.id] } : step));
 }
 
-export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWorkCreated, planningDraftId, scheduledSourceTaskId }: Props) {
+export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWorkCreated, planningDraftId }: Props) {
   const controller = workspace.planningController;
   const saved = useSyncExternalStore(
     useCallback(listener => controller && planningDraftId ? controller.subscribeRecord(planningDraftId, listener) : () => {}, [controller, planningDraftId]),
@@ -62,8 +58,7 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
   const orchestrationModels = (employees[0]?.allowedModels ?? []).filter(model => employees.every(item => item.allowedModels.includes(model)));
   const assistant = generalAssistant(employees);
   const chatEmployees = [assistant, ...employees];
-  const initialChatEmployeeId = employeeId ?? (scheduledSourceTaskId && !assistant.allowedModels.length
-    ? employees.find(item => item.allowedModels.length)?.id ?? GENERAL_ASSISTANT_ID : GENERAL_ASSISTANT_ID);
+  const initialChatEmployeeId = employeeId ?? GENERAL_ASSISTANT_ID;
   const template = templateId ? workspace.templates.find(item => item.id === templateId) : undefined;
 
   const activeMode = mode === 'pick' ? 'chat' : mode;
@@ -80,9 +75,6 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
   const settings = { ...runSettings, permissions: activeMode === 'chat' ? chatPermissions ?? defaultConversationRunSettings(defaultConversationPermission).permissions : runSettings.permissions,
     modelId: planningDraftId ? runSettings.modelId || saved?.draft.planningModelId || saved?.progress?.modelId || ''
     : activeMode === 'manual' ? runSettings.modelId : taskModel.modelId };
-  const scheduledSource = scheduledSourceTaskId ? workspace.works.find(work => work.id === scheduledSourceTaskId && work.scheduledOrigin) : undefined;
-  const scheduledOrigin = scheduledSource?.scheduledOrigin;
-  const scheduled = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!scheduledOrigin);
   useEffect(() => {
     if (!saved || hydrated.current) return;
     hydrated.current = true;
@@ -193,8 +185,7 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
     if (!settings.modelId || !sceneModels.includes(settings.modelId)) return;
     taskModel.commit();
     void workspace.startConversation(id, text, { knowledge: settings.knowledge, modelId: settings.modelId,
-      ...(scheduledSourceTaskId ? { scheduledSourceTaskId, permissions: defaultConversationRunSettings('workspace-edit').permissions }
-        : { workDir: settings.workDir, permissions: settings.permissions }),
+      workDir: settings.workDir, permissions: settings.permissions,
       attachmentSessionId: session?.sessionId, attachmentRefs: attachments.map(item => ({ attachmentId: item.attachmentId, sha256: item.sha256 })),
     }).then(created => { if (created) onWorkCreated?.(); });
   };
@@ -206,7 +197,6 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
       </div>
     );
   }
-  if (scheduledSourceTaskId && !scheduledSource) return <Empty title="找不到本次定时成果" />;
 
   const manualSeed = seed ?? (template
     ? { title: template.name, goal: template.goal, steps: stepsFromTemplate(template, employees), confirmedInputs: [] }
@@ -214,9 +204,7 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
 
   return (
     <div className={`ent-arr ent-arr-mode-${activeMode}${planningDraftId ? ' ent-arr-restored' : ''}`}>
-      {scheduledSource && scheduledOrigin && <ScheduledFollowupSource source={{ taskId: scheduledSource.id, ...scheduledOrigin }}
-        schedule={scheduled} fallbackTitle={scheduledSource.title} workspace={workspace} />}
-      {!planningDraftId && !scheduledOrigin && <div className="ent-arr-workbench-head">
+      {!planningDraftId && <div className="ent-arr-workbench-head">
         <div className="ent-arr-mode-switch" role="tablist" aria-label="安排工作模式">
           <button
             type="button"
@@ -260,7 +248,6 @@ export function ArrangeWorkPage({ workspace, templateId, employeeId, mode, onWor
             models={sceneModels}
             onSettingsChange={changeSettings}
             onChooseFolder={workspace.chooseFolder}
-            resultFiles={scheduledSource ? scheduledResultFiles(scheduledSource) : undefined}
           />
         ) : null}
 

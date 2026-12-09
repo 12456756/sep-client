@@ -794,7 +794,7 @@ export function useEnterpriseWorkspace({ userId, userName, enterpriseId, enterpr
         } : started.task!, deletedTaskIds);
       });
       setActiveEmployeeByWork(current => ({ ...current, [started.execution!.id]: employeeId }));
-      navigate({ name: 'work', workId: started.execution.id });
+      if (!options?.scheduledSourceTaskId) navigate({ name: 'work', workId: started.execution.id });
       return true;
     } catch (cause) {
       notice.fail(cause, 'create');

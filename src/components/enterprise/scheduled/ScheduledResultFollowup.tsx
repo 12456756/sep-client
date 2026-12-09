@@ -7,11 +7,12 @@ import type { ScheduledDefinition } from '../../../shared/scheduled-tasks'
 import { scheduledRunRecordedAt } from '../../../shared/scheduled-task-state'
 import { scheduledHistoryRoute, scheduledTaskRestrictions, scheduleTime } from '../../../features/enterprise/scheduled-task-model'
 import { ownsScheduledDefinition } from '../../../shared/scheduled-creation'
+
 const ScheduledTaskEditor = lazy(() => import('./ScheduledTaskEditor').then(module => ({ default: module.ScheduledTaskEditor })))
 const WorkScheduleDialog = lazy(() => import('./WorkScheduleDialog').then(module => ({ default: module.WorkScheduleDialog })))
 
-export function ScheduledFollowupSource({ source, schedule, fallbackTitle, workspace }: {
-  source: ScheduledFollowup; schedule: ScheduledTasksModel; fallbackTitle?: string; workspace: EnterpriseWorkspace
+export function ScheduledFollowupSource({ source, schedule, fallbackTitle, workspace, showIdentity = true }: {
+  source: ScheduledFollowup; schedule: ScheduledTasksModel; fallbackTitle?: string; workspace: EnterpriseWorkspace; showIdentity?: boolean
 }) {
   const data = schedule.data
   const run = data?.occurrences.find(item => item.id === source.occurrenceId &&
@@ -36,14 +37,14 @@ export function ScheduledFollowupSource({ source, schedule, fallbackTitle, works
   const configure = () => workspace.navigate({ name: 'scheduled', taskId: source.definitionId, view: 'configuration' })
   const awaitingEnable = savedRevision !== null && definition && !definition.deleted && !definition.enabled && definition.revision >= savedRevision
   return <div className="ent-scheduled-followup-source" role="group" aria-label="定时任务来源">
-    <div className="ent-scheduled-followup-identity">
+    {showIdentity && <div className="ent-scheduled-followup-identity">
       <CalendarClock size={15} aria-hidden />
       <strong title={run?.input.name ?? definition?.input.name ?? fallbackTitle}>{run?.input.name ?? definition?.input.name ?? fallbackTitle ?? '定时任务'}</strong>
       {run && <time dateTime={new Date(scheduledRunRecordedAt(run)).toISOString()} title={run.input.timezone}>{scheduleTime(scheduledRunRecordedAt(run), run.input.timezone)}</time>}
-    </div>
+    </div>}
     <div className="ent-scheduled-followup-toolbar">
       <button ref={historyButton} type="button" className="ent-btn sm ghost" aria-label="查看本次执行记录" onClick={() => workspace.navigate(scheduledHistoryRoute(source))}>
-        <History size={15} aria-hidden />执行记录
+        <History size={15} aria-hidden />{showIdentity ? '执行记录' : '查看执行记录'}
       </button>
       {definition && !definition.deleted && <button ref={editButton} type="button" className="ent-btn sm ghost" aria-haspopup="dialog"
         disabled={Boolean(disabledReason)} title={disabledReason} onClick={() => setEditing(true)}><Pencil size={14} aria-hidden />编辑任务</button>}

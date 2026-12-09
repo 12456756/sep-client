@@ -60,9 +60,6 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const [attachmentAttempt, setAttachmentAttempt] = useState(0);
   const { capture } = useOperationFeedback(`${attachmentBindingKey}:${composerId.current}`);
   useEffect(() => {
-    if (initialFiles) input.current?.focus({ preventScroll: true });
-  }, [initialFiles, input]);
-  useEffect(() => {
     const operations = attachmentOps.current;
     if (!initialFiles || !operations || !attachmentSession || busy || speech.busy || attachmentsBusy || importingResults.current || resultsReady || resultError) return;
     const notice = capture();
@@ -93,6 +90,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
   const mention = useFileMention({ input, text, update: value => { setText(value); setEditorVersion(version => version + 1); }, attachments, attachmentSessionId: attachmentSession?.sessionId, operations: attachmentOps, disabled: busy || speech.busy || attachmentsBusy });
   const employee = employees.find(item => item.id === employeeId);
   const canSend = Boolean(employee && models.includes(settings.modelId)) && !busy && !speech.busy && !attachmentsBusy && !waitingForResults
+    && (!initialFiles || Boolean(mention.submissionText.trim()))
     && !mention.invalid && !mention.pending && hasConversationInput(mention.submissionText, mention.attachments, mention.attachmentSessionId);
   const onPasteEdit = useCallback(({ text: pasted, selectionStart, selectionEnd, editorVersion: pastedVersion }: { text: string; selectionStart: number; selectionEnd: number; editorVersion: number }) => {
     if (pastedVersion !== editorVersion) return false;
@@ -109,11 +107,11 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
 
   return (
     <section className="ent-arr-chat">
-      {!submitted && !text && !busy ? (
+      {!initialFiles && !submitted && !text && !busy ? (
         <div className="ent-arr-empty-state">
           <span className="ent-arr-empty-icon" aria-hidden="true"><MessageSquare size={24} strokeWidth={1.8} /></span>
           <p>开始一段对话</p>
-          {!initialFiles && <PromptExamples mode="conversation" disabled={speech.busy} inputRef={input} onSelect={prompt => { setText(prompt); setEditorVersion(version => version + 1); }} />}
+          <PromptExamples mode="conversation" disabled={speech.busy} inputRef={input} onSelect={prompt => { setText(prompt); setEditorVersion(version => version + 1); }} />
         </div>
       ) : null}
       {!initialFiles && <RunSettingsDirectory settings={settings} onChange={onSettingsChange} onChooseFolder={onChooseFolder} confirmOnStart disabled={busy} />}
@@ -127,8 +125,8 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
           {...speech.inputProps}
           className="ent-chat-input"
           value={text}
-          placeholder="随心输入"
-          aria-label="工作目标"
+          placeholder={initialFiles ? '说说你想怎么调整本次产物' : '随心输入'}
+          aria-label={initialFiles ? '对本次产物的修改意见' : '工作目标'}
           {...mention.editorAria}
           onChange={event => mention.change(event.currentTarget, (event.nativeEvent as InputEvent).inputType)}
           onCompositionStart={() => { speech.inputProps.onCompositionStart(); mention.compositionStart(); }}
@@ -144,7 +142,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
         />
         <FileMentionChips mention={mention} />
         <div className="ent-chat-askbar">
-          <AttachmentComposer key={attachmentAttempt} conversationXlsx operationsRef={attachmentOps} visibleAttachments={mention.unreferencedAttachments} connectorId={connectorId} onConnectorChange={setConnectorId} listContainer={attachmentListContainer} target={{ kind: 'compose', composerId: composerId.current }} bindingKey={initialFiles ? attachmentBindingKey : `${attachmentBindingKey}:${employeeId}`} disabled={busy || speech.busy} onChange={setAttachments} onSessionChange={setAttachmentSession} onBusyChange={setAttachmentsBusy} onPasteEdit={onPasteEdit}
+          <AttachmentComposer key={attachmentAttempt} conversationXlsx compactList={Boolean(initialFiles)} operationsRef={attachmentOps} visibleAttachments={mention.unreferencedAttachments} connectorId={connectorId} onConnectorChange={setConnectorId} listContainer={attachmentListContainer} target={{ kind: 'compose', composerId: composerId.current }} bindingKey={initialFiles ? attachmentBindingKey : `${attachmentBindingKey}:${employeeId}`} disabled={busy || speech.busy} onChange={setAttachments} onSessionChange={setAttachmentSession} onBusyChange={setAttachmentsBusy} onPasteEdit={onPasteEdit}
             onError={waitingForResults && !attachmentSession ? setResultError : undefined} />
           <FileMentionPicker mention={mention} />
           <ConversationEmployeePicker employees={employees} employeeId={employeeId} onChange={onEmployeeChange} onChoose={() => input.current?.focus()} />
@@ -157,7 +155,7 @@ export function ChatArrange({ employees, busy, employeeId, onEmployeeChange, onS
           />
           <span className="ent-arr-gap" />
           <SpeechInputActions speech={speech} disabled={busy} />
-          <button type="button" className="ent-chat-send" aria-label="开始工作" disabled={!canSend} onClick={start}>
+          <button type="button" className="ent-chat-send" aria-label={initialFiles ? '发送' : '开始工作'} disabled={!canSend} onClick={start}>
             <ArrowUp size={17} aria-hidden />
           </button>
         </div>

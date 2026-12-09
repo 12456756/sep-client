@@ -75,7 +75,8 @@ function mountWorkspace(cancelTask: (id: string, reason: string) => Promise<{ su
     '../../shared/model-preferences': { resolveTaskModel },
     './task-read-cache': { mergeTaskUpdate },
     './work-mapping': { getArrangementDisplayEvents: () => [], buildWorkItem: ({ task }: { task: TaskReadView }) => ({
-      id: task.id, workType: task.workType, status: task.status, scheduledOrigin: task.scheduledOrigin, kind: 'conversation', participants: [], steps: [],
+      id: task.id, workType: task.workType, status: task.status, scheduledOrigin: task.scheduledOrigin,
+      scheduledFollowup: task.scheduledFollowup, kind: 'conversation', participants: [], steps: [],
     }) },
     '../../shared/work-activity': { runtimeKey },
   }
@@ -198,6 +199,31 @@ test('first submission enters the created conversation without a redundant rende
   assert.equal(ui.render().works[0]?.id, 'new-task')
   assert.equal(ui.render().busy, false)
   assert.deepEqual(ui.failures, [])
+})
+
+test('starting a scheduled follow-up adds the linked conversation and keeps the source work open', async () => {
+  const source = { taskId: 'scheduled-work', definitionId: 'schedule', occurrenceId: 'run' }
+  const ui = mountWorkspace(undefined, {
+    async createArrangementDraft(document) {
+      assert.equal(document.goal, '为日报增加同比分析')
+      assert.equal(document.permissions.preset, 'workspace-edit')
+      return { success: true, draft: { id: 'draft', revision: 1 } } as Awaited<ReturnType<ElectronAPI['createArrangementDraft']>>
+    },
+    async confirmAndStartArrangement(input) {
+      assert.equal(input.scheduledSourceTaskId, source.taskId)
+      return { success: true, task: { id: 'followup', ownerId: 'user', ownerEnterpriseId: 'ent', status: 'pending', activeRunId: null,
+        workType: { state: 'resolved', kind: 'conversation' }, scheduledFollowup: source },
+      execution: { id: 'followup', status: 'queued' } } as Awaited<ReturnType<ElectronAPI['confirmAndStartArrangement']>>
+    },
+  }, 'model-b')
+  const route = { name: 'work', workId: source.taskId } as const
+  ui.render().navigate(route)
+
+  assert.equal(await ui.render().startConversation(GENERAL_ASSISTANT_ID, '为日报增加同比分析', {
+    scheduledSourceTaskId: source.taskId, permissions: defaultConversationRunSettings('workspace-edit').permissions,
+  }), true)
+  assert.deepEqual(ui.render().route, route)
+  assert.deepEqual(ui.render().works.find(work => work.id === 'followup')?.scheduledFollowup, source)
 })
 
 test('re-executing completed scheduled work submits only after confirmation', async () => {

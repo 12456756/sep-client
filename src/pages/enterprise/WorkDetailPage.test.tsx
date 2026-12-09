@@ -88,10 +88,12 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/attachments/FileMentionEditor': { FileMentionEditor: React.forwardRef<HTMLTextAreaElement, React.ComponentPropsWithoutRef<'textarea'> & { mention: unknown }>(({ mention: _mention, ...props }, ref) => React.createElement('textarea', { ...props, ref })) },
   '../../components/enterprise/attachments/use-text-reference-composer': { useTextReferenceComposer: () => ({ mention: {} }) },
   '../../components/feedback/use-operation-feedback': { useOperationFeedback },
-  '../../features/enterprise/use-scheduled-tasks': { useScheduledTasks: () => ({ data: scheduledRecord ? { occurrences: [scheduledRecord] } : null, error: null, loading: !scheduledRecord }) },
+  '../../features/enterprise/use-scheduled-tasks': { useScheduledTasks: () => ({ data: scheduledRecord ? { occurrences: [scheduledRecord], definitions: [] } : null, taskCommands: new Map(), error: null, loading: !scheduledRecord }) },
   '../../features/enterprise/scheduled-task-model': scheduledTaskModel,
   '../../components/enterprise/scheduled/ScheduledAssessment': { ScheduledAssessment },
   '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupSource },
+  '../../components/enterprise/scheduled/ScheduledFollowupComposer': {
+    ScheduledFollowupComposer: () => React.createElement('textarea', { 'aria-label': '对本次产物的修改意见' }) },
   '../../features/enterprise/work-process': workProcess,
   '../../features/enterprise/use-reduced-motion': { usePrefersReducedMotion: () => false },
   '../../features/enterprise/vocabulary': vocabulary,
@@ -660,7 +662,7 @@ describe('WorkDetailPage media entry', () => {
     assert.match(renderDetail(completed), /20261120-1659\.txt/);
   });
 
-  it('offers follow-up only for a completed occurrence with registered deliverables', () => {
+  it('shows an inline composer only for the matching completed occurrence with registered deliverables', () => {
     const source: WorkItem = {
       ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
       scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' },
@@ -673,17 +675,19 @@ describe('WorkDetailPage media entry', () => {
     try {
       scheduledRecord = occurrence;
       const completed = renderDetail(source);
-      assert.match(completed, /继续对话/);
-      assert.doesNotMatch(completed, /aria-label="(?:工作对话|编排会话)"|对本次产物的修改意见/);
+      assert.match(completed, /aria-label="本次定时执行的对话"/);
+      assert.match(completed, /对本次产物的修改意见/);
+      assert.match(completed, /aria-label="最初的用户任务"/);
+      assert.doesNotMatch(completed, /继续对话|aria-label="编排会话"/);
 
       const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
-      assert.doesNotMatch(renderDetail(unregistered), /继续对话/);
+      assert.doesNotMatch(renderDetail(unregistered), /本次定时执行的对话/);
 
       scheduledRecord = { ...occurrence, status: 'running', finishedAt: null };
-      assert.doesNotMatch(renderDetail(source), /继续对话/);
+      assert.doesNotMatch(renderDetail(source), /本次定时执行的对话/);
 
       scheduledRecord = { ...occurrence, id: 'other-occurrence' };
-      assert.doesNotMatch(renderDetail(source), /继续对话/);
+      assert.doesNotMatch(renderDetail(source), /本次定时执行的对话/);
     } finally { scheduledRecord = undefined; }
   });
 

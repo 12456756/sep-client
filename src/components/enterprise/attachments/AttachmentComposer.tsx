@@ -33,6 +33,7 @@ interface Props {
   onBusyChange?: (busy: boolean) => void
   onError?: (message: string) => void
   listContainer?: HTMLDivElement | null
+  compactList?: boolean
   connectorId?: ConnectorId
   onConnectorChange: (id?: ConnectorId) => void
 }
@@ -42,7 +43,7 @@ export interface AttachmentComposerOperations {
   addFile(file: Parameters<AddFileToConversation>[0]): Promise<AttachmentView[] | undefined>
 }
 
-export function AttachmentComposer({ target, bindingKey, disabled = false, allowFolderPaste, retainedState, onChange, onSessionChange, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished, onBusyChange, onError, listContainer, connectorId, onConnectorChange, addFileRef, operationsRef, visibleAttachments, conversationXlsx = false }: Props) {
+export function AttachmentComposer({ target, bindingKey, disabled = false, allowFolderPaste, retainedState, onChange, onSessionChange, onPasteEdit, onPasteImported, onPasteStarted, onSelectStarted, onSelectFinished, onBusyChange, onError, listContainer, compactList = false, connectorId, onConnectorChange, addFileRef, operationsRef, visibleAttachments, conversationXlsx = false }: Props) {
   const { capture } = useOperationFeedback(bindingKey)
   const notice = capture()
   const composer = useAttachmentComposer({ target, bindingKey, disabled, allowFolderPaste, retainedState,
@@ -57,8 +58,9 @@ export function AttachmentComposer({ target, bindingKey, disabled = false, allow
   useEffect(() => { onSessionChange?.(composer.session) }, [composer.session, onSessionChange])
   useEffect(() => { onBusyChange?.(composer.busy) }, [composer.busy, onBusyChange])
   const visible = visibleAttachments ?? attachments
+  const showTiles = listContainer && !compactList
   const attachmentList = visible.length ? (
-    <div className={`ent-attachment-list${listContainer ? ' ent-attachment-list-tiles' : ''}`} aria-label="已添加附件">
+    <div className={`ent-attachment-list${showTiles ? ' ent-attachment-list-tiles' : ''}`} aria-label="已添加附件">
       {visible.map(item => {
         const audioVideo = isAttachmentAudioVideo(item.mediaType)
         const kind = attachmentPreviewKind(item.mediaType)
@@ -66,8 +68,8 @@ export function AttachmentComposer({ target, bindingKey, disabled = false, allow
         return (
         <div className="ent-attachment-item" key={item.attachmentId}>
           <DraftAttachmentPreview attachment={item} sessionId={composer.session?.sessionId}
-            className={`ent-attachment-media-trigger${listContainer ? ' ent-attachment-preview' : ' is-small'}`}
-            fallback={listContainer ? <div className="ent-attachment-preview" aria-hidden><Icon size={28} strokeWidth={1.5} /></div> : null} />
+            className={`ent-attachment-media-trigger${showTiles ? ' ent-attachment-preview' : ' is-small'}`}
+            fallback={showTiles ? <div className="ent-attachment-preview" aria-hidden><Icon size={28} strokeWidth={1.5} /></div> : null} />
           <div className="ent-attachment-details">
             <span className="ent-attachment-name" title={item.displayName}>{item.displayName}</span>
             <small>{formatAttachmentBytes(item.byteLength)}{conversationXlsx && hasTruncatedXlsxSummary(item) ? null : <> · {audioVideo && item.extractionStatus === 'not-required' ? (Icon === Film ? '视频素材' : '音频素材') : statusLabel(item.extractionStatus)}</>}</small>
