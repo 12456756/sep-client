@@ -40,6 +40,7 @@ import { InlineFileApproval, InlineFileApprovals, isInlineFileApproval } from '.
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../shared/python-tool';
 import { ScheduledOperationResults } from '../../components/enterprise/scheduled/ScheduledOperationResults';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
+import { ScheduledFollowupRequirements, ScheduledResultFollowup } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
 import * as scheduledTaskModel from '../../features/enterprise/scheduled-task-model';
 import type { ScheduledOccurrence } from '../../shared/scheduled-tasks';
 
@@ -90,6 +91,7 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/use-scheduled-tasks': { useScheduledTasks: () => ({ data: scheduledRecord ? { occurrences: [scheduledRecord] } : null, error: null, loading: !scheduledRecord }) },
   '../../features/enterprise/scheduled-task-model': scheduledTaskModel,
   '../../components/enterprise/scheduled/ScheduledAssessment': { ScheduledAssessment },
+  '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupRequirements, ScheduledResultFollowup },
   '../../features/enterprise/work-process': workProcess,
   '../../features/enterprise/use-reduced-motion': { usePrefersReducedMotion: () => false },
   '../../features/enterprise/vocabulary': vocabulary,
@@ -656,6 +658,33 @@ describe('WorkDetailPage media entry', () => {
       assert.match(html, /查看产出结果/);
     }
     assert.match(renderDetail(completed), /20261120-1659\.txt/);
+  });
+
+  it('offers follow-up only for a completed occurrence with registered deliverables', () => {
+    const source: WorkItem = {
+      ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' },
+      scheduledOrigin: { definitionId: 'schedule', occurrenceId: 'occurrence' },
+      deliverables: [{ id: 'node:report', name: '日报.md', path: 'reports/日报.md', note: '', nodeId: 'node', deliverableId: 'report', category: 'final' }],
+    };
+    const occurrence: NonNullable<typeof scheduledRecord> = {
+      id: 'occurrence', definitionId: 'schedule', taskId: source.id, status: 'completed',
+      finishedAt: 5, error: null, plan: { assessmentItems: undefined },
+    };
+    try {
+      scheduledRecord = occurrence;
+      const completed = renderDetail(source);
+      assert.match(completed, /继续对话/);
+      assert.doesNotMatch(completed, /aria-label="工作对话"/);
+
+      const unregistered = { ...source, deliverables: [{ id: 'loose-file', name: '草稿.md', path: 'reports/草稿.md', note: '', category: 'unverified' as const }] };
+      assert.doesNotMatch(renderDetail(unregistered), /继续对话/);
+
+      scheduledRecord = { ...occurrence, status: 'running', finishedAt: null };
+      assert.doesNotMatch(renderDetail(source), /继续对话/);
+
+      scheduledRecord = { ...occurrence, id: 'other-occurrence' };
+      assert.doesNotMatch(renderDetail(source), /继续对话/);
+    } finally { scheduledRecord = undefined; }
   });
 
   it('keeps operation details in scheduled history and displays the actual run status in the work header', () => {
