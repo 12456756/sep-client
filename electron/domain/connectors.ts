@@ -7,6 +7,13 @@ export class ConnectorInputError extends Error {
   constructor(message: string) { super(message); this.name = 'ConnectorInputError' }
 }
 
+export interface ConnectorStdioServer {
+  name: string
+  transport: { type: 'stdio'; command: string; args: string[]; env?: Record<string, string>; cwd?: string }
+  enabledTools: string[]
+  timeoutMs: number
+}
+
 export interface ConnectorBinding {
   revision: string
   servers: readonly { name: string; transport: { type: 'streamable-http'; url: string }; enabledTools: string[] }[]
@@ -18,13 +25,17 @@ export interface ConnectorBinding {
 export interface ConnectorCommandBinding {
   id: ConnectorId
   name: string
+  requiresWorkspaceOutput?: boolean
   instructions: { reference: string; schema: string; execute: string }
   reference(path: string, signal?: AbortSignal): Promise<string>
   schema(path: string, signal?: AbortSignal): Promise<ConnectorCommandResult>
   evaluateCommand?(args: string[]): ConnectorCommandDecision | undefined
   isScheduledReadOnly?(args: string[]): boolean
   scheduledOperation?(args: string[]): ScheduledExternalOperation | undefined
-  execute(args: string[], workspaceDir: string, signal?: AbortSignal, scheduled?: true): Promise<ConnectorCommandResult>
+  execute(args: string[], workspaceDir: string, signal?: AbortSignal, scheduled?: true, output?: ConnectorWorkspaceOutput): Promise<ConnectorCommandResult>
+}
+export interface ConnectorWorkspaceOutput {
+  publish(filename: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string

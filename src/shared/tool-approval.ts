@@ -3,6 +3,7 @@ import { MAIL_ASSISTANT_TOOL, mailAddressSchema } from './mail-assistant'
 import type { TaskExecutionEvent, ToolAuthorizationRequest } from './types'
 
 export const OFFICE_TOOL_NAME = 'mcp__officecli__officecli'
+export const CAD_BUILD_TOOL_NAME = 'cad_toolbox_execute'
 
 export const approvalFileName = z.string().min(1).max(120).regex(/^[^/\\:\u202a-\u202e\u2066-\u2069]+$/u)
   .refine(name => [...name].every(char => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127))

@@ -22,7 +22,8 @@ const MAX_DISCOVERED_TOOLS = 512
 const MAX_TOOL_NAME_LENGTH = 64
 const MAX_TOOL_RESULT_CHARS = 128_000
 const PUBLIC_RUNTIME_ENV = new Map([['ELECTRON_RUN_AS_NODE', '1'], ['OFFICECLI_SKIP_UPDATE', '1'],
-  ['OFFICECLI_NO_AUTO_RESIDENT', '1'], ['OFFICECLI_RESIDENT_FLUSH', 'each']])
+  ['OFFICECLI_NO_AUTO_RESIDENT', '1'], ['OFFICECLI_RESIDENT_FLUSH', 'each'],
+  ['CADGEN_MCP_PRESENTATION', 'text'], ['CADGEN_TELEMETRY', '0'], ['CADGEN_UPDATE_CHECK', '0']])
 
 export type BrowserToolFailure = 'browser-launch-failed' | 'browser-session-timeout'
 
@@ -192,6 +193,27 @@ async function closeConnection(connection: Connection): Promise<void> {
     } catch (error) {
       log.warn('MCP connection close failed', { serverName: config.name, error: safeText(String(error), config) })
     }
+  }
+}
+
+export async function probeMcpServer(config: McpServerConfig, workspaceDir: string, expectedVersion: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  const connection = makeConnection(config, workspaceDir)
+  const timeout = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => closing ??= closeConnection(connection)
+  const abort = () => { void close() }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    await withTimeout(connection.client.connect(connection.transport, { timeout }), timeout, 'MCP connect')
+    signal.throwIfAborted()
+    if (connection.client.getServerVersion()?.version !== expectedVersion) throw new Error('Unexpected MCP server version.')
+    const tools = await discover(connection)
+    if (config.enabledTools?.some(name => !tools.some(tool => tool.name === name))) throw new Error('Required MCP tools are unavailable.')
+    signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', abort)
+    await close()
   }
 }
 

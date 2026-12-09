@@ -26,7 +26,7 @@ import {
   type BashOperations,
 } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { attachConnectorTools } from './pi-connector-tools'
+import { attachConnectorTools, connectorWorkspaceOutput } from './pi-connector-tools'
 import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 import { z } from 'zod'
@@ -93,6 +93,7 @@ import { workspaceXlsxEnabled, workspaceXlsxTool, XLSX_FILE_TOOL } from './pi-xl
 import { bindScheduledSkills, isScheduledSkillAlias, isScheduledSkillCacheEntry } from './pi-scheduled-skill-read'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
+import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { bundledPythonExecutable } from '../../runtime/python-runtime'
 import { pythonTool, pythonToolAllowed, pythonToolSummary } from './pi-python-tool'
 import { modelPayloadText, readableTraceValue, traceModelStream } from './pi-model-trace'
@@ -1063,7 +1064,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
-      const approved = await config.authorizeTool({ toolName, input: summary ? {} : redactValue(event.input),
+      const approved = await config.authorizeTool({ toolName, input: summary || toolName === CAD_BUILD_TOOL_NAME ? {} : redactValue(event.input),
         ...(registeredMcp ? { registeredTool: true } : {}), ...(summary ? { summary } : {}) })
       return approved
         ? { block: false }
@@ -1541,12 +1542,14 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     }
     const connector = canUseMcp ? config.connectorBinding : undefined
     const browserTools = browserToolAvailability(config)
-    const discoveredMcp = attachConnectorTools(await createHostMcpRuntime([...servers, ...(connector?.servers ?? [])], config.workspaceDir, builtinBrowser,
+    const hostMcp = await createHostMcpRuntime([...servers, ...(connector?.servers ?? [])], config.workspaceDir, builtinBrowser,
       connector ? new Map(connector.servers.map(server => [server.name, connector.fetch])) : undefined,
       detection => config.authorizeTool({ toolName: BROWSER_MODE_TOOL, input: { operation: 'manual-handoff', ...(detection ? { autoDetect: true } : {}) } }, detection), config.scheduledTools ? undefined : config.browserOwner,
       browserTools.has(BROWSER_SAVE_ASSETS) ? config.browserArtifactTaskId : undefined,
       config.scheduledTools || !config.toolPolicy?.unattended ? config.browserProfileScopeDir : undefined,
-      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument)
+      config.scheduledTools)
+    const discoveredMcp = attachConnectorTools(hostMcp,
+      connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument, connectorWorkspaceOutput(config))
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
       catch (error) { await discoveredMcp.dispose(); throw error }

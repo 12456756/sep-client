@@ -1,0 +1,186 @@
+import { randomUUID } from 'node:crypto'
+import { access, realpath, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { delimiter, isAbsolute, join } from 'node:path'
+import { z } from 'zod'
+import type { ConnectorState } from '../../src/shared/connectors'
+import type { ConnectorStore } from '../data/connector-store'
+import type { TaskOwnerScope } from '../data/scope-path'
+import { WriteChain } from '../data/write-chain'
+import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type ConnectorStdioServer,
+  type ConnectorWorkspaceOutput } from '../domain/connectors'
+import { probeMcpServer } from '../pi/sdk/pi-mcp-client'
+import { cadgenJobSchema, cadgenUvArgs, cadgenVersion, runCadgenPython, type CadgenJob } from './cadgen-python'
+
+const id = 'cad-toolbox'
+const version = cadgenVersion
+const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), cadgenVersion: z.literal(version) })
+const missingUv = '未找到 uvx。请安装 uv，并准备 cadgen 0.7.21 本地环境后重新连接。'
+const missingCadgen = '无法启动 cadgen MCP 0.7.21。请先准备版本匹配的本地环境，再重新连接。'
+const cancelled = 'CAD 建模工具箱连接已取消。'
+const disconnected = { id, status: 'disconnected', notice: '用本机 cadgen 环境建模，在对话中查看 STEP 模型。' } as const
+const workflow = [
+  '用 build123d 编写一份独立的 Python 脚本。在 cad_toolbox_execute 传 ["build", JSON 字符串]，JSON 包含 name、code、formats。',
+  '脚本通过 uvx 在本机临时工作目录运行。STEP 用 build123d.export_step(shape, "model.step") 导出。需要 PDF 时用 cadgen.eng_drawing 的 Sheet 和 eng_drawing。',
+  '工程图示例：from cadgen.eng_drawing import Sheet, eng_drawing；构建 Sheet(size="A4")，用 sheet.three_views(shape, iso=True) 排视图，将 Sheet 作为 @eng_drawing(out="drawing.pdf") 装饰函数的返回值，并调用该函数。注意使用实际 API，示例见 README。',
+  'formats 可填 ["step"]、["pdf"] 或 ["step","pdf"]。只登记声明的文件及原始 Python 脚本。脚本以当前用户权限执行，建模请使用本次请求提供的参数和临时目录。',
+  '执行成功后以工具返回的文件清单为准。已登记的 STEP 会在这条回复中显示交互式预览。在回复中说明交付结果即可。正式生产前需复核工程图尺寸、公差及适用标准。',
+].join('\n')
+
+async function publishResult(output: ConnectorWorkspaceOutput, name: string, bytes: Uint8Array, extension: string, signal: AbortSignal) {
+  for (let version = 1; version <= 100; version++) {
+    const suffix = version === 1 ? '' : ' - ' + version
+    try { return await output.publish(name + suffix + '.' + extension, bytes, signal) }
+    catch (error) {
+      if (signal.aborted || (error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error
+    }
+  }
+  throw new ConnectorInputError('同名 CAD 文件过多，请使用另一个模型名称。')
+}
+
+async function findUvx(): Promise<string | undefined> {
+  const program = process.platform === 'win32' ? 'uvx.exe' : 'uvx'
+  const roots = [join(homedir(), '.local', 'bin'), join(homedir(), '.cargo', 'bin'), ...(process.env.PATH ?? '').split(delimiter)]
+  for (const root of new Set(roots.filter(isAbsolute))) {
+    try {
+      const executable = await realpath(join(root, program))
+      if (!(await stat(executable)).isFile()) continue
+      await access(executable, constants.X_OK)
+      return executable
+    } catch { /* Try another installation directory. */ }
+  }
+}
+
+function server(executable: string): ConnectorStdioServer {
+  return {
+    name: 'cadgen',
+    transport: { type: 'stdio', command: executable, cwd: tmpdir(),
+      args: [...cadgenUvArgs, 'cadgen', 'mcp'],
+      env: { CADGEN_MCP_PRESENTATION: 'text', CADGEN_TELEMETRY: '0', CADGEN_UPDATE_CHECK: '0' } },
+    enabledTools: ['cad_show'], timeoutMs: 45_000,
+  }
+}
+
+export class CadgenWorkspaceRuntime implements ConnectorRuntimePort {
+  private readonly writes = new WriteChain()
+  private lease = new AbortController()
+
+  constructor(private readonly store: Pick<ConnectorStore, 'read' | 'write'>,
+    private readonly currentScope: () => TaskOwnerScope | null,
+    private readonly executable = findUvx, private readonly probe = probeMcpServer,
+    private readonly build = runCadgenPython) {}
+  private current(scope: TaskOwnerScope, lease = this.lease.signal): boolean {
+    const owner = this.currentScope()
+    return !lease.aborted && owner?.enterpriseId === scope.enterpriseId && owner.memberId === scope.memberId
+  }
+
+  async state(scope: TaskOwnerScope): Promise<ConnectorState> {
+    const lease = this.lease.signal
+    if (!this.current(scope, lease)) return disconnected
+    try {
+      const record = recordSchema.safeParse(await this.store.read(scope))
+      if (!this.current(scope, lease) || !record.success) return disconnected
+      const command = await this.executable()
+      if (!this.current(scope, lease)) return disconnected
+      return command
+        ? { id, status: 'connected', connectedAt: record.data.connectedAt, notice: '生成的 STEP 模型可在对话中查看。' }
+        : { id, status: 'error', error: missingUv, canDisconnect: true }
+    } catch { return { id, status: 'error', error: '无法读取 CAD 建模工具箱连接状态。' } }
+  }
+
+  async connect(scope: TaskOwnerScope): Promise<void> {
+    const lease = this.lease.signal
+    const check = (): void => {
+      if (!this.current(scope, lease)) throw new ConnectorInputError(cancelled)
+    }
+    await this.writes.run(id, async () => {
+      check()
+      const command = await this.executable()
+      check()
+      if (!command) throw new ConnectorInputError(missingUv)
+      try { await this.probe({ ...server(command), timeoutMs: 15_000 }, tmpdir(), version, lease) }
+      catch { check(); throw new ConnectorInputError(missingCadgen) }
+      check()
+      const previous = await this.store.read(scope)
+      check()
+      await this.store.write(scope, { revision: randomUUID(), connectedAt: Date.now(), cadgenVersion: version })
+      if (!this.current(scope, lease)) {
+        await this.store.write(scope, previous ?? null)
+        throw new ConnectorInputError(cancelled)
+      }
+      this.cancel()
+    })
+  }
+
+  async disconnect(scope: TaskOwnerScope): Promise<void> {
+    if (!this.current(scope)) throw new ConnectorInputError(cancelled)
+    this.cancel()
+    await this.writes.run(id, () => this.store.write(scope, null))
+  }
+
+  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
+    const signal = this.lease.signal
+    if (!this.current(scope, signal)) return
+    const record = recordSchema.safeParse(await this.store.read(scope))
+    if (!record.success) return
+    const executable = await this.executable()
+    if (!executable || !this.current(scope, signal)) return
+    return {
+      revision: record.data.revision, servers: [], fetch,
+      commands: [{
+        id, name: 'CAD 建模工具箱', requiresWorkspaceOutput: true,
+        instructions: {
+          reference: '读取 build123d 建模和 cadgen 工程图的工作流，path=workflow。',
+          schema: '读取 CAD 建模任务的 JSON Schema，path=build。',
+          execute: '通过本机 uvx 运行 build123d 和 cadgen Python 脚本，交付源脚本及 STEP 或工程图 PDF。先读 workflow，args=["build", JSON 字符串]。',
+        },
+        reference: async path => {
+          signal.throwIfAborted()
+          if (path !== 'workflow') throw new ConnectorInputError('使用 workflow 读取 CAD 工作流。')
+          return workflow
+        },
+        schema: async path => {
+          signal.throwIfAborted()
+          if (path !== 'build') throw new ConnectorInputError('使用 build 读取 CAD 参数规范。')
+          return { text: JSON.stringify(z.toJSONSchema(cadgenJobSchema)), isError: false }
+        },
+        execute: async (args, _workspace, taskSignal, scheduled, output) => {
+          if (scheduled || !output || !this.current(scope, signal)) throw new ConnectorInputError(cancelled)
+          const active = taskSignal ? AbortSignal.any([signal, taskSignal]) : signal
+          let job: CadgenJob
+          try {
+            if (args.length !== 2 || args[0] !== 'build') throw new Error('Invalid tool action')
+            job = cadgenJobSchema.parse(JSON.parse(args[1]!))
+            if (new Set(job.formats).size !== job.formats.length) throw new Error('Duplicate formats')
+          } catch { throw new ConnectorInputError('请按 build schema 提供脚本、文件名和输出格式。') }
+          const artifacts = await this.build(job, active, executable)
+          const saved: string[] = []
+          const registered: string[] = []
+          const files = [...artifacts, { format: 'py', bytes: Buffer.from(job.code, 'utf8') }]
+          for (const artifact of files) {
+            try {
+              active.throwIfAborted()
+              if (!this.current(scope, signal)) throw new ConnectorInputError(cancelled)
+              const result = await publishResult(output, job.name, artifact.bytes, artifact.format, active)
+              saved.push(result.path)
+              if (result.registered) registered.push(result.path)
+            } catch (error) {
+              if (!saved.length) throw error
+              break
+            }
+          }
+          const status = saved.length === files.length
+            ? registered.length === saved.length ? 'ok' : 'registration_incomplete'
+            : 'partial'
+          return { text: JSON.stringify({ status, outputFiles: saved, registeredFiles: registered }), isError: status !== 'ok' }
+        },
+      }],
+    }
+  }
+
+  cancel(): void {
+    this.lease.abort()
+    this.lease = new AbortController()
+  }
+}

@@ -1,15 +1,62 @@
+import { randomUUID } from 'node:crypto'
+import { link, realpath, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { Type } from 'typebox'
 import { z } from 'zod'
+import { managedFileWriteAccess } from '../../../pi-extension/guard'
+import { resolveWorkspaceResult } from '../../data/workspace-result-path'
 import { ConnectorInputError } from '../../domain/connectors'
-import type { ConnectorBinding, ConnectorCommandResult, ScheduledToolExecution } from '../../domain/connectors'
+import type { ConnectorBinding, ConnectorCommandResult, ConnectorWorkspaceOutput, ScheduledToolExecution } from '../../domain/connectors'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 import { mcpToolName, type McpRuntime, type McpToolResult } from './pi-mcp-client'
 
 const executeInput = z.object({ args: z.array(z.string()).min(2).max(128) }).strict()
 const toolPrefix = (id: string): string => id.replaceAll('-', '_')
 
+export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
+  'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent'>): ConnectorWorkspaceOutput | undefined {
+  const policy = config.toolPolicy
+  const output = policy?.conversationOutput
+  const register = config.registerWrittenFile
+  if (!register || !policy?.fileAccess || policy.unattended || config.scheduledTools || output?.status !== 'ready' ||
+    policy.workspaceDir !== config.workspaceDir || policy.preset === 'read-only' || !policy.allowedTools.includes('write')) return
+  return {
+    async publish(filename, bytes, signal) {
+      if (!/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}\.(py|step|pdf)$/u.test(filename)) throw new Error('Invalid result name')
+      const relativePath = output.relativePath + '/' + filename
+      const path = managedFileWriteAccess(relativePath, policy)?.path
+      if (!path) throw new Error('Result path denied')
+      const parent = dirname(path)
+      if (await realpath(parent) !== parent) throw new Error('Result directory changed')
+      const temporary = join(parent, '.' + randomUUID() + '.tmp')
+      signal.throwIfAborted()
+      config.assertToolCurrent?.()
+      await writeFile(temporary, bytes, { flag: 'wx', signal }).catch(async error => {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await unlink(temporary).catch(() => undefined)
+        throw error
+      })
+      try {
+        if (managedFileWriteAccess(relativePath, policy)?.path !== path || await realpath(parent) !== parent) {
+          throw new Error('Result directory changed')
+        }
+        signal.throwIfAborted()
+        config.assertToolCurrent?.()
+        await link(temporary, path)
+      } finally { await unlink(temporary).catch(() => undefined) }
+      try {
+        signal.throwIfAborted()
+        config.assertToolCurrent?.()
+        const file = await resolveWorkspaceResult(config.workspaceDir, relativePath)
+        if (file.path !== path || file.stat.size !== bytes.byteLength || file.stat.nlink !== 1) throw new Error('Result file changed')
+        await register(path)
+        return { path: relativePath, registered: true }
+      } catch { return { path: relativePath, registered: false } }
+    },
+  }
+}
+
 export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution,
-  registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']): McpRuntime {
+  registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], output?: ConnectorWorkspaceOutput): McpRuntime {
   if (!binding) return runtime
   const permissions = new Map(runtime.permissions)
   const scheduledConnectorExecutors = new Set(runtime.scheduledConnectorExecutors)
@@ -44,6 +91,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
     } }
   })
   const tools = (binding.commands ?? []).flatMap(provider => {
+    if (provider.requiresWorkspaceOutput && (!output || scheduled)) return []
     const tool = (kind: 'reference' | 'schema' | 'execute', execute: (params: Record<string, unknown>, signal?: AbortSignal, scheduled?: true) => Promise<ConnectorCommandResult>) => {
       const name = `${toolPrefix(provider.id)}_${kind}`
       permissions.set(name, kind === 'execute' ? 'confirm-each' : 'auto-approve')
@@ -93,7 +141,11 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
     return [
       tool('reference', async (params, signal) => ({ text: await provider.reference(String(params.path), signal), isError: false })),
       tool('schema', (params, signal) => provider.schema(String(params.path), signal)),
-      tool('execute', (params, signal, scheduled) => provider.execute(params.args as string[], workspaceDir, signal, scheduled)),
+      tool('execute', (params, signal, scheduled) => {
+        const parsed = executeInput.safeParse(params)
+        if (!parsed.success) throw new ConnectorInputError('连接器参数不符合工具契约。')
+        return provider.execute(parsed.data.args, workspaceDir, signal, scheduled, provider.requiresWorkspaceOutput ? output : undefined)
+      }),
     ]
   })
   return { ...runtime, tools: [...remoteTools, ...tools], permissions, scheduledConnectorExecutors, evaluateConnectorCommand(toolName, input) {

@@ -20,6 +20,15 @@ export interface ConnectorDefinition {
 
 export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
   {
+    id: 'cad-toolbox', name: 'CAD 建模工具箱', category: 'CAD',
+    description: '在本机生成三维模型和工程图，在对话中查看 STEP 模型。',
+    authorizationAvailable: true,
+    capabilities: [
+      { name: '脚本建模与出图', description: '用 uvx 在本机运行 build123d，生成 STEP 模型和工程图 PDF。' },
+      { name: '模型预览', description: '在对话成果中旋转、缩放 STEP 模型。' },
+    ],
+  },
+  {
     id: 'douyin', name: '抖音', category: '内容创作', description: '个人作品、收藏与公开视频文本研究',
     logoUrl: douyinLogo, authorizationAvailable: true,
     capabilities: [

@@ -24,6 +24,7 @@ import { MailAssistantWorkspaceRuntime } from '../../runtime/mail-assistant-work
 import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
+import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
 
 const readOnlyPolicy = {
@@ -1142,6 +1143,25 @@ it('executes DingTalk messages and other connected business commands without pro
   assert.deepEqual(executed, [lookup, send, send, verify, feishu])
   assert.equal(approvals.length, 1)
   assert.deepEqual(approvals[0].input, { args: grant })
+})
+
+it('waits for managed CAD approval before sending source to the local executor', async () => {
+  const calls = ['first', 'second'].map(name => ({ name: CAD_BUILD_TOOL_NAME,
+    input: { args: ['build', JSON.stringify({ name, code: 'print("source")', formats: ['step'] })] } }))
+  const executed: string[][] = [], approvals: unknown[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    approvals.push(request.input)
+    broker.respond({ requestId: request.requestId, approved: approvals.length === 2 })
+  } })
+  await mediaSession({ connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'cad-toolbox', name: 'CAD', requiresWorkspaceOutput: true,
+    instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+    reference: async () => '', schema: async () => ({ text: '', isError: false }),
+    execute: async args => { executed.push(args); return { text: 'fixture', isError: false } },
+  }] }, authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }),
+  registerWrittenFile: async () => {}, toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', allowedTools: ['read', 'write'],
+    fileAccess: 'workspace', approvalMode: 'confirm-each', conversationOutput: { status: 'ready', relativePath: 'results' } } }, calls)
+  assert.deepEqual(approvals, [{}, {}])
+  assert.deepEqual(executed, [calls[1].input.args])
 })
 
 for (const preset of ['workspace-edit', 'full-local'] as const) {

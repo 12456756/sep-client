@@ -86,6 +86,34 @@ npm run poc:04
 
 ## 🚀 快速开始
 
+### CAD 建模与查看器
+
+桌面客户端的「连接器」页可连接 `cadgen MCP 0.7.21`。安装 uv 后，运行一次以下命令准备固定版本的本地环境。应用连接时会使用缓存。
+
+```sh
+uvx --no-config --managed-python --python 3.13 --from cadgen==0.7.21 cadgen --help
+```
+
+在可写对话中选择 CAD 连接器，输入建模要求并指定 STEP 或工程图 PDF。模型生成的 Python 脚本由 `uvx` 管理的 Python 3.13 在临时目录中执行，无需安装 Docker 或单独安装 Python。脚本以当前用户权限执行，受管理模式下会请求工具确认。原始脚本和声明的产物会登记到生成它们的回复里。STEP 模型可以直接在回复中旋转和缩放，也可以从成果列表展开预览。
+
+脚本使用 `build123d` 和 `cadgen.eng_drawing`。同时交付 STEP 和 PDF 的最小示例如下。
+
+```python
+from build123d import Box, export_step
+from cadgen.eng_drawing import Sheet, eng_drawing
+
+plate = Box(60, 35, 6)
+export_step(plate, "model.step")
+
+@eng_drawing(out="drawing.pdf")
+def drawing():
+    sheet = Sheet(size="A4", title="Base plate")
+    sheet.three_views(plate, iso=True)
+    return sheet
+
+drawing()
+```
+
 平台 JSON 写请求会携带 `Origin`，用于通过服务端来源校验。默认使用 `SEP_BASE_URL` 的站点来源；本地 API `:3001` 对应 Web `:3000`。Web 与 API 分域部署时，使用 `SEP_WEB_ORIGIN` 指定服务端 `CORS_ORIGIN` 允许的平台 Web 来源。该配置独立于图片资源的 `SEP_ASSET_BASE_URL`，无需使用 Electron 的 `file://` 或开发页面来源。
 
 ### 1. 安装依赖

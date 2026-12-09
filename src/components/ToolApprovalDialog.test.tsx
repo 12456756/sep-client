@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { compileFunction } from 'node:vm'
 import ts from 'typescript'
 import { FeedbackController } from '../shared/feedback-controller'
-import { OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, toolApprovalTimeoutMs } from '../shared/tool-approval'
+import { CAD_BUILD_TOOL_NAME, OFFICE_TOOL_NAME, removeResolvedBrowserHandoff, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import { CREATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-creation'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL } from '../shared/scheduled-management'
 import { RUN_PYTHON_TOOL } from '../shared/python-tool'
@@ -78,6 +78,15 @@ test('Python asks for specific consent and shows its purpose without showing sou
     assert.match(dialog?.message ?? '', /文件访问仍遵循本次任务权限/)
     assert.match(dialog?.message ?? '', /汇总 CSV/)
     assert.doesNotMatch(dialog?.message ?? '', /PRIVATE_SOURCE/)
+    assert.deepEqual(ui.decisions, [])
+  } finally { ui.cleanup() }
+})
+
+test('CAD approval discloses native account permissions', () => {
+  const ui = mount(CAD_BUILD_TOOL_NAME, {}, Date.now() + 60_000, undefined, { registeredTool: true })
+  try {
+    const dialog = ui.feedback.getSnapshot()
+    assert.match(dialog?.message ?? '', /当前系统账号.*读取或修改.*访问网络/)
     assert.deepEqual(ui.decisions, [])
   } finally { ui.cleanup() }
 })

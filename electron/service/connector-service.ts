@@ -15,7 +15,8 @@ export class ConnectorService {
     if (id === 'github') throw appError('INVALID_ARGUMENT', { message: '请填写 GitHub 个人访问令牌后连接。' })
     if (id === 'mail-assistant') throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
     try { await (await (await this.runtime()).provider(id)).connect(owner) }
-    catch { throw appError('INVALID_ARGUMENT', { message: '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
+    catch (error) { throw appError('INVALID_ARGUMENT', { message: id === 'cad-toolbox' && error instanceof ConnectorInputError
+      ? error.message : '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
   }
   async disconnect(id: ConnectorId): Promise<void> { const owner = requireScope(this.scope); await (await (await this.runtime()).provider(id)).disconnect(owner) }
   async resolveDouyinShare(url: string): Promise<{ id: string }> {
