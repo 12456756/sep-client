@@ -95,9 +95,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     const run = item.runId ? byRun.get(item.runId) : undefined
     const entries = run?.entries ?? []
     const hasContent = item.messages.some(message => message.content.trim())
-    const replyResults = results.get(item.id)
-    const cadResults = replyResults?.filter(isCadResult)
-    const otherResults = replyResults?.filter(result => !isCadResult(result))
+    const replyResults = item.active ? undefined : results.get(item.id)
     const processError = item.id === lastReply?.id ? error : null
     const latestFailure = work.status === 'failed' && work.lastRunId && item.runId === work.lastRunId &&
       work.stopReason === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE ? work.stopReason : undefined
@@ -114,11 +112,10 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
         {item.active ? <LoaderCircle size={14} className="ent-spin" aria-hidden /> : null}
         {failureMessage ?? (item.active ? '正在进行…' : run?.diagnosticAvailable ? '本轮执行失败' : '本轮未返回回复')}
       </div> : null}
-      <ConversationResultCards taskId={work.id} results={cadResults} />
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
         ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
         : <MessageContent key={message.id} content={message.content} hideCadViewerLinks />)}
-      <ConversationResultCards taskId={work.id} results={otherResults} />
+      <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
       <MessageTime createdAt={first?.createdAt ?? item.createdAt} today={today} />

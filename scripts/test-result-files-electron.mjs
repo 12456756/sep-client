@@ -119,9 +119,16 @@ try {
     const name = official ? basename(process.env.SEP_RESULT_TEST_STEP) : 'enclosure.step'
     for (const [theme, viewport] of [['light', { width: 980, height: 760 }], ['dark', { width: 420, height: 800 }]]) {
       await page.setViewportSize(viewport)
-      const query = new URLSearchParams({ cad: join(directory, 'workspace'), cadFile: name, ...(theme === 'dark' ? { dark: '1' } : {}) })
+      const query = new URLSearchParams({ cad: join(directory, 'workspace'), cadFile: name, cadStreaming: '1',
+        ...(theme === 'dark' ? { dark: '1' } : {}) })
       await page.goto(`${origin}/__result-test?${query}`)
       const reply = page.locator('[data-run-id="cad-run"]')
+      const card = reply.getByRole('article', { name: `产物 ${name}` })
+      await reply.getByText('正在整理模型说明。', { exact: true }).waitFor()
+      assert.equal(await card.count(), 0)
+      assert.equal(await reply.locator('iframe, canvas').count(), 0)
+      await page.getByRole('button', { name: '完成回复', exact: true }).click()
+      await reply.getByText('外壳已生成。', { exact: true }).waitFor()
       const viewer = reply.getByRole('region', { name: `${name} 的三维预览` })
       const reset = viewer.getByRole('button', { name: '重置视角' })
       const frame = reply.getByTitle(`${name} 的三维预览`, { exact: true })
@@ -171,11 +178,10 @@ try {
         await page.mouse.move(x, y)
         assert.ok(!zoomed.equals(await canvas.screenshot()), 'reset must change drawn mesh pixels')
       }
-      const card = reply.getByRole('article', { name: `产物 ${name}` })
       assert.equal(await reply.getByText('在 CAD Viewer 中预览 STEP', { exact: true }).count(), 0)
       assert.equal(await reply.locator('a[href*="127.0.0.1:3245"]').count(), 0)
       assert.equal(await card.evaluate(element => Boolean(element.compareDocumentPosition(
-        element.closest('[data-run-id]').querySelector('.ent-markdown')) & window.Node.DOCUMENT_POSITION_FOLLOWING)), true)
+        element.closest('[data-run-id]').querySelector('.ent-markdown')) & window.Node.DOCUMENT_POSITION_PRECEDING)), true)
       assert.equal(await electron.evaluate(({ BrowserWindow }) => Reflect.get(BrowserWindow.getAllWindows()[0].webContents, 'resultTestExternalUrl')), undefined)
       assert.equal(new URL(page.url()).origin, origin)
     }
@@ -575,7 +581,8 @@ try {
   await videoFolder.click()
   await page.waitForFunction(async () => {
     const state = await window.resultTest.state()
-    return state.revealCalls.some(input => input.jobId === 'video-job' && input.outputId === 'video-output-1')
+    return state.revealed.at(-1) === state.videoPath &&
+      state.revealCalls.some(input => input.jobId === 'video-job' && input.outputId === 'video-output-1')
   })
   const conversationState = await page.evaluate(() => window.resultTest.state())
   assert.ok(conversationState.revealCalls.some(input => input.jobId === 'video-job' && input.outputId === 'video-output-1'))

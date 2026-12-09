@@ -20,6 +20,7 @@ const files: WorkDeliverable[] = [
 
 export function ResultFilesHarness() {
   const search = new URLSearchParams(window.location.search)
+  const [cadStreaming, setCadStreaming] = useState(search.has('cadStreaming'))
   const replay = search.get('replay')
   const empty = search.has('empty')
   const cloud = search.has('cloud')
@@ -52,12 +53,16 @@ export function ResultFilesHarness() {
     const viewerLink = `[在 CAD Viewer 中预览 STEP](http://127.0.0.1:3245/?file=${encodeURIComponent(modelPath)})`
     const cad: WorkItem = { ...work, id: 'conversation-cad-test', kind: 'conversation',
       workDir, workType: { state: 'resolved', kind: 'conversation' },
+      isActive: cadStreaming, activeRunId: cadStreaming ? 'cad-run' : null,
+      ...(cadStreaming ? { status: 'running' } : {}),
       deliverables: [{ id: 'conversation-cad-test-file-0', name, format: 'step', path: name, note: '' }],
-      messages: [{ id: 'cad-reply', role: 'employee', runId: 'cad-run', content: `外壳已生成。\n\n${viewerLink}`, createdAt: 2 }],
+      messages: [{ id: 'cad-reply', role: 'employee', runId: 'cad-run',
+        content: cadStreaming ? '正在整理模型说明。' : `外壳已生成。\n\n${viewerLink}`, createdAt: 2 }],
       conversationFileDeliveries: [{ runId: 'cad-run', callId: 'cad-build', fileIndexes: [0] }],
     }
     return <FeedbackProvider><main className={search.has('dark') ? 'ent-shell dark' : 'ent-shell'}>
       <ConversationMessagesView work={cad} employees={[]} preparing={false} runs={[]} loading={false} error={null} onReload={() => undefined} />
+      {cadStreaming && <button type="button" onClick={() => setCadStreaming(false)}>完成回复</button>}
     </main></FeedbackProvider>
   }
   if (search.has('attachments')) return <AttachmentHarness work={work} dark={search.has('dark')} />
