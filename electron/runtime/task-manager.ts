@@ -649,6 +649,19 @@ export class TaskManager {
       }
       const intent = await beforeSave?.(nextTask, path, index < 0 ? nextTask.files.length : index)
       if (intent) nextTask.fileSaveIntents = { ...nextTask.fileSaveIntents, [path]: intent }
+      if (managed) {
+        const fileIndex = index < 0 ? nextTask.files.length : index
+        const deliveries = nextTask.conversationFileDeliveries ??= []
+        let row = deliveries.find(item => item.runId === managed.runId && item.callId === undefined)
+        if (!row) {
+          row = { runId: managed.runId, fileIndexes: [] }
+          deliveries.push(row)
+        }
+        if (!row.fileIndexes.includes(fileIndex)) {
+          row.fileIndexes.push(fileIndex)
+          changed = true
+        }
+      }
       if (index >= 0) return
       nextTask.files.push(filePath)
       nextTask.logs.push({ timestamp: Date.now(), message: `生成文件: ${filePath}`, level: 'info' })
