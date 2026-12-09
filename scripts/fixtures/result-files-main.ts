@@ -74,6 +74,8 @@ void app.whenReady().then(async () => {
   const localVideoPath = 'local-edit.mp4'
   const localVideoFixture = process.env.SEP_RESULT_TEST_LOCAL_VIDEO
   await writeFile(join(workspace, localVideoPath), localVideoFixture ? await readFile(localVideoFixture) : files[1]!.bytes)
+  const stepFixture = process.env.SEP_RESULT_TEST_STEP
+  if (stepFixture) await writeFile(join(workspace, 'enclosure.step'), await readFile(stepFixture))
   const scopeSource = { currentScope: () => scope }
   const archive = new ResultArchiveService(new ResultArchiveStore(root), scopeSource, () => root, () => 0)
   const generated = join(root, 'generated')
@@ -120,6 +122,8 @@ void app.whenReady().then(async () => {
   const imported = (await attachments.importFiles(attachmentSession.sessionId, 'test-attachments', [...files.map(file => file.path), ...extraAttachments.map(([name]) => name)].map(name => join(workspace, name)))).map(result => result.item)
   await attachments.claimTask(attachmentSession.sessionId, 'conversation-attachments-test', imported.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 })))
   const store = new ResultFileStore(root, new DocumentPreviewStore(root, plans, checkpoints), async taskId => {
+    if (taskId === 'conversation-cad-test' && stepFixture) return { ...task, id: taskId, files: ['enclosure.step'],
+      workType: { state: 'resolved', kind: 'conversation' } }
     if (['conversation-local-video-test', 'conversation-test', 'conversation-attachments-test'].includes(taskId)) return { ...task, id: taskId,
       files: taskId === 'conversation-local-video-test' ? [localVideoPath] : [], workType: { state: 'resolved', kind: 'conversation' } }
     return task

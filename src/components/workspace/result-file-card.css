@@ -1,7 +1,8 @@
 .result-file-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .result-file-card { min-width: 0; overflow: hidden; border: 1px solid var(--color-border, #e2e5e9); border-radius: 8px; background: var(--color-surface, #fff); }
-.result-file-card:not(.result-file-card-media) { grid-column: 1 / -1; }
+.result-file-card:not(.result-file-card-media), .result-file-card-cad { grid-column: 1 / -1; }
 .result-file-preview { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; background: var(--color-surface-subtle, #f3f4f5); }
+.result-file-preview.result-file-preview-cad { display: block; aspect-ratio: auto; max-height: none; }
 .result-file-image { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .result-file-image img, .result-file-video { display: block; width: 100%; height: 100%; object-fit: contain; }
 .result-file-video { background: #18191b; }

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ReadableStream } from 'node:stream/web'
-import type { ResultFileRequest, ResultMediaPreviewRequest, ResultSaveIntent } from '../../src/shared/result-files'
+import { stepPreviewMaxBytes, stepPreviewMime, type ResultFilePreview, type ResultFileRequest, type ResultMediaPreviewRequest, type ResultSaveIntent } from '../../src/shared/result-files'
 import type { AttachmentPreviewRequest } from '../../src/shared/attachment-contracts'
 import type { TaskReadView } from '../../src/shared/types'
 import type { DocumentPreviewStore } from './document-preview-store'
@@ -24,10 +24,11 @@ type VerifiedVideoStore = VideoStorePort & {
   verifiedAssetPath(scope: { enterpriseId: string; memberId: string; subscriptionId: string }, taskId: string, jobId: string, outputId: string): Promise<string>
 }
 
-const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm' }
+const types: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', mp4: 'video/mp4', webm: 'video/webm',
+  step: stepPreviewMime, stp: stepPreviewMime }
 export interface OpenResultFile {
   mime: string
-  kind: 'image' | 'video' | 'audio'
+  kind: ResultFilePreview['kind']
   size: number
   validate(): Promise<void>
   authorize?(): Promise<void>
@@ -242,7 +243,15 @@ export class ResultFileStore implements ResultFileStorePort {
       handle = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       const opened = handle
       const before = await opened.stat()
-      if (!before.isFile() || before.size <= 0 || before.size > 256 * 1024 * 1024) throw new Error('INVALID_FILE')
+      const cad = mime === stepPreviewMime
+      if (!before.isFile() || before.size <= 0 || before.size > (cad ? stepPreviewMaxBytes : 256 * 1024 * 1024)) throw new Error('INVALID_FILE')
+      if (cad) {
+        const header = Buffer.alloc(32)
+        const { bytesRead } = await opened.read(header, 0, header.length, 0)
+        if (!header.subarray(0, bytesRead).toString('utf8').trimStart().startsWith('ISO-10303-21;')) {
+          throw new AppError('INVALID_ARGUMENT', { message: '此文件缺少有效的 STEP 文件头。' })
+        }
+      }
       if (file.expected && before.size !== file.expected.size) throw new Error('FILE_CHANGED')
       const hash = createHash('sha256')
       for (let offset = 0; offset < before.size;) {
@@ -260,7 +269,7 @@ export class ResultFileStore implements ResultFileStorePort {
       }
       await validate()
       return {
-        mime, kind: mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'video', size: before.size, validate,
+        mime, kind: cad ? 'cad' : mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'video', size: before.size, validate,
         authorize: async () => {
           const current = await this.resolvePreview(scope, input)
           if (current.version !== file.version || current.path !== file.path || current.mime !== mime || current.expected?.size !== file.expected?.size) throw new AppError('INVALID_STATE')

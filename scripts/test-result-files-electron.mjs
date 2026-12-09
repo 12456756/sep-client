@@ -59,6 +59,8 @@ try {
   const address = listener.address()
   assert.ok(address && typeof address === 'object')
   server = await createServer({ configFile: 'vite.preview.config.ts', logLevel: 'error', cacheDir: join(directory, 'vite-cache'),
+    optimizeDeps: { entries: ['index.html', 'features/enterprise/__fixtures__/result-files-harness.tsx',
+      'components/workspace/step-preview-worker.ts'], include: ['react', 'react-dom/client'] },
     server: { middlewareMode: { server: listener }, hmr: { server: listener, port: address.port } },
     plugins: [{ name: 'result-test-page', configureServer(vite) {
       vite.middlewares.use('/__result-test', (_request, response) => {
@@ -101,6 +103,52 @@ try {
   const resultTrigger = page.getByRole('button', { name: '查看产出结果', exact: true })
   const cloudDialog = page.locator('.ent-wk-inspector[open]')
   await mkdir(screenshotDirectory, { recursive: true })
+  if (process.env.SEP_RESULT_TEST_STEP) {
+    for (const [theme, viewport] of [['light', { width: 980, height: 760 }], ['dark', { width: 420, height: 800 }]]) {
+      await page.setViewportSize(viewport)
+      await page.goto(`${origin}/__result-test?cad=${encodeURIComponent(join(directory, 'workspace'))}${theme === 'dark' ? '&dark=1' : ''}`)
+      const reply = page.locator('[data-run-id="cad-run"]')
+      const viewer = reply.getByRole('region', { name: 'enclosure.step 的三维预览' })
+      const reset = viewer.getByRole('button', { name: '重置视角' })
+      await reset.waitFor()
+      const canvas = viewer.locator('canvas')
+      await canvas.scrollIntoViewIfNeeded()
+      const box = await canvas.boundingBox()
+      assert.ok(box && box.width > 200 && box.width <= viewport.width && box.height > 180)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+      const initial = await canvas.screenshot({ path: join(screenshotDirectory, `cad-${theme}.png`) })
+      const painted = await electron.evaluate(({ nativeImage }, data) => {
+        const bitmap = nativeImage.createFromBuffer(Buffer.from(data, 'base64')).toBitmap()
+        let different = 0
+        for (let i = 4; i < bitmap.length; i += 4) {
+          if (Math.abs(bitmap[i] - bitmap[0]) + Math.abs(bitmap[i + 1] - bitmap[1]) + Math.abs(bitmap[i + 2] - bitmap[2]) > 30) different++
+        }
+        return different
+      }, initial.toString('base64'))
+      assert.ok(painted > 1000, 'the canvas must contain a visible mesh')
+      const x = box.x + box.width / 2, y = box.y + box.height / 2
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 45, y - 30, { steps: 6 })
+      await page.mouse.up()
+      await delay(100)
+      const rotated = await canvas.screenshot()
+      assert.ok(!initial.equals(rotated), 'drag must change drawn mesh pixels')
+      await page.mouse.wheel(0, -260)
+      await delay(100)
+      const zoomed = await canvas.screenshot()
+      assert.ok(!rotated.equals(zoomed), 'wheel must change drawn mesh pixels')
+      await reset.click()
+      await page.mouse.move(x, y)
+      assert.ok(!zoomed.equals(await canvas.screenshot()), 'reset must change drawn mesh pixels')
+      await reply.getByRole('button', { name: '在 CAD Viewer 中预览 STEP', exact: true }).click()
+      const card = reply.getByRole('article', { name: '产物 enclosure.step' })
+      assert.equal(await card.evaluate(element => element === document.activeElement), true)
+      assert.equal(await electron.evaluate(({ BrowserWindow }) => Reflect.get(BrowserWindow.getAllWindows()[0].webContents, 'resultTestExternalUrl')), undefined)
+      assert.equal(new URL(page.url()).origin, origin)
+    }
+    console.log('PASS Electron STEP: owned conversation file, visible inline 3D preview, rotation, zoom, reset, and no external navigation')
+  }
   for (const [theme, viewport] of [['light', { width: 1280, height: 900 }], ['dark', { width: 420, height: 800 }]]) {
     await page.setViewportSize(viewport)
     await page.goto(`${origin}/__result-test?cloud=1${theme === 'dark' ? '&dark=1' : ''}`)

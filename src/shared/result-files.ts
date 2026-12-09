@@ -44,10 +44,13 @@ export const resultSaveIntentSchema = z.object({
 }).strict()
 export type ResultSaveIntent = z.infer<typeof resultSaveIntentSchema>
 
-const openableExtensions = new Set('pdf doc docx xls xlsx ppt pptx odt ods odp txt md markdown csv tsv json xml yaml yml log png jpg jpeg webp gif bmp tif tiff avif heic ico mp4 webm mov mp3 wav m4a ogg flac zip 7z'.split(' '))
+const openableExtensions = new Set('pdf doc docx xls xlsx ppt pptx odt ods odp txt md markdown csv tsv json xml yaml yml log png jpg jpeg webp gif bmp tif tiff avif heic ico mp4 webm mov mp3 wav m4a ogg flac zip 7z step stp'.split(' '))
 export function canOpenResultFile(name: string): boolean {
   const dot = name.lastIndexOf('.')
   return dot > 0 && openableExtensions.has(name.slice(dot + 1).toLowerCase())
 }
 export const resultFileReleaseSchema = z.object({ url: z.string().regex(/^sep-result:\/\/preview\/[a-f0-9]{64}$/) }).strict()
-export interface ResultFilePreview { url: string; mime: string; kind: 'image' | 'video' | 'audio' }
+export const stepPreviewMime = 'model/step'
+export const stepPreviewMaxBytes = 24 * 1024 * 1024
+export function isStepFile(name: string): boolean { return /\.(?:step|stp)$/i.test(name) }
+export interface ResultFilePreview { url: string; mime: string; kind: 'image' | 'video' | 'audio' | 'cad' }

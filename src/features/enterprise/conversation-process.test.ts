@@ -26,6 +26,7 @@ import * as wechatConnector from '../../shared/wechat-connector'
 import * as attachmentPreview from '../../components/enterprise/attachments/AttachmentMediaPreview'
 import * as attachmentMediaFormats from '../../shared/attachment-media-formats'
 import * as documentPreview from '../../shared/document-preview'
+import * as resultFiles from '../../shared/result-files'
 import { selectTranscriptEvent } from './arrangement-transcript'
 
 const filename = fileURLToPath(new URL('../../components/enterprise/ConversationMessages.tsx', import.meta.url))
@@ -40,6 +41,7 @@ const dependencies: Record<string, unknown> = {
   './attachments/AttachmentMediaPreview': attachmentPreview,
   '../../shared/attachment-media-formats': attachmentMediaFormats,
   '../../shared/document-preview': documentPreview,
+  '../../shared/result-files': resultFiles,
   '../ContentCopyMenu': { useContentCopy: () => ({ showMenu() {}, menu: null }), imageCopyHandlers: () => ({}) },
   '../../features/enterprise/conversation-media': {},
   '../../features/enterprise/conversation-results': conversationResults,

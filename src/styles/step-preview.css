@@ -1,0 +1,6 @@
+.step-preview { position: relative; isolation: isolate; overflow: hidden; width: 100%; height: clamp(260px, 48vh, 420px); background: var(--ent-panel-subtle, #eef2f6); }
+.step-preview-canvas, .step-preview-status { position: absolute; inset: 0; }
+.step-preview-canvas canvas { display: block; touch-action: none; }
+.step-preview-status { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px; color: var(--ent-ink-2); }
+.step-preview > .step-preview-reset { position: absolute; z-index: 1; top: 8px; right: 8px; background: var(--ent-panel); }
+.step-preview-count { position: absolute; top: 10px; left: 10px; padding: 3px 8px; border-radius: 6px; background: var(--ent-panel); color: var(--ent-ink-2); font-size: 12px; pointer-events: none; }

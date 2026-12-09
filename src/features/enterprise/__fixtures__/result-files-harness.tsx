@@ -45,6 +45,20 @@ export function ResultFilesHarness() {
     } : {}),
   } : work
   const workspace = { works: [item], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'result-test' } as unknown as EnterpriseWorkspace
+  if (search.has('cad')) {
+    const workDir = search.get('cad')!
+    const modelPath = `${workDir.replaceAll('\\', '/')}/enclosure.step`
+    const viewerLink = `[在 CAD Viewer 中预览 STEP](http://127.0.0.1:3245/?file=${encodeURIComponent(modelPath)})`
+    const cad: WorkItem = { ...work, id: 'conversation-cad-test', kind: 'conversation',
+      workDir, workType: { state: 'resolved', kind: 'conversation' },
+      deliverables: [{ id: 'conversation-cad-test-file-0', name: 'enclosure.step', format: 'step', path: 'enclosure.step', note: '' }],
+      messages: [{ id: 'cad-reply', role: 'employee', runId: 'cad-run', content: `外壳已生成。\n\n${viewerLink}`, createdAt: 2 }],
+      conversationFileDeliveries: [{ runId: 'cad-run', callId: 'cad-build', fileIndexes: [0] }],
+    }
+    return <FeedbackProvider><main className={search.has('dark') ? 'ent-shell dark' : 'ent-shell'}>
+      <ConversationMessagesView work={cad} employees={[]} preparing={false} runs={[]} loading={false} error={null} onReload={() => undefined} />
+    </main></FeedbackProvider>
+  }
   if (search.has('attachments')) return <AttachmentHarness work={work} dark={search.has('dark')} />
   return <FeedbackProvider><main className={`ent-shell${search.has('dark') ? ' dark' : ''}`} style={{ height: '100dvh' }}><div className="ent-work-hub" style={{ flex: 1, minWidth: 0 }}>
     <WorkDetailPage workspace={workspace} workId={item.id} />
