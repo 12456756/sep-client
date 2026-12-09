@@ -16,6 +16,7 @@ import { createMcpRuntime, type BrowserToolFailure, type McpRuntime, type McpToo
 import { createBrowserWindowController, type BrowserWindowController } from './pi-browser-window'
 import type { BrowserHandoff, SharedBrowserOwner } from './pi-browser-owner'
 import { BROWSER_SAVE_ASSETS, BrowserPageAssets, createBrowserPageTools } from './pi-browser-page-tools'
+import { createPublicBrowserReadTool } from './pi-public-browser-tool'
 import { handoffCompletionSchema, prepareHandoffDetection } from './pi-browser-handoff'
 import { BrowserAccessGuard, type BrowserRateLimit } from './pi-browser-access-guard'
 import { createPlaywrightMcpServer, isOrdinaryBrowserOrigin, isRoutineBrowserCall } from './pi-playwright-mcp'
@@ -458,23 +459,32 @@ export async function createHostMcpRuntime(
   browserArtifactTaskId?: string,
   browserProfileScopeDir?: string,
   scheduledExecution?: ScheduledToolExecution,
+  publicReadConversationKey?: string,
 ): Promise<McpRuntime> {
   if (!builtinBrowser) return createMcpRuntime(servers, workspaceDir, fetches)
   const browserServers = servers.filter(server => server.name === 'playwright')
   const other = await createMcpRuntime(servers.filter(server => server.name !== 'playwright'), workspaceDir, fetches)
+  let runtime = other
   try {
     const createBrowser = (handoff?: BrowserHandoff, accessGuard?: BrowserAccessGuard) => createBuiltinBrowserRuntime(browserServers.length ? browserServers : [createPlaywrightMcpServer()],
       workspaceDir, handoff, browserArtifactTaskId, browserProfileScopeDir, scheduledExecution, accessGuard,
       owner && (() => { void owner.close().catch(() => undefined) }))
     const browser = owner ? await owner.acquire(JSON.stringify([workspaceDir, browserArtifactTaskId, browserProfileScopeDir]), createBrowser, waitForHuman)
       : await createBrowser(waitForHuman)
-    return { ...browser, tools: [...browser.tools, ...other.tools], permissions: new Map([...browser.permissions, ...other.permissions]),
+    runtime = { ...browser, tools: [...browser.tools, ...other.tools], permissions: new Map([...browser.permissions, ...other.permissions]),
       dispose: async () => { try { await other.dispose() } finally { await browser.dispose() } } }
   } catch (error) {
     // Only the optional built-in browser degrades. Configured MCP servers still fail normally.
     log.warn('Built-in browser tools unavailable for this session', { errorType: error instanceof TimeoutError ? 'timeout' : 'initialization' })
-    return { ...other, browserUnavailable: true }
+    runtime = { ...other, browserUnavailable: true }
   }
+  if (!publicReadConversationKey || scheduledExecution) return runtime
+  // Public reads are bound to the agent session, independently of the interactive profile lease.
+  const lifetime = new AbortController()
+  const tool = createPublicBrowserReadTool(publicReadConversationKey, lifetime.signal)
+  return { ...runtime, publicBrowserRead: true, tools: [...runtime.tools, tool],
+    permissions: new Map([...runtime.permissions, [tool.name, 'auto-approve']]),
+    dispose: async () => { lifetime.abort(); await runtime.dispose() } }
 }
 
 async function createBuiltinBrowserRuntime(

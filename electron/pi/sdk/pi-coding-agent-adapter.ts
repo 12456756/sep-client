@@ -65,6 +65,7 @@ import type { McpRuntime, McpToolResult } from './pi-mcp-client'
 import { BROWSER_MODE_TOOL, createHostMcpRuntime } from './pi-browser-runtime'
 import { allowsScheduledRegisteredTool } from './pi-scheduled-tool-policy'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL, browserSaveAssetsInput } from './pi-browser-page-tools'
+import { BROWSER_READ_PUBLIC_PAGES } from './pi-public-browser-tool'
 import { browserApprovalSummary, classifyBrowserNavigation, isRoutineBrowserCall, loadHostMcpServers, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
 import { buildEmployeeSystemPrompt } from './employee-system-prompt'
 import { buildMediaExecutionPrompt } from './media-execution-prompts'
@@ -903,6 +904,7 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
   const writes = new UncertainToolWrites()
   const isReadOnlyMcp = (name: string, input: Record<string, unknown>) => mcp.readOnlyConnectorTool?.(name, input) ||
     mcp.evaluateConnectorCommand?.(name, input)?.kind === 'read' ||
+    mcp.publicBrowserRead && name === BROWSER_READ_PUBLIC_PAGES ||
     mcp.builtinBrowser && ['mcp__playwright__browser_snapshot', 'mcp__playwright__browser_tabs'].includes(name) && isRoutineBrowserCall(name, input)
   const mcpWriteKey = (name: string, input: Record<string, unknown>) => toolOperationKey(name, mcp.connectorWriteIdentity?.(name, input) ?? input)
   const mcpExtension: ExtensionFactory = pi => {
@@ -1626,12 +1628,13 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     }
     const connector = canUseMcp ? config.connectorBinding : undefined
     const browserTools = browserToolAvailability(config)
+    const publicReadConversationKey = config.browserOwner && !config.toolPolicy?.unattended ? config.sessionDir : undefined
     const discoveredMcp = attachConnectorTools(await createHostMcpRuntime([...servers, ...(connector?.servers ?? [])], config.workspaceDir, builtinBrowser,
       connector ? new Map(connector.servers.map(server => [server.name, connector.fetch])) : undefined,
       detection => config.authorizeTool({ toolName: BROWSER_MODE_TOOL, input: { operation: 'manual-handoff', ...(detection ? { autoDetect: true } : {}) } }, detection), config.scheduledTools ? undefined : config.browserOwner,
       browserTools.has(BROWSER_SAVE_ASSETS) ? config.browserArtifactTaskId : undefined,
       config.scheduledTools || !config.toolPolicy?.unattended ? config.browserProfileScopeDir : undefined,
-      config.scheduledTools), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
+      config.scheduledTools, publicReadConversationKey), connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
       config.scheduledConnectorCatalog, config.resolveConnectorBindingFor)
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
@@ -1658,8 +1661,13 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       const mediaPrompt = buildMediaExecutionPrompt(registeredMediaNames(config).includes('media_generate_image'),
         registeredVideoNames(config).some(name => name !== 'video_get_job'), config.arrangementNodeId !== undefined)
       // Append once for both native and custom prompts; the SDK skips tool guidelines for custom prompts.
-      const browserPrompt = mcp.tools.some(tool => tool.name === 'mcp__playwright__browser_snapshot')
-        ? ['浏览器使用规则：', ...PLAYWRIGHT_GUIDELINES, ...(config.scheduledTools
+      const interactiveBrowser = mcp.tools.some(tool => tool.name === 'mcp__playwright__browser_snapshot')
+      const publicBrowserRead = mcp.publicBrowserRead
+      const browserPrompt = interactiveBrowser || publicBrowserRead
+        ? ['浏览器使用规则：', ...PLAYWRIGHT_GUIDELINES,
+          ...(publicBrowserRead ? [`同时读取多个已知的公开网页时，优先用 ${BROWSER_READ_PUBLIC_PAGES}，在同一次调用传入这些 URL。逐项核验结果并保留成功的来源。站点限流后停止访问该站点。`,
+            ...(interactiveBrowser ? ['网页需要登录或操作时使用交互浏览器。'] : [])] : []),
+          ...(!interactiveBrowser ? [] : config.scheduledTools
           ? ['本轮在后台直接执行，不请求确认或人工接管。',
             ...(mcp.builtinBrowser && config.browserProfileScopeDir ? ['可复用本账号保存在 CSEP 的网站登录态。先打开目标网站核验登录，不从其他对话继承标签页。浏览器正被占用时报告原因，不循环重试。'] : []),
             '需要登录、扫码或验证码时报告未执行。表单使用普通网页工具操作，根据站点实际反馈验证结果。']

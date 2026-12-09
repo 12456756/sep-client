@@ -108,6 +108,7 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool) {
 }
 
 export interface McpRuntime {
+  publicBrowserRead?: true
   readonly scheduledConnectorNames?: ReadonlySet<string>
   readonly readOnlyConnectorTool?: (name: string, input: Record<string, unknown>) => boolean
   readonly connectorWriteIdentity?: (name: string, input: Record<string, unknown>) => readonly unknown[] | undefined
