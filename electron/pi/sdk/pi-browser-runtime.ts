@@ -123,7 +123,7 @@ export class BrowserModeSession {
     const previous = owners.get(key)
     if (previous === this) return
     if (previous?.cleanupFailed) throw new BrowserLaunchError('无法确认之前的浏览器已关闭，请关闭 CSEP 的浏览器窗口后重启客户端。')
-    if (previous && (previous.unattended || previous.activeOperations || previous.opening || previous.changing)) {
+    if (previous && (!this.unattended || previous.unattended || previous.activeOperations || previous.opening || previous.changing)) {
       throw new BrowserProfileBusyError('其他对话或定时任务正在使用浏览器，请等它完成后再试。')
     }
     // Reserve the profile synchronously, before waiting for the previous browser to flush it.
