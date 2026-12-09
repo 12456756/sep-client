@@ -54,6 +54,55 @@ describe('public arrangement preflight reasons', () => {
 })
 
 describe('general assistant conversation', () => {
+  it('freezes the selected input in an independent scheduled follow-up and reuses the confirmed conversation', async () => {
+    const attachment = { attachmentId: 'file-a', sha256: 'a'.repeat(64) }
+    const source = { taskId: 'scheduled-a', definitionId: 'definition-a', occurrenceId: 'occurrence-a' }
+    let stored = persisted({ ...draft(), mode: 'conversation', nodes: [], permissions: { preset: 'workspace-edit' },
+      conversation: { kind: 'general', modelId: 'model-a', participants: [], activeSubscriptionId: null },
+      attachmentCandidates: [{ attachment, mustUse: true }], attachmentSessionId: 'session-a' })
+    const inputSnapshot = { snapshotId: 'snapshot-a', attachments: [attachment], inputDigest: 'b'.repeat(64) }
+    let plan: WorkPlan | null = null
+    let creates = 0
+    let task: { id: string; workDir: string; scheduledFollowup: typeof source; status: typeof TaskStatus.PENDING; activeRunId: string | null } | undefined
+    const queued: string[] = []
+    const service = new ArrangementService(serviceDeps({
+      scheduledFollowupSource: async (taskId: string) => { assert.equal(taskId, source.taskId); return source },
+      employees: { async list() { return [employee()] } },
+      drafts: { async get(_scope: unknown, id: string) { return id === stored.id ? stored : null },
+        async update(_scope: unknown, _id: string, revision: number, patch: ArrangementDraft) { stored = { ...patch, revision: revision + 1 }; return stored } },
+      workPlans: { async save(_scope: unknown, saved: WorkPlan) { plan = saved }, async get() { return plan } },
+      taskManager: {
+        async getAllTasks() { return task ? [task] : [] },
+        async createTask(_title: string, _goal: string, path: string | undefined, _subscription: string, reservation: { id: string; followup: typeof source }) {
+          creates++
+          assert.equal(path, undefined)
+          assert.deepEqual(reservation.followup, source)
+          task = { id: reservation.id, workDir: 'D:/work/followup', scheduledFollowup: reservation.followup, status: TaskStatus.PENDING, activeRunId: null }
+          return task
+        },
+        async getTask() { return task },
+      },
+      attachments: { async freezeDraft(id: string, taskId: string, refs: unknown) {
+        assert.equal(id, stored.id)
+        assert.equal(taskId, task?.id)
+        assert.deepEqual(refs, [attachment])
+        return inputSnapshot
+      } },
+      conversationQueue: { scheduleInitial(taskId: string) { queued.push(taskId); task!.activeRunId = 'run-a' } },
+    }))
+    const start = () => service.confirmAndStart(stored.id, 1, 'first', undefined, undefined, source.taskId)
+    const [first, concurrent] = await Promise.all([start(), start()])
+    assert.equal(first.plan.mode, 'conversation')
+    assert.equal(first.plan.scheduledOrigin, undefined)
+    assert.equal(first.plan.workspace.path, 'D:/work/followup')
+    assert.deepEqual(first.plan.inputSnapshot, inputSnapshot)
+    assert.equal(concurrent.execution.id, first.execution.id)
+    const reopened = await service.confirmAndStart('another-draft', 1, 'other', undefined, undefined, source.taskId)
+    assert.equal(reopened.execution.id, first.execution.id)
+    assert.equal(creates, 1)
+    assert.deepEqual(queued, [first.execution.id])
+  })
+
   it('starts with attachment references and no goal, but rejects title-only input', async () => {
     const attachment = { attachmentId: 'file-a', sha256: 'a'.repeat(64) }
     let stored = persisted({ ...draft(), goal: '', mode: 'conversation', nodes: [],
