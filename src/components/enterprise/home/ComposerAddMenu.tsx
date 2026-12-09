@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, Check, ChevronRight, Link, LoaderCircle, Mail, Paperclip, Plus, RefreshCw, Settings, X } from 'lucide-react'
+import { ArrowLeft, Box, Check, ChevronRight, Link, LoaderCircle, Mail, Paperclip, Plus, RefreshCw, Settings, X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useId, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { CONNECTOR_CATALOG } from '../../../features/enterprise/connector-catalog'
@@ -118,7 +118,10 @@ function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect,
         else if (connector.id === 'douyin') onDouyinConnect()
         else void connection.connect()
       }}>
-      {connector.id === 'mail-assistant' ? <Mail size={18} aria-hidden /> : <img src={connector.logoUrl} alt="" />}<span>{connector.name}<small>{status}</small></span>
+      {connector.id === 'cad-toolbox' ? <Box size={22} aria-hidden />
+        : connector.id === 'mail-assistant' ? <Mail size={18} aria-hidden />
+          : <img src={connector.logoUrl} alt="" />}
+      <span>{connector.name}<small>{status}</small></span>
       {connection.loading || connection.busy || preparing || authorizing ? <LoaderCircle size={15} className="spin" aria-hidden /> : connected && selected === connector.id ? <Check size={15} aria-hidden /> : null}
     </button>
     {connection.state.error ? <p role="alert">{connection.state.error}</p> : null}
