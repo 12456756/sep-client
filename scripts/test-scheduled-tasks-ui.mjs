@@ -38,7 +38,7 @@ window.testData = data; window.counters = counters;
 window.creationCalls = []; window.lostResponse = false; window.workScheduleCalls = []; window.loseWorkResponse = false;
 const copy = value => structuredClone(value);
 const followupMode = new URLSearchParams(window.location.search).has('result-followup');
-const followupCalls = { attachments: [], start: [], continue: [], apply: [] };
+const followupCalls = { attachments: [], start: [], continue: [] };
 window.followupCalls = followupCalls;
 const employee = { id: 'employee', name: '行业研究员', roleName: '行业研究', avatar: null, avatarAsset: null, assignedToMe: true, availability: 'ready', allowedModels: ['test-model'] };
 const employees = [employee, { ...employee, id: 'employee-alt', name: '数据分析师', allowedModels: ['alternate-model'] }, { ...employee, id: 'employee-blocked', assignedToMe: false, allowedModels: ['restricted-model'] }];
@@ -109,13 +109,6 @@ window.electronAPI = {
   },
   async conversationQueue() { return { success: true, queue: { paused: false, items: [], failed: null } }; },
   async getArrangementDiscussion() { return { success: true, discussion: { messages: [], running: false } }; },
-  async applyScheduledOutputRequirements(request) {
-   followupCalls.apply.push(copy(request));
-   const definition = data.definitions[0];
-   definition.outputRequirements = copy(request.requirements);
-   definition.outputRequirementsRevision = (definition.outputRequirementsRevision ?? 0) + 1;
-   return { success: true, data: copy(definition) };
-  },
  async retryFailedScheduledRun(id) {
   const source = data.occurrences.find(run => run.id === id);
   const run = {...copy(source), id: 'retry-' + id, taskId: 'retry-work', manualRetry: {sourceRunId: id, definitionRevision: find(source.definitionId).revision},
@@ -192,6 +185,8 @@ if (followupMode) {
   input: { name: '经营日报', goal: '生成经营日报', subscriptionId: 'employee', modelId: 'test-model', workDir: 'D:/reports', timezone: 'Asia/Shanghai', scheduledAt, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, recurrence: { frequency: 'daily', interval: 1 } },
   plan: { status: 'ready', objective: '生成经营日报', instruction: '制作经营日报', expectedOutput: 'report.xlsx', deliverables: [{ id: 'report', name: '经营日报', path: 'report.xlsx', format: 'xlsx', contentOutline: ['日报'], acceptanceCriteria: ['文件可用'] }] } });
  window.seedRun('completed');
+ data.definitions[0].outputRequirements = [{ kind: 'xlsx-sheet', nodeId: 'employee-work', deliverableId: 'report', value: '汇总' }];
+ data.definitions[0].outputRequirementsRevision = 1;
  data.occurrences[0].finishedAt = Date.now();
  const earlier = data.occurrences[0];
  data.occurrences.push({ ...copy(earlier), id: 'newer-run', taskId: 'newer-work', status: 'failed',
@@ -298,16 +293,7 @@ try {
       assert.equal(calls.start[0].options.scheduledSourceTaskId, 'work')
       assert.equal(calls.start[0].options.permissions.preset, 'workspace-edit')
       assert.deepEqual(calls.start[0].options.attachmentRefs, [{ attachmentId: 'report-copy', sha256: 'a'.repeat(64) }])
-      await page.getByRole('button', { name: '应用到以后每次执行', exact: true }).click()
-      assert.equal(await page.getByRole('textbox', { name: '包含工作表', exact: true }).inputValue(), '华东区')
-      assert.equal(await page.getByRole('textbox', { name: '包含列名', exact: true }).inputValue(), '同比')
-      await page.getByRole('button', { name: '确认应用', exact: true }).click()
-      await page.getByText('产出要求已保存', { exact: true }).waitFor()
-      const applied = await page.evaluate(() => window.followupCalls.apply)
-      assert.deepEqual(applied, [{ conversationTaskId: 'followup-work', expectedRevision: 4, expectedRequirementsRevision: 0, requirements: [
-        { kind: 'xlsx-sheet', nodeId: 'employee-work', deliverableId: 'report', value: '华东区' },
-        { kind: 'xlsx-header', nodeId: 'employee-work', deliverableId: 'report', value: '同比', sheet: '华东区' },
-      ] }])
+      assert.equal(await source.getByRole('button', { name: '应用到以后每次执行', exact: true }).count(), 0)
       await panel.getByRole('textbox', { name: '给员工的下一句话' }).fill('使用新版做汇报')
       await panel.getByRole('button', { name: '发送', exact: true }).click()
       assert.deepEqual(await page.evaluate(() => window.followupCalls.continue), [{ taskId: 'followup-work', text: '使用新版做汇报' }])
@@ -329,6 +315,10 @@ try {
       assert.equal(updated.run.input.goal, '生成经营日报')
       await source.getByRole('button', { name: '查看本次执行记录', exact: true }).click()
       await execution.getByRole('heading', { name: '2026/11/20 09:00:00' }).waitFor()
+      await page.getByRole('tab', { name: '任务配置', exact: true }).click()
+      const requirements = page.getByRole('region', { name: '已保存的产出核对要求', exact: true })
+      await requirements.getByText('包含工作表「汇总」', { exact: true }).waitFor()
+      await page.getByRole('tab', { name: '执行记录', exact: true }).click()
       await execution.getByRole('button', { name: '继续对话', exact: true }).click()
       await panel.waitFor()
       await source.getByRole('button', { name: '查看本次执行记录', exact: true }).click()
@@ -1210,5 +1200,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(resultFollowupOnly ? 'Scheduled result follow-up and recurring output requirements passed at all viewport sizes' : permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(resultFollowupOnly ? 'Scheduled result follow-up and task editing passed at all viewport sizes' : permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

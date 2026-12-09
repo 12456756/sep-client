@@ -40,7 +40,7 @@ import { InlineFileApproval, InlineFileApprovals, isInlineFileApproval } from '.
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../shared/python-tool';
 import { ScheduledOperationResults } from '../../components/enterprise/scheduled/ScheduledOperationResults';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
-import { ScheduledFollowupRequirements } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
+import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
 import * as scheduledTaskModel from '../../features/enterprise/scheduled-task-model';
 import type { ScheduledOccurrence } from '../../shared/scheduled-tasks';
 
@@ -91,7 +91,7 @@ const dependencies: Record<string, unknown> = {
   '../../features/enterprise/use-scheduled-tasks': { useScheduledTasks: () => ({ data: scheduledRecord ? { occurrences: [scheduledRecord] } : null, error: null, loading: !scheduledRecord }) },
   '../../features/enterprise/scheduled-task-model': scheduledTaskModel,
   '../../components/enterprise/scheduled/ScheduledAssessment': { ScheduledAssessment },
-  '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupRequirements },
+  '../../components/enterprise/scheduled/ScheduledResultFollowup': { ScheduledFollowupSource },
   '../../features/enterprise/work-process': workProcess,
   '../../features/enterprise/use-reduced-motion': { usePrefersReducedMotion: () => false },
   '../../features/enterprise/vocabulary': vocabulary,

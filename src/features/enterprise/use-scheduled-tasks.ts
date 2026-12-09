@@ -3,7 +3,6 @@ import type { ElectronAPI } from '../../shared/ipc'
 import { initialScheduledTaskState, ScheduledTaskClient, scheduledDefinitionSchema, type PendingScheduledCreation } from './scheduled-task-client'
 import type { ScheduledCreation, ScheduledCreationRequest } from '../../shared/scheduled-creation'
 import { scheduledRetryResultSchema, scheduleTimeResultSchema, type ScheduleTimeRequest, type ScheduleInput, type ScheduledDefinition, type ScheduledOccurrence } from '../../shared/scheduled-tasks'
-import type { ApplyScheduledOutputRequirements } from '../../shared/scheduled-output-requirements'
 
 const pendingByApi = new WeakMap<ElectronAPI, Map<string, Map<string, PendingScheduledCreation>>>()
 const emptySubscribe = () => () => {}
@@ -79,7 +78,6 @@ export function useScheduledTasks(api: ElectronAPI = window.electronAPI, scopeKe
       return parsed.data
     },
     refresh: () => client?.refresh(true),
-    applyOutputRequirements: (input: ApplyScheduledOutputRequirements) => parsed(() => api.applyScheduledOutputRequirements(input)),
     save: (requestId: string, input: ScheduleInput, definition?: ScheduledDefinition) => client?.command(() => parsed(() => definition
       ? api.editScheduledTask({ id: definition.id, expectedRevision: definition.revision, input })
       : api.createScheduledTask({ requestId, input })), { id: scheduledSaveTarget(requestId, definition?.id), action: 'save' }),
