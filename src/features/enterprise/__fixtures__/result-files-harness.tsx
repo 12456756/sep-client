@@ -47,11 +47,12 @@ export function ResultFilesHarness() {
   const workspace = { works: [item], employees: [], myEmployees: [], busy: false, canGoBack: false, attachmentScopeKey: 'result-test' } as unknown as EnterpriseWorkspace
   if (search.has('cad')) {
     const workDir = search.get('cad')!
-    const modelPath = `${workDir.replaceAll('\\', '/')}/enclosure.step`
+    const name = search.get('cadFile') ?? 'enclosure.step'
+    const modelPath = `${workDir.replaceAll('\\', '/')}/${name}`
     const viewerLink = `[在 CAD Viewer 中预览 STEP](http://127.0.0.1:3245/?file=${encodeURIComponent(modelPath)})`
     const cad: WorkItem = { ...work, id: 'conversation-cad-test', kind: 'conversation',
       workDir, workType: { state: 'resolved', kind: 'conversation' },
-      deliverables: [{ id: 'conversation-cad-test-file-0', name: 'enclosure.step', format: 'step', path: 'enclosure.step', note: '' }],
+      deliverables: [{ id: 'conversation-cad-test-file-0', name, format: 'step', path: name, note: '' }],
       messages: [{ id: 'cad-reply', role: 'employee', runId: 'cad-run', content: `外壳已生成。\n\n${viewerLink}`, createdAt: 2 }],
       conversationFileDeliveries: [{ runId: 'cad-run', callId: 'cad-build', fileIndexes: [0] }],
     }

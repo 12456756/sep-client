@@ -94,7 +94,7 @@ npm run poc:04
 uvx --no-config --managed-python --python 3.13 --from cadgen==0.7.21 cadgen --help
 ```
 
-在可写对话中选择 CAD 连接器，输入建模要求并指定 STEP 或工程图 PDF。模型生成的 Python 脚本由 `uvx` 管理的 Python 3.13 在临时目录中执行，无需安装 Docker 或单独安装 Python。脚本以当前用户权限执行，受管理模式下会请求工具确认。原始脚本和声明的产物会登记到生成它们的回复里。STEP 模型可以直接在回复中旋转和缩放，也可以从成果列表展开预览。
+在可写对话中选择 CAD 连接器，输入建模要求并指定 STEP 或工程图 PDF。模型生成的 Python 脚本由 `uvx` 管理的 Python 3.13 在临时目录中执行，无需安装 Docker 或单独安装 Python。脚本以当前用户权限执行，受管理模式下会请求工具确认。原始脚本和声明的产物会登记到生成它们的回复里。回复中的 STEP 使用 cadgen 的内嵌查看器，查看器不可用时使用客户端的 STEP 预览。成果列表也提供 STEP 预览。
 
 脚本使用 `build123d` 和 `cadgen.eng_drawing`。同时交付 STEP 和 PDF 的最小示例如下。
 

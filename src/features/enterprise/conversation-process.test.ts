@@ -317,3 +317,22 @@ test('places generated document and media cards after their reply text and befor
   assert.match(html, /result-file-card-media/)
   assert.equal((html.match(/aria-label="产物 /g) ?? []).length, 2)
 })
+
+test('places a single STEP preview above its reply and keeps the engineering drawing below', () => {
+  const names = ['外壳.step', '工程图.pdf']
+  const work = { id: 'task', currentEmployeeId: 'employee', currentEmployeeName: '工程师', createdAt: 1, updatedAt: 2,
+    messages: [{ id: 'reply', role: 'employee', content: '外壳已生成。', createdAt: 2, runId: 'run' }],
+    deliverables: names.map((name, index) => ({ id: `task-file-${index}`, name, path: `成果/task/${name}`, note: '' })),
+    conversationFileDeliveries: [{ runId: 'run', fileIndexes: [0, 1] }],
+  } as WorkItem
+  const html = renderWithFeedback(React.createElement(ConversationMessagesView, {
+    work, employees: [], preparing: false, runs: [], loading: false, error: null, onReload() {},
+  }))
+  const card = html.indexOf('aria-label="产物 外壳.step"')
+  const heading = html.indexOf('result-file-cad-header')
+  const preview = html.indexOf('result-file-preview-cad')
+  const prose = html.indexOf('外壳已生成。')
+  assert.ok(card >= 0 && card < heading && heading < preview && preview < prose)
+  assert.ok(prose < html.indexOf('aria-label="产物 工程图.pdf"'))
+  assert.equal((html.match(/aria-label="产物 外壳\.step"/g) ?? []).length, 1)
+})

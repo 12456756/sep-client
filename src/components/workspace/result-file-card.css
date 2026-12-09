@@ -8,6 +8,8 @@
 .result-file-video { background: #18191b; }
 .result-file-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; max-width: 100%; padding: 24px; color: var(--color-text-secondary, #676b72); font-size: 13px; text-align: center; overflow-wrap: anywhere; }
 .result-file-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 16px; }
+.result-file-footer.result-file-cad-header { padding: 8px 12px; border-bottom: 1px solid var(--ent-line); }
+.result-file-cad-header > svg { flex: none; }
 .result-file-name { flex: 1 1 120px; min-width: 0; color: var(--color-text-primary, #373737); font-size: 14px; overflow-wrap: anywhere; }
 .result-file-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .result-file-actions .ent-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }

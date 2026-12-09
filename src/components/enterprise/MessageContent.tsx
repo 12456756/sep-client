@@ -1,13 +1,12 @@
 import { Children, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown, { type Components } from 'react-markdown';
-import { messageRemarkPlugins } from '../../features/enterprise/message-markdown';
-import { isStepFile } from '../../shared/result-files';
+import { hideCadViewerLinks, messageRemarkPlugins } from '../../features/enterprise/message-markdown';
 
 const COPY_FEEDBACK_MS = 2500;
 
 interface MessageContentProps {
   content: string;
-  cadPreviews?: readonly { path: string; target: string }[];
+  hideCadViewerLinks?: boolean;
 }
 
 interface CopyTextProps {
@@ -57,27 +56,10 @@ const components: Components = {
 };
 const safeUrl = (url: string): string => /^https?:\/\//i.test(url) ? url : '';
 
-function legacyCadPath(href: string): string | undefined {
-  if (!href.startsWith('http://127.0.0.1:3245/?file=')) return;
-  const path = new URL(href).searchParams.get('file')?.replaceAll('\\', '/');
-  return path && isStepFile(path) ? path : undefined;
-}
+const conversationPlugins = [...messageRemarkPlugins, hideCadViewerLinks];
 
-export const MessageContent = memo(function MessageContent({ content, cadPreviews }: MessageContentProps) {
-  const markdownComponents: Components = cadPreviews ? { ...components, a: ({ href, children }) => {
-    const path = href && legacyCadPath(href);
-    if (!path) return messageLink({ href, children });
-    const matches = cadPreviews.filter(preview => preview.path === path ||
-      /^[a-z]:\//i.test(path) && preview.path.toLowerCase() === path.toLowerCase());
-    const target = matches.find(preview => preview.path === path)?.target ?? (matches.length === 1 ? matches[0]?.target : undefined);
-    if (!target) return <span>{children}</span>;
-    return <button type="button" className="ent-cad-result-link" onClick={event => {
-      const card = event.currentTarget.ownerDocument.getElementById(target);
-      card?.focus({ preventScroll: true });
-      card?.scrollIntoView({ block: 'nearest' });
-    }}>{children}</button>;
-  } } : components;
+export const MessageContent = memo(function MessageContent({ content, hideCadViewerLinks: hideViewer }: MessageContentProps) {
   return <div className="ent-markdown">
-    <Markdown skipHtml remarkPlugins={messageRemarkPlugins} components={markdownComponents} urlTransform={safeUrl}>{content}</Markdown>
+    <Markdown skipHtml remarkPlugins={hideViewer ? conversationPlugins : messageRemarkPlugins} components={components} urlTransform={safeUrl}>{content}</Markdown>
   </div>;
 });

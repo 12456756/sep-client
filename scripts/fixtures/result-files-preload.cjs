@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: 'win32',
   previewArrangementDocument: input => ipcRenderer.invoke('result-test:document-preview', input),
   previewResultFile: input => ipcRenderer.invoke('result-test:preview', input),
+  requestCadPreviewTool: input => ipcRenderer.invoke('result-test:cad-preview-tool', input),
   previewAttachment: input => ipcRenderer.invoke('result-test:attachment-image', input),
   releaseResultFilePreview: input => ipcRenderer.invoke('result-test:release', input),
   revealResultFile: input => ipcRenderer.invoke('result-test:reveal', input),

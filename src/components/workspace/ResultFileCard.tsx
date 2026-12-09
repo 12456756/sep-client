@@ -12,15 +12,16 @@ import { SaveWordCopyButton } from './SaveWordCopyButton'
 import { useFileMenuCommands } from './file-menu-actions'
 
 const StepPreview = lazy(() => import('./StepPreview'))
+const CadgenInlinePreview = lazy(() => import('./CadgenInlinePreview'))
 
 export interface ResultFileCardProps {
-  id?: string
   taskId: string
   file: WorkDeliverable
   visible?: boolean
   conversation?: boolean
   mediaRequest?: ResultFileRequest
   presentation?: 'card' | 'list'
+  previewInConversation?: boolean
 }
 
 export function resultFileRequest(taskId: string, file: WorkDeliverable): ResultFileRequest | null {
@@ -77,14 +78,19 @@ function EnlargedImage({ request, preview, name, onClose, onError }: { request: 
   </dialog>
 }
 
-function InlineMedia({ request, name, version, cad, showMenu, commands }: { request: ResultFileRequest; name: string; version?: string; cad: boolean; showMenu: CopyMenuHandler; commands: readonly ContentMenuCommand[] }) {
-  const { preview, error, retry, fail } = useResultFilePreview(request, version)
+function InlineMedia({ request, name, version, cad, previewInConversation, showMenu, commands }: {
+  request: ResultFileRequest; name: string; version?: string; cad: boolean; previewInConversation: boolean
+  showMenu: CopyMenuHandler; commands: readonly ContentMenuCommand[]
+}) {
+  const { preview, error, retry, fail } = useResultFilePreview(previewInConversation && 'fileId' in request ? { ...request, inlineCad: true } : request, version)
   const [zoomed, setZoomed] = useState(false)
   return <>
     <div className={cad ? 'result-file-preview result-file-preview-cad' : 'result-file-preview'}>
       {error ? <div className="result-file-placeholder" role="alert"><span>{error}</span><button type="button" className="ent-btn sm" onClick={() => { setZoomed(false); retry() }}><RefreshCw size={14} />重新读取</button></div>
         : preview?.kind === 'cad' ? <Suspense fallback={<div className="result-file-placeholder" role="status">正在加载三维预览</div>}>
-          <StepPreview url={preview.url} name={name} />
+          {previewInConversation
+            ? <CadgenInlinePreview preview={preview} name={name} fallback={<StepPreview url={preview.url} name={name} />} />
+            : <StepPreview url={preview.url} name={name} />}
         </Suspense>
         : preview ? <ResultFileMedia preview={preview} name={name} onZoom={() => setZoomed(true)} onError={fail} onCopyMenu={showMenu} commands={commands} />
           : <div className="result-file-placeholder" role="status"><LoaderCircle size={20} className="animate-spin" /><span>正在读取媒体</span></div>}
@@ -93,11 +99,12 @@ function InlineMedia({ request, name, version, cad, showMenu, commands }: { requ
   </>
 }
 
-export function ResultFileCard({ id, taskId, file, visible = true, conversation = false, mediaRequest, presentation = 'card' }: ResultFileCardProps) {
+export function ResultFileCard({ taskId, file, visible = true, conversation = false, mediaRequest, presentation = 'card', previewInConversation = false }: ResultFileCardProps) {
   const request = mediaRequest ?? resultFileRequest(taskId, file)
   const detectedKind = mediaKind(file)
   const kind = !mediaRequest && isStepFile(file.name) ? 'cad' : conversation && !mediaRequest && detectedKind === 'video' ? null : detectedKind
   const list = presentation === 'list'
+  const inlineCad = kind === 'cad' && previewInConversation && !list
   const [previewExpanded, setPreviewExpanded] = useState(false)
   const Icon = kind === 'cad' ? Box : detectedKind === 'image' ? Image : detectedKind === 'video' ? Film : FileText
   const previewLabel = kind === 'cad' ? '三维模型' : kind === 'image' ? '图片' : '视频'
@@ -180,11 +187,12 @@ export function ResultFileCard({ id, taskId, file, visible = true, conversation 
     } finally { if (alternatePrompt.current === controller) alternatePrompt.current = null }
   }
   const inlineMedia = kind && visible && request && (!list || previewExpanded)
-    ? <InlineMedia key={`${file.id}:${file.previewVersion ?? ''}`} request={request} name={file.name} version={file.previewVersion} cad={kind === 'cad'} showMenu={showMenu} commands={commands} /> : null
-  return <article id={id} className={`result-file-card${kind ? ' result-file-card-media' : ''}${kind === 'cad' ? ' result-file-card-cad' : ''}${list ? ' result-file-card-list' : ''}`} aria-label={`产物 ${file.name}`} tabIndex={request ? 0 : undefined} {...(request ? fileMenu : undefined)}>
-    {!list && inlineMedia}
-    <div className="result-file-footer">
-      {list ? <span className="result-list-file-icon" data-kind={detectedKind ?? 'file'}><Icon size={17} aria-hidden /></span> : !kind ? <FileText size={22} aria-hidden /> : null}
+    ? <InlineMedia key={`${file.id}:${file.previewVersion ?? ''}`} request={request} name={file.name} version={file.previewVersion} cad={kind === 'cad'}
+        previewInConversation={inlineCad} showMenu={showMenu} commands={commands} /> : null
+  return <article className={`result-file-card${kind ? ' result-file-card-media' : ''}${kind === 'cad' ? ' result-file-card-cad' : ''}${list ? ' result-file-card-list' : ''}`} aria-label={`产物 ${file.name}`} tabIndex={request ? 0 : undefined} {...(request ? fileMenu : undefined)}>
+    {!list && !inlineCad && inlineMedia}
+    <div className={inlineCad ? 'result-file-footer result-file-cad-header' : 'result-file-footer'}>
+      {list ? <span className="result-list-file-icon" data-kind={detectedKind ?? 'file'}><Icon size={17} aria-hidden /></span> : inlineCad ? <Box size={17} aria-hidden /> : !kind ? <FileText size={22} aria-hidden /> : null}
       {list ? <div className="result-list-file-label"><strong className="result-file-name" title={file.name}>{file.name}</strong><small>{fileType}</small></div>
         : <strong className="result-file-name" title={file.name}>{file.name}</strong>}
       <div className="result-file-actions">
@@ -198,11 +206,11 @@ export function ResultFileCard({ id, taskId, file, visible = true, conversation 
         {!listMediaPreview && !hasDocumentPreview && request ? <ResultFileOpenMenu key={requestKey} file={request} name={file.name} /> : null}
         {!mediaRequest && !kind && /^\.?docx?$/i.test(file.format ?? '') && request && ('nodeId' in request || 'fileId' in request) ? <SaveWordCopyButton request={request} name={file.name} /> : null}
         <button type="button" className="ent-btn sm result-file-reveal" aria-busy={opening} disabled={opening || !request} onClick={() => void reveal()} title="打开文件所在目录" aria-label={`打开 ${file.name} 所在文件夹`}>
-          {opening ? <LoaderCircle size={14} className="animate-spin" /> : <FolderOpen size={14} />}<span>打开所在文件夹</span>
+          {opening ? <LoaderCircle size={14} className="animate-spin" /> : <FolderOpen size={14} />} {!inlineCad && <span>打开所在文件夹</span>}
         </button>
       </div>
     </div>
-    {list && inlineMedia}
+    {(list || inlineCad) && inlineMedia}
     {error ? <p className="result-file-error" role="alert">{error}</p> : null}
     {saveStatus.state === 'pending' ? <div className="result-file-save-status" role="status">正在保存到指定文件夹…</div> : null}
     {saveStatus.state === 'failed' || saveStatus.state === 'missing' ? <div className="result-file-error result-file-save-status" role="status">
