@@ -27,7 +27,9 @@ import { useTextReferenceComposer } from '../../components/enterprise/attachment
 import { useOperationFeedback } from '../../components/feedback/use-operation-feedback';
 import { useScheduledTasks } from '../../features/enterprise/use-scheduled-tasks';
 import { ScheduledAssessment } from '../../components/enterprise/scheduled/ScheduledAssessment';
-import { scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
+import { ScheduledFollowupComposer } from '../../components/enterprise/scheduled/ScheduledFollowupComposer';
+import { ScheduledFollowupSource } from '../../components/enterprise/scheduled/ScheduledResultFollowup';
+import { scheduledFollowupConversation, scheduledHistoryRoute, scheduledResultFiles, scheduledRunPresentation, TERMINAL_RUNS } from '../../features/enterprise/scheduled-task-model';
 import type { EnterpriseWorkspace } from '../../features/enterprise/useEnterpriseWorkspace';
 import type { SiliconEmployee, WorkActivity, WorkItem } from '../../features/enterprise/types';
 import { currentWorkOperation, processActivityLabel } from '../../features/enterprise/work-process';
@@ -68,9 +70,16 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const isConversation = work.kind === 'conversation';
   const team = useTeam(work, workspace);
   const origin = work.scheduledOrigin;
-  const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!origin);
+  const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!(origin || work.scheduledFollowup));
   const scheduledRun = origin ? schedule.data?.occurrences.find(item => item.id === origin.occurrenceId && item.definitionId === origin.definitionId && item.taskId === work.id) : undefined;
   const scheduledPresentation = scheduledRun && scheduledRunPresentation(scheduledRun);
+  const linkedConversation = origin && (!scheduledRun || scheduledRun.status === 'completed')
+    ? scheduledFollowupConversation(work, workspace.works) : undefined;
+  const followup = linkedConversation?.workType.state === 'resolved' && linkedConversation.workType.kind === 'conversation'
+    ? linkedConversation : undefined;
+  const followupFiles = scheduledRun?.status === 'completed' ? scheduledResultFiles(work) : [];
+  const canDiscussResult = Boolean(linkedConversation || followupFiles.length);
+  const conversationWork = isConversation ? work : followup;
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
     ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
     : schedule.error || !schedule.loading ? '暂时无法读取本次定时执行记录' : '正在读取本次定时执行记录';
@@ -84,7 +93,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const scheduledIssue = scheduledRun?.error?.message || (origin && work.status === 'failed' ? work.stopReason || work.nextUserAction || '执行失败' : undefined);
   const scheduledWarning = finished && scheduledRun?.error?.action === 'warn';
   const openScheduledHistory = origin ? () => {
-    workspace.navigate({ name: 'scheduled', taskId: origin.definitionId, runId: origin.occurrenceId, view: 'history' });
+    workspace.navigate(scheduledHistoryRoute(origin));
   } : undefined;
   /** 这项工作已经不会自己往前走了。耗时、结束时间、能不能终止都按它算。 */
   const over = origin ? !!scheduledRun && TERMINAL_RUNS.has(scheduledRun.status)
@@ -167,6 +176,13 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
       </span>
     ),
   };
+  const assessment = scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />;
+  const transcript = !isConversation && <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
+    scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue || canDiscussResult ? undefined : openScheduledHistory}
+    scheduledActions={canDiscussResult && origin && <ScheduledFollowupSource source={{ ...origin, taskId: work.id }}
+      workspace={workspace} schedule={schedule} showIdentity={false} />}
+    embedded={canDiscussResult} busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />;
+  const runRecord = <div className="ent-scheduled-run-record">{assessment}{transcript}</div>;
 
   return (
     <div className="ent-page ent-wk">
@@ -241,13 +257,31 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             </div>
           </section>}
 
-          {scheduledRun && <ScheduledAssessment run={scheduledRun} execution={work.arrangementExecution} scopeKey={workspace.attachmentScopeKey} inline />}
+          {!canDiscussResult && assessment}
+          {isConversation && work.scheduledFollowup && <div className="ent-scheduled-followup">
+            <ScheduledFollowupSource source={work.scheduledFollowup} workspace={workspace} schedule={schedule}
+              fallbackTitle={workspace.works.find(item => item.id === work.scheduledFollowup?.taskId)?.title} />
+          </div>}
           {isConversation ? <section className="ent-chat-panel" aria-label="工作对话">
             <WorkConversation key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} addFileRef={addToConversation} />
-          </section> : <ArrangementTranscript work={displayWork} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey}
-            scheduledStatus={scheduledStatus} onScheduledHistory={scheduledIssue ? undefined : openScheduledHistory}
-            busy={workspace.busy} onStop={workspace.stopWork} onResults={() => openInspector('results')} />}
-          {!isConversation && (!origin || over) && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
+          </section> : canDiscussResult ? <section className="ent-chat-panel ent-scheduled-chat" aria-label="本次定时执行的对话">
+            {followup ? <WorkConversation key={followup.id} work={followup} workspace={workspace} addFileRef={addToConversation}
+              mediaRetryState={mediaSummary.retryState} onSkippedChange={setConversationSkipped} beforeMessages={runRecord}
+              beforeComposer={<>
+                <NeedsYou work={followup} workspace={workspace} mediaRetryState={mediaSummary.retryState}
+                  conversationSkipped={conversationSkipped} onViewResults={() => openInspector('results')} />
+                <InlineFileApproval taskId={followup.id} />
+              </>} /> : <>
+              <div className="ent-conversation-body">{runRecord}</div>
+              <div className="ent-conversation-foot">
+                {linkedConversation ? <p className="ent-hint" role="status">
+                  {linkedConversation.workType.state === 'loading' ? '正在读取本次对话…' : '暂时无法读取本次对话。'}
+                  {linkedConversation.workType.state === 'unavailable' && <button type="button" className="ent-btn sm" onClick={workspace.retryWorkTypes}>重新读取</button>}
+                </p> : <ScheduledFollowupComposer work={work} workspace={workspace} resultFiles={followupFiles} />}
+              </div>
+            </>}
+          </section> : transcript}
+          {!isConversation && !origin && <ArrangementDiscussion key={`${workspace.attachmentScopeKey}:${work.id}`} work={work} workspace={workspace} />}
           {!origin && <InlineFileApproval taskId={work.id} />}
         </div>
 
@@ -280,8 +314,8 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
             <WorkSkills work={work} scopeKey={workspace.attachmentScopeKey} visible={panel === 'skills'} />
           </section>
           <section className="ent-panel ent-wk-inspector-content ent-wk-results-content" aria-label="产出结果" hidden={panel !== 'results'}>
-            <FileAttachmentTarget.Provider value={isConversation && !work.fromWechat ? addFromResults : null}>
-            {isConversation ? <MediaArtifactsPanel taskId={work.id} retryRunId={work.lastRunId} visible={panel === 'results'} onSummary={handleMediaSummary} presentation="results" /> : null}
+            <FileAttachmentTarget.Provider value={conversationWork && !conversationWork.fromWechat ? addFromResults : null}>
+            {conversationWork ? <MediaArtifactsPanel taskId={conversationWork.id} retryRunId={conversationWork.lastRunId} visible={panel === 'results'} onSummary={handleMediaSummary} presentation="results" /> : null}
             {!isConversation && panel === 'results' && work.arrangementExecution?.media?.length ? <ArrangementMediaPanel media={work.arrangementExecution.media} deliverables={work.deliverables} closed={scheduledExecutionClosed} /> : null}
             {work.deliverables.length || savedImages.length || cloudDocuments.length ? (
               <div className="ent-wk-final-files">
@@ -332,7 +366,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           <section className="ent-panel ent-wk-inspector-content" aria-label="工作信息" hidden={panel !== 'info'}>
             <div className="ent-wk-info-facts"><span>{team.length ? `${team.length} 位协作员工` : work.currentEmployeeName}</span><span>创建于 {dayTimeText(work.createdAt)}</span><span>{runStartedAt === null ? '尚未开始' : `开始于 ${dayTimeText(runStartedAt)}`}</span><span>{over && runEndedAt !== null ? `结束于 ${dayTimeText(runEndedAt)}` : scheduledExecutionClosed ? '执行已结束' : '仍在执行'}</span><span>{work.workDir || '默认工作目录'}</span></div>
             <MoreInfo work={displayWork} stopReason={isConversation && (work.status === 'failed' || work.status === 'paused') ? mediaRetryNotice(mediaSummary.retryState) ?? work.stopReason : work.stopReason} />
-            <button type="button" className="ent-btn danger ghost sm" disabled={workspace.busy} onClick={() => { void workspace.deleteWork(work.id); }}><Trash2 size={13} aria-hidden />删除记录</button>
+            <button type="button" className="ent-btn danger ghost sm" disabled={workspace.busy || linkedConversation?.isActive} onClick={() => { void workspace.deleteWork(work.id); }}><Trash2 size={13} aria-hidden />删除记录</button>
 
           </section>
         </dialog>

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { ArrangementDeliverable, ArrangementMediaRequirement } from './types'
 import type { ImageRequestedSpec } from './media-spec-contract'
 import type { ScheduledCreation } from './scheduled-creation'
+import type { ScheduledOutputRequirement } from './scheduled-output-requirements'
 import { scheduledWechatIntentSchema, type ScheduledWechatIntent } from './scheduled-wechat-delivery'
 import { isValidCron, latestCronTime } from './cron-schedule'
 import { scheduledDataRangeSchema, type ResolvedScheduledDataRange } from './scheduled-data-range'
@@ -277,6 +278,8 @@ export const scheduledIssueSchema = z.object({ code: z.string(), message: z.stri
 }).strict()
 export type ScheduledIssue = z.infer<typeof scheduledIssueSchema>
 export interface ScheduledDefinition {
+  outputRequirements?: ScheduledOutputRequirement[]
+  outputRequirementsRevision?: number
   nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
   connectorCatalog?: ScheduledConnectorCatalog
@@ -295,6 +298,7 @@ export const scheduledManualRetrySchema = z.object({ sourceRunId: scheduleIdenti
 export const scheduledRetryResultSchema = z.object({ runId: scheduleIdentity }).strict()
 export const scheduledManualRetryQueuedCode = 'MANUAL_RETRY_QUEUED'
 export interface ScheduledOccurrence {
+  outputRequirements?: ScheduledOutputRequirement[]
   nativeScriptPolicy?: 'windows-v1'
   wechatIntent?: ScheduledWechatIntent
   connectorCatalog?: ScheduledConnectorCatalog

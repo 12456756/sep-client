@@ -1,4 +1,5 @@
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -98,6 +99,22 @@ test('rejects symlink imports', async t => {
   const store = new AttachmentStore(root)
   const session = await store.begin(scope, { kind: 'compose', composerId: 'composer-a' })
   await assert.rejects(store.importPath(scope, session.sessionId, link, 'paste-file'), /ATTACHMENT_NOT_REGULAR_FILE/)
+})
+
+test('imports only the registered result bytes even after a same-size replacement', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-attachment-result-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = new AttachmentStore(root)
+  const session = await store.begin(scope, { kind: 'compose', composerId: 'result-followup' })
+  const path = join(root, 'report.txt')
+  const bytes = Buffer.from('original')
+  const expected = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+  await writeFile(path, 'replaced')
+  await assert.rejects(store.importPath(scope, session.sessionId, path, 'picker', 'report.txt', undefined, expected), /ATTACHMENT_SOURCE_CHANGED/)
+  assert.deepEqual((await store.get(scope, session.sessionId))?.attachments, [])
+  await writeFile(path, bytes)
+  const imported = await store.importPath(scope, session.sessionId, path, 'picker', 'report.txt', undefined, expected)
+  assert.deepEqual(await store.read(scope, session.sessionId, imported.attachmentId), bytes)
 })
 
 test('removes and cancels idempotently', async () => {

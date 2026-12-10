@@ -2,6 +2,7 @@ import { runConnectorProcess, type ConnectorProcessOptions } from './connector-p
 import { normalizeConnectorJsonArgs } from './connector-command'
 import { ConnectorInputError, type ConnectorCommandDecision, type ConnectorCommandResult, type ScheduledExternalOperation } from '../domain/connectors'
 import { scheduledDingTalkActionLabels } from '../../src/shared/scheduled-tasks'
+import { scheduledDingTalkAttachmentPath } from '../../src/shared/scheduled-delivery-evidence'
 import { toolApprovalSummarySchema } from '../../src/shared/tool-approval'
 
 export const DINGTALK_PRODUCTS = new Set(['aisearch', 'aitable', 'attendance', 'calendar', 'chat', 'contact', 'dev', 'devapp', 'devdoc', 'ding', 'doc', 'drive', 'event', 'hrbrain', 'html', 'live', 'mail', 'markdown', 'mind', 'minutes', 'oa', 'report', 'log', 'sheet', 'sport', 'todo', 'wiki', 'whiteboard', 'agoal', 'contract', 'dingtalk-tag', 'pat'])
@@ -121,7 +122,8 @@ function scheduledDingTalkReplayIdentity(input: string[], bindingRevision: strin
 export function describeScheduledDingTalkOperation(args: string[], bindingRevision?: string): ScheduledExternalOperation {
   const dingTalkAction = (Object.keys(scheduledDingTalkActionLabels) as (keyof typeof scheduledDingTalkActionLabels)[])
     .find(path => path.split(' ').every((part, index) => args[index] === part))
-  const description = dingTalkAction ? { dingTalkAction } : {}
+  const localAttachmentPath = scheduledDingTalkAttachmentPath(args)
+  const description = { ...(dingTalkAction ? { dingTalkAction } : {}), ...(localAttachmentPath ? { localAttachmentPath } : {}) }
   if (dingTalkAction === 'aitable psql') {
     const withoutVerbose = args.filter((arg, index) => index < 2 || !/^--verbose(?:=|$)/i.test(arg))
     // Classify the rejected diagnostic for reporting only; execution still validates the original flags.

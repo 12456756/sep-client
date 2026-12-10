@@ -1,7 +1,38 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { scheduledInstant, localDateTime, definitionLabel, recurrenceLabel, runActions, scheduledRunPresentation, scheduledTaskActions } from './scheduled-task-model'
+import { scheduledInstant, localDateTime, definitionLabel, recurrenceLabel, runActions, scheduledFollowupConversation, scheduledRunPresentation, scheduledTaskActions, scheduledWorkRecords } from './scheduled-task-model'
 import { groupScheduledTasks, indexScheduledRuns, scheduledTaskState } from '../../shared/scheduled-task-state'
+import type { WorkItem } from './types'
+
+test('linked chat updates the scheduled work row while keeping its original identity and execution data', () => {
+  const origin = { definitionId: 'schedule', occurrenceId: 'occurrence' }
+  const source: WorkItem = { id: 'source', title: '经营日报', goal: '生成日报', kind: 'flow',
+    status: 'completed', isActive: false, progress: 100, updatedAt: 10, pinnedAt: 5,
+    createdAt: 1, startedAt: 2, completedAt: 10, scheduledOrigin: origin, workType: { state: 'resolved', kind: 'arrangement' },
+    currentEmployeeId: 'author', currentEmployeeName: '作者', participants: ['author'], messages: [], steps: [], deliverables: [],
+    nextUserAction: null, stopReason: null, workDir: null, timeline: [], activities: [],
+    sharedContext: { goal: '生成日报', confirmedInputs: [], previousResults: [], userNotes: [] } }
+  const followup: WorkItem = { ...source, id: 'followup', title: '优化', kind: 'conversation', scheduledOrigin: undefined,
+    scheduledFollowup: { taskId: source.id, ...origin }, workType: { state: 'resolved', kind: 'conversation' },
+    status: 'running', isActive: true, completedAt: null, updatedAt: 20,
+    messages: [{ id: 'message', role: 'user', content: '优化日报', createdAt: 20 }], participants: ['editor'],
+    currentEmployeeId: 'editor', currentEmployeeName: '编辑' }
+  const unrelated = { ...followup, id: 'unrelated', scheduledFollowup: { taskId: source.id, ...origin, occurrenceId: 'different' } }
+  const { records, sourceByFollowupId } = scheduledWorkRecords([followup, source, unrelated])
+
+  assert.deepEqual(records.map(work => work.id), ['source', 'unrelated'])
+  assert.equal(records[0]?.title, source.title)
+  assert.equal(records[0]?.workType, source.workType)
+  assert.equal(records[0]?.pinnedAt, source.pinnedAt)
+  assert.equal(records[0]?.status, 'running')
+  assert.equal(records[0]?.updatedAt, 20)
+  assert.equal(records[0]?.messages, followup.messages)
+  assert.deepEqual(records[0]?.participants, ['author', 'editor'])
+  assert.equal(source.status, 'completed')
+  assert.equal(sourceByFollowupId.get(followup.id), source)
+  assert.equal(scheduledFollowupConversation(source, [unrelated, followup]), followup)
+  assert.deepEqual(scheduledWorkRecords([followup]).records, [followup])
+})
 
 test('completed runs with warnings are shown as partially completed', () => {
   assert.deepEqual(scheduledRunPresentation({ status: 'completed', error: { action: 'warn', code: 'READ', message: 'read diagnostic rejected' } }), { label: '部分完成', tone: 'partial' })

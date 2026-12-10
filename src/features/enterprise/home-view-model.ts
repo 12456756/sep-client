@@ -2,6 +2,7 @@ import { GENERAL_ASSISTANT_ID } from './general-assistant';
 import type { Subscription } from '../../shared/types';
 import type { PlatformEmployeeCatalogEntry } from '../../shared/platform-supplement-contracts';
 import type { SiliconEmployee, WorkItem } from './types';
+import { scheduledWorkRecords } from './scheduled-task-model';
 
 export function listUnsubscribedEmployees(catalog: readonly PlatformEmployeeCatalogEntry[], subscriptions: readonly Pick<Subscription, 'employeeId' | 'status'>[]): PlatformEmployeeCatalogEntry[] {
   const seen = new Set(subscriptions.filter(item => item.status === 'ACTIVE').map(item => item.employeeId));
@@ -51,7 +52,7 @@ export function createHomeViewModel(
   const workingIds = new Set(roster
     .filter(employee => employee.availability === 'working' || activeEmployeeIds.has(employee.id))
     .map(employee => employee.id));
-  const recentWorks = works.map((work, index) => ({ work, index }))
+  const recentWorks = scheduledWorkRecords(works).records.map((work, index) => ({ work, index }))
     .sort((a, b) => b.work.updatedAt - a.work.updatedAt || a.index - b.index)
     .slice(0, 5)
     .map(entry => entry.work);

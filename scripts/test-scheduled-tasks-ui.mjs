@@ -18,11 +18,13 @@ const defaultWorkspaceOnly = process.argv.includes('--default-workspace')
 const outputDirectoryOnly = process.argv.includes('--output-directory')
 const dataRangeOnly = process.argv.includes('--data-range')
 const permissionTiersOnly = process.argv.includes('--permission-tiers')
+const resultFollowupOnly = process.argv.includes('--result-followup')
 const fixture = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { ScheduledTasksPage } from './src/pages/enterprise/ScheduledTasksPage';
 import { WorkDetailPage } from './src/pages/enterprise/WorkDetailPage';
+import { WorkHubPage } from './src/pages/enterprise/WorkHubPage';
 import { WorkScheduleDialog } from './src/components/enterprise/scheduled/WorkScheduleDialog';
 import { AppSideNav } from './src/components/enterprise/AppSideNav';
 import { FeedbackProvider } from './src/components/feedback/FeedbackProvider';
@@ -35,6 +37,9 @@ const counters = { create: 0, edit: 0, plan: 0, check: 0, interpret: 0 };
 window.testData = data; window.counters = counters;
 window.creationCalls = []; window.lostResponse = false; window.workScheduleCalls = []; window.loseWorkResponse = false;
 const copy = value => structuredClone(value);
+const followupMode = new URLSearchParams(window.location.search).has('result-followup');
+const followupCalls = { attachments: [], start: [], continue: [] };
+window.followupCalls = followupCalls;
 const employee = { id: 'employee', name: '行业研究员', roleName: '行业研究', avatar: null, avatarAsset: null, assignedToMe: true, availability: 'ready', allowedModels: ['test-model'] };
 const employees = [employee, { ...employee, id: 'employee-alt', name: '数据分析师', allowedModels: ['alternate-model'] }, { ...employee, id: 'employee-blocked', assignedToMe: false, allowedModels: ['restricted-model'] }];
 const find = id => data.definitions.find(item => item.id === id);
@@ -91,6 +96,21 @@ window.electronAPI = {
  },
  async interpretScheduleTime(value) { counters.interpret++; if (value.description.includes('网络失败')) throw Error('offline'); if (value.description.includes('不明确')) return {success: true, data: {status: 'blocked', reasons: ['请明确运行时间']}}; return {success: true, data: {status: 'ready', expression: '30 9 1,15,30 * *'}}; },
  async listScheduledTasks() { return { success: true, data: copy({...data, creations: window.lostResponse ? [] : data.creations}) }; },
+  async beginAttachmentImport() { return { success: true, data: { sessionId: 'followup-files', attachments: [] } }; },
+  async cancelAttachmentImport() { return { success: true }; },
+  async runResultFileAction(request) {
+   followupCalls.attachments.push(copy(request));
+   if (window.failFollowupAttachment) {
+    window.failFollowupAttachment = false;
+    return { success: false, error: { message: '测试：附件暂不可用' } };
+   }
+   return { success: true, data: { sessionId: request.sessionId, attachments: [{ attachmentId: 'report-copy', sha256: 'a'.repeat(64),
+    displayName: '经营日报.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', byteLength: 1024, extractionStatus: 'ready', warnings: [] }] } };
+  },
+  async conversationQueue() { return { success: true, queue: { paused: false, items: [], failed: null } }; },
+  async getTaskMedia() { return { success: true, data: { capabilities: null, unavailableReason: null, assets: [], selectedReferenceIds: [], jobs: [], archived: false } }; },
+  async getTaskVideo() { return { success: true, data: { mock: true, runtime: { protocolVersion: 1, executionAvailable: false, defaultProfileId: null, tools: [], profiles: [] }, jobs: [] } }; },
+  async getArrangementDiscussion() { return { success: true, discussion: { messages: [], running: false } }; },
  async retryFailedScheduledRun(id) {
   const source = data.occurrences.find(run => run.id === id);
   const run = {...copy(source), id: 'retry-' + id, taskId: 'retry-work', manualRetry: {sourceRunId: id, definitionRevision: find(source.definitionId).revision},
@@ -136,14 +156,61 @@ window.seedRun = status => {
 function App() {
  const dark = new URLSearchParams(window.location.search).has('dark');
  const [scope, setScope] = React.useState('test-user'); window.switchScope = setScope;
- const [route, setRoute] = React.useState({ name: 'scheduled' });
+ const [route, setRoute] = React.useState(() => !followupMode ? { name: 'scheduled' }
+  : window.innerWidth <= 760 && !sessionStorage.getItem('test-followup')
+   ? { name: 'scheduled', taskId: 'recurring-report', view: 'history' } : { name: 'work', workId: 'work' });
+ const [conversation, setConversation] = React.useState(() => followupMode ? JSON.parse(sessionStorage.getItem('test-followup')) : null);
  window.scheduleNavigate = setRoute;
+ window.scheduleRoute = route;
+ React.useEffect(() => { if (conversation) sessionStorage.setItem('test-followup', JSON.stringify(conversation)); }, [conversation]);
  React.useEffect(() => { if (new URLSearchParams(window.location.search).has('work-import')) window.openWorkSchedule(); }, []);
  const history = React.useRef([]);
  const navigate = next => { history.current.push(route); setRoute(next); };
  const work = {id: 'work', title: '行业周报执行结果', goal: '研究行业并生成文件', kind: 'flow', workType: {state: 'resolved', kind: 'arrangement'}, status: 'completed', progress: 100, currentEmployeeId: employee.id, currentEmployeeName: employee.name, steps: [], nextUserAction: null, createdAt: Date.now(), updatedAt: Date.now(), participants: [employee.id], deliverables: [{id: 'report', name: '行业报告.docx', path: 'D:/reports/report.docx', note: '研究成果'}], timeline: [], messages: [{id: 'message', role: 'employee', employeeId: employee.id, employeeName: employee.name, content: '报告已完成。', createdAt: Date.now()}], activities: [], sharedContext: {goal: '', confirmedInputs: [], previousResults: [], userNotes: []}, stopReason: null, workDir: 'D:/reports', scheduledOrigin: {definitionId: data.definitions[0]?.id, occurrenceId: data.occurrences[0]?.id}};
- const workspace = { route, employees, myEmployees: employees, works: [work], navigate, replaceRoute: setRoute, canGoBack: true, goBack: () => setRoute(history.current.pop()), chooseFolder: async () => 'D:/客户资料/报告成果/包含较长路径的目录/项目资料' };
- return <div className={dark ? 'ent-shell dark' : 'ent-shell'}><AppSideNav enterpriseName='示例企业' enterpriseMark='企' current={route.name} needsMeCount={0} canManage={false} userName='测试成员' collapsed={false} onToggleCollapse={() => {}} onNavigate={navigate} onOpenSettings={() => {}} onCheckUpdate={() => {}} onLogout={() => {}} /><main className='ent-shell-main'><header className='ent-topbar'>定时任务</header><div className='ent-scroll'>{route.name === 'scheduled' ? <ScheduledTasksPage workspace={workspace} scopeKey={scope} /> : <WorkDetailPage workspace={workspace} workId='work' />}</div></main></div>;
+ if (followupMode) {
+  Object.assign(work.deliverables[0], { name: '经营日报.xlsx', path: 'D:/reports/report.xlsx', category: 'final', nodeId: 'employee-work', deliverableId: 'report' });
+  work.steps.push({ id: 'employee-work', employeeId: employee.id, employeeName: employee.name, title: '生成经营日报', input: '', output: '', dependsOn: [], needsConfirm: false, state: 'done' });
+ }
+ const workspace = {
+  route, employees, myEmployees: employees, works: conversation ? [work, conversation] : [work], attachmentScopeKey: scope, templates: [],
+  navigate, replaceRoute: setRoute, canGoBack: true, goBack: () => setRoute(history.current.pop()), chooseFolder: async () => 'D:/客户资料/报告成果/包含较长路径的目录/项目资料',
+  async startConversation(employeeId, text, options) {
+   followupCalls.start.push({ employeeId, text, options: copy(options) });
+   const { scheduledOrigin, ...base } = work;
+   const id = 'followup-work';
+   setConversation({ ...base, id, title: '继续处理经营日报', goal: text, modelId: options.modelId, kind: 'conversation', workType: { state: 'resolved', kind: 'conversation' },
+    scheduledFollowup: { taskId: work.id, definitionId: scheduledOrigin.definitionId, occurrenceId: scheduledOrigin.occurrenceId },
+    deliverables: [], messages: [
+     { id: 'first-user', role: 'user', content: text, createdAt: Date.now() },
+     { id: 'first-reply', role: 'employee', content: '已增加华东区工作表和同比列。', employeeId, employeeName: employee.name, createdAt: Date.now() },
+    ] });
+   if (!options.scheduledSourceTaskId) navigate({ name: 'work', workId: id });
+   return true;
+  },
+  async sendMessage(taskId, text) {
+   followupCalls.continue.push({ taskId, text });
+   setConversation(current => ({ ...current, messages: [...current.messages,
+    { id: 'second-user', role: 'user', content: text, createdAt: Date.now() },
+    { id: 'second-reply', role: 'employee', content: '已基于新版整理汇报要点。', employeeId: employee.id, employeeName: employee.name, createdAt: Date.now() },
+   ] }));
+   return true;
+  },
+ };
+ return <div className={dark ? 'ent-shell dark' : 'ent-shell'}><AppSideNav enterpriseName='示例企业' enterpriseMark='企' current={route.name} needsMeCount={0} canManage={false} userName='测试成员' collapsed={false} onToggleCollapse={() => {}} onNavigate={navigate} onOpenSettings={() => {}} onCheckUpdate={() => {}} onLogout={() => {}} /><main className='ent-shell-main'><header className='ent-topbar'>定时任务</header><div className={followupMode ? 'ent-scroll ent-scroll-work' : 'ent-scroll'}>{route.name === 'scheduled' ? <ScheduledTasksPage workspace={workspace} scopeKey={scope} /> : followupMode ? <WorkHubPage workspace={workspace} /> : <WorkDetailPage workspace={workspace} workId={route.workId ?? 'work'} />}</div></main></div>;
+}
+if (followupMode) {
+ const scheduledAt = Date.parse('2026-11-20T01:00:00Z');
+ data.definitions.push({ id: 'recurring-report', revision: 4, enabled: true, deleted: false, nextRunAt: scheduledAt, planInputKey: 'key', createdAt: Date.now(), updatedAt: Date.now(),
+  input: { name: '经营日报', goal: '生成经营日报', subscriptionId: 'employee', modelId: 'test-model', workDir: 'D:/reports', timezone: 'Asia/Shanghai', scheduledAt, permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' }, recurrence: { frequency: 'daily', interval: 1 } },
+  plan: { status: 'ready', objective: '生成经营日报', instruction: '制作经营日报', expectedOutput: 'report.xlsx', deliverables: [{ id: 'report', name: '经营日报', path: 'report.xlsx', format: 'xlsx', contentOutline: ['日报'], acceptanceCriteria: ['文件可用'] }] } });
+ window.seedRun('completed');
+ data.definitions[0].outputRequirements = [{ kind: 'xlsx-sheet', nodeId: 'employee-work', deliverableId: 'report', value: '汇总' }];
+ data.definitions[0].outputRequirementsRevision = 1;
+ data.occurrences[0].finishedAt = Date.now();
+ const earlier = data.occurrences[0];
+ data.occurrences.push({ ...copy(earlier), id: 'newer-run', taskId: 'newer-work', status: 'failed',
+  scheduledAt: scheduledAt + 86400000, firstEligibleAt: scheduledAt + 86400000 });
+ data.definitions[0].input.name = '更名后的经营日报';
 }
 createRoot(document.getElementById('root')).render(<FeedbackProvider><React.StrictMode><App /></React.StrictMode></FeedbackProvider>);
 const importRoot = createRoot(document.body.appendChild(document.createElement('div')));
@@ -180,7 +247,145 @@ try {
     const page = await browser.newPage({ viewport })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.goto(`http://127.0.0.1:${server.address().port}${viewport.width === 1280 ? '/?dark' : ''}`)
+    const flags = new URLSearchParams()
+    if (viewport.width === 1280) flags.set('dark', '')
+    if (resultFollowupOnly) flags.set('result-followup', '')
+    const retryAttachment = resultFollowupOnly && viewport.width === 1280
+    if (retryAttachment) await page.addInitScript(() => { window.failFollowupAttachment = true })
+    await page.goto(`http://127.0.0.1:${server.address().port}/?${flags}`)
+    if (resultFollowupOnly) {
+      const oldFollowupButton = page.getByRole('button', { name: '继续对话', exact: true })
+      const newChat = page.getByRole('region', { name: '新建工作', exact: true })
+      const workList = page.getByRole('complementary', { name: '工作列表', exact: true })
+      const panel = page.getByRole('region', { name: '本次定时执行的对话', exact: true })
+      const editor = panel.getByRole('textbox', { name: '对本次产物的修改意见', exact: true })
+      const send = panel.getByRole('button', { name: '发送', exact: true })
+      const source = page.getByRole('group', { name: '定时任务来源', exact: true })
+      const editSchedule = source.getByRole('button', { name: '编辑任务', exact: true })
+      const editDialog = page.getByRole('dialog', { name: '编辑定时任务', exact: true })
+      const execution = page.getByRole('region', { name: '本次执行详情', exact: true })
+      const openDetails = execution.getByRole('button', { name: '查看工作详情与成果', exact: true })
+      const timepoints = page.getByRole('group', { name: '执行时间点', exact: true })
+      if (viewport.width <= 760) {
+        await execution.getByRole('heading', { name: '2026/11/21 09:00:00' }).waitFor()
+        await timepoints.getByRole('button', { name: /2026\/11\/20 09:00:00/ }).click()
+        await openDetails.waitFor()
+        assert.equal(await oldFollowupButton.count(), 0)
+        await openDetails.click()
+      }
+      await editor.waitFor()
+      await panel.getByText('成果核对', { exact: true }).waitFor()
+      await panel.getByRole('region', { name: '最初的用户任务', exact: true }).waitFor()
+      await panel.getByRole('button', { name: /生成经营日报/ }).waitFor()
+      if (retryAttachment) await panel.getByRole('button', { name: '重试添加', exact: true }).click()
+      const attachedReport = panel.getByText('经营日报.xlsx', { exact: true })
+      try { await attachedReport.waitFor({ timeout: 5000 }) }
+      catch (error) {
+        const layout = await attachedReport.evaluate(item => {
+          const boxes = []
+          for (let node = item; node && !node.classList.contains('ent-scheduled-chat'); node = node.parentElement) {
+            const rect = node.getBoundingClientRect()
+            boxes.push([node.className, rect.width, rect.height, getComputedStyle(node).visibility])
+          }
+          return boxes
+        }).catch(() => [])
+        throw new Error(JSON.stringify({ viewport, layout, errors }), { cause: error })
+      }
+      assert.equal(await page.evaluate(() => window.followupCalls.start.length), 0)
+      assert.equal(await oldFollowupButton.count(), 0)
+      assert.equal(await newChat.count(), 0)
+      assert.equal(await send.isDisabled(), true)
+      assert.equal(await editor.inputValue(), '')
+      const bounds = await editor.boundingBox()
+      assert.ok(bounds && bounds.height > 30 && bounds.y + bounds.height <= viewport.height + 1, JSON.stringify({ viewport, bounds }))
+      if ([1440, 1280, 390].includes(viewport.width)) {
+        await page.screenshot({ path: resolve(screenshots, `scheduled-followup-before-${viewport.width}.png`) })
+      }
+      const opinion = '把华东区单独做一张表，再加一列同比'
+      await editor.fill(opinion)
+      await editSchedule.click()
+      await editDialog.waitFor()
+      const titleInput = editDialog.getByRole('textbox', { name: '任务名称', exact: true })
+      assert.equal(await titleInput.inputValue(), '更名后的经营日报')
+      await page.waitForFunction(() => document.activeElement?.id === 'scheduled-title')
+      await titleInput.fill('未保存的名称')
+      await editDialog.getByRole('button', { name: '取消', exact: true }).click()
+      await editDialog.waitFor({ state: 'detached' })
+      await page.waitForFunction(() => document.activeElement?.textContent?.trim() === '编辑任务')
+      assert.equal(await editor.inputValue(), opinion)
+      await panel.getByText('经营日报.xlsx', { exact: true }).waitFor()
+      await send.click()
+      try { await panel.getByText('已增加华东区工作表和同比列。', { exact: true }).waitFor({ timeout: 5000 }) }
+      catch (error) { throw new Error(JSON.stringify({ viewport, errors }), { cause: error }) }
+      assert.deepEqual(await page.evaluate(() => window.scheduleRoute), { name: 'work', workId: 'work' })
+      await panel.getByText('成果核对', { exact: true }).waitFor()
+      if (await workList.isVisible()) {
+        await workList.getByRole('button', { name: '全部工作，1 项', exact: true }).waitFor()
+        await workList.getByRole('button', { name: /^行业周报执行结果，/ }).waitFor()
+        assert.equal(await workList.getByRole('button', { name: /^继续处理经营日报，/ }).count(), 0)
+      }
+      const originalNode = await panel.getByRole('region', { name: '行业研究员 · 生成经营日报' }).boundingBox()
+      const firstMessage = await panel.getByText(opinion, { exact: true }).boundingBox()
+      assert.ok(originalNode && firstMessage && originalNode.y + originalNode.height <= firstMessage.y,
+        JSON.stringify({ viewport, originalNode, firstMessage }))
+      assert.equal(await source.evaluate(element => element.scrollWidth > element.clientWidth + 1), false)
+      if ([1440, 1280, 390].includes(viewport.width)) {
+        await page.screenshot({ path: resolve(screenshots, `scheduled-followup-after-${viewport.width}.png`) })
+      }
+      const calls = await page.evaluate(() => window.followupCalls)
+      const request = { action: 'attach', sessionId: 'followup-files',
+        file: { taskId: 'work', nodeId: 'employee-work', deliverableId: 'report' } }
+      assert.deepEqual(calls.attachments, retryAttachment ? [request, request] : [request])
+      assert.equal(calls.start.length, 1)
+      assert.equal(calls.start[0].text, opinion)
+      assert.equal(calls.start[0].options.scheduledSourceTaskId, 'work')
+      assert.equal(calls.start[0].options.permissions.preset, 'workspace-edit')
+      assert.deepEqual(calls.start[0].options.attachmentRefs, [{ attachmentId: 'report-copy', sha256: 'a'.repeat(64) }])
+      assert.equal(await source.getByRole('button', { name: '应用到以后每次执行', exact: true }).count(), 0)
+      await panel.getByRole('textbox', { name: '给员工的下一句话' }).fill('使用新版做汇报')
+      await send.click()
+      await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.scheduleRoute), { name: 'work', workId: 'work' })
+      assert.deepEqual(await page.evaluate(() => window.followupCalls.continue), [{ taskId: 'followup-work', text: '使用新版做汇报' }])
+      const composer = panel.getByRole('textbox', { name: '给员工的下一句话' })
+      await composer.fill('保留这条草稿')
+      await editSchedule.click()
+      await editDialog.waitFor()
+      await titleInput.fill('调整后的经营日报')
+      await editDialog.getByRole('textbox', { name: '工作目标', exact: true }).fill('生成经营日报，增加同比分析。')
+      await editDialog.getByRole('button', { name: '保存', exact: true }).click()
+      await editDialog.waitFor({ state: 'detached' })
+      await source.getByRole('button', { name: '已保存，待确认启用', exact: true }).waitFor()
+      assert.equal(await composer.inputValue(), '保留这条草稿')
+      const updated = await page.evaluate(() => ({ definition: window.testData.definitions[0], run: window.testData.occurrences[0], edits: window.counters.edit }))
+      assert.equal(updated.edits, 1)
+      assert.equal(updated.definition.input.name, '调整后的经营日报')
+      assert.equal(updated.definition.input.goal, '生成经营日报，增加同比分析。')
+      assert.equal(updated.run.input.name, '经营日报')
+      assert.equal(updated.run.input.goal, '生成经营日报')
+      await source.getByRole('button', { name: '查看本次执行记录', exact: true }).click()
+      await execution.getByRole('heading', { name: '2026/11/20 09:00:00' }).waitFor()
+      await page.getByRole('tab', { name: '任务配置', exact: true }).click()
+      const requirements = page.getByRole('region', { name: '已保存的产出核对要求', exact: true })
+      await requirements.getByText('包含工作表「汇总」', { exact: true }).waitFor()
+      await page.getByRole('tab', { name: '执行记录', exact: true }).click()
+      await openDetails.waitFor()
+      assert.equal(await oldFollowupButton.count(), 0)
+      await openDetails.click()
+      await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
+      assert.deepEqual(await page.evaluate(() => window.scheduleRoute), { name: 'work', workId: 'work' })
+      assert.equal(await page.evaluate(() => window.followupCalls.start.length), 1)
+      assert.deepEqual(errors, [])
+      await page.reload()
+      await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
+      await page.evaluate(() => window.scheduleNavigate({ name: 'work', workId: 'followup-work' }))
+      await page.waitForFunction(() => window.scheduleRoute.name === 'work' && window.scheduleRoute.workId === 'work')
+      await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('heading', { name: '继续处理经营日报', exact: true }).count(), 0)
+      assert.deepEqual(await page.evaluate(() => window.followupCalls), { attachments: [], start: [], continue: [] })
+      await page.close()
+      continue
+    }
     if (permissionTiersOnly) {
       for (const permissions of [{ preset: 'workspace-edit', approvalMode: 'confirm-each' },
         { preset: 'full-local', approvalMode: 'auto-approve', unattendedFileAccess: true }]) {
@@ -1051,5 +1256,5 @@ try {
     assert.deepEqual(errors, [])
     await page.close()
   }
-  console.log(permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
+  console.log(resultFollowupOnly ? 'Scheduled result follow-up and task editing passed at all viewport sizes' : permissionTiersOnly ? 'Scheduled permission tiers preserved through save, retiming, planning, and enable at all viewport sizes' : dataRangeOnly ? 'Scheduled data range passed at all viewport sizes' : wechatPreviewOnly ? 'Scheduled WeChat preview passed at all viewport sizes' : groupingOnly ? 'Scheduled grouping and rescheduling passed at all viewport sizes' : creationDeletionOnly ? 'Scheduled creation deletion passed at all viewport sizes' : historyLabelsOnly ? 'Scheduled history and manual retry passed at all viewport sizes' : `Scheduled module UI smoke passed; screenshots: ${screenshots}`)
 } finally { await browser?.close(); await new Promise(done => server.close(done)) }

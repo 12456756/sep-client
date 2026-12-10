@@ -1151,7 +1151,7 @@ test('scheduled preflight rejects missing authorization results before creating 
   }
 })
 
-test('scheduled automatic plans preserve a multi-employee DAG in the existing WorkPlan store', async t => {
+test('scheduled automatic plans preserve their DAG and snapshot output requirements in the WorkPlan store', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-dag-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const tasks = new TaskManager(root)
@@ -1171,9 +1171,11 @@ test('scheduled automatic plans preserve a multi-employee DAG in the existing Wo
     scheduledAt: 2000, timezone: 'UTC', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
   const occurrence: ScheduledOccurrence = { id: 'occurrence', definitionId: 'definition', revision: 3, scheduledAt: 2000, taskId: 'scheduled-task',
     input, plan: arrangement, status: 'preparing', firstEligibleAt: 2000, startDeadline: 5000, startedAt: null, finishedAt: null,
-    nextRetryAt: null, error: null, attempts: [], stopReason: null }
+    nextRetryAt: null, error: null, attempts: [], stopReason: null,
+    outputRequirements: [{ nodeId: 'report', deliverableId: 'report-file', kind: 'text-contains', value: 'Regional totals' }] }
   await runner.prepare(occurrence)
   const plan = await workPlans.get(scope, occurrence.taskId)
   assert.deepEqual(plan?.nodes.map(node => [node.id, node.subscriptionId, node.dependsOn]), [['research', 'sub-a', []], ['report', 'sub-b', ['research']]])
+  assert.deepEqual(plan?.scheduledOrigin?.outputRequirements, occurrence.outputRequirements)
   assert.deepEqual(authorized, ['sub-a', 'sub-b'])
 })

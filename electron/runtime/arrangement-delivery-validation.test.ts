@@ -4,11 +4,13 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ArrangementNode } from '../domain/arrangement-plan'
+import { readDeliveryPreviewFile, type DeliveryFileOptions } from '../data/arrangement-delivery-files'
 import { buildDeliveryCorrection, DeliveryExecutionError, type DeliverySubmission, type NodeDeliveryProgress } from '../domain/arrangement-delivery'
 import { ArrangementMediaRecoveryError, ArrangementMediaSubmissionError, type ArrangementMediaSession } from '../domain/arrangement-media-runtime'
 import { AppError } from '../errors/app-error'
 import { ArrangementDeliveryValidation, buildArrangementDeliveryCorrection, resolveArrangementNodeFailure,
   type ArrangementDeliveryCheck } from './arrangement-delivery-validation'
+import { inspectScheduledOutputRequirements } from './scheduled-output-requirements'
 
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))) })
@@ -28,8 +30,9 @@ async function fixture(media?: Partial<ArrangementMediaSession>) {
     inputPrompt: '', recoverJobIds: [], readyForTracking: () => false, automaticSubmission: async () => undefined,
     artifactSummary: async () => [], onJobCreated: async () => {}, bind: () => ({}), materialize: async () => [], ...media,
   }
+  const fileOptions: DeliveryFileOptions = { taskDirectory: join(root, 'task') }
   const options = { node, workspaceDir: root, nodeRunId: 'run', signal: signal.signal,
-    fileOptions: { taskDirectory: join(root, 'task') }, mediaSession,
+    fileOptions, mediaSession,
     scheduled: false,
     getProgress: () => progress,
     saveProgress: async (value: NodeDeliveryProgress) => { progress = value; saved.push(structuredClone(value)) },
@@ -108,6 +111,30 @@ test('scheduled validation stops after three distinct failures and preserves the
   assert.equal(f.progress().correctionStopped, true)
   if (result.status === 'failed') assert.equal(resolveArrangementNodeFailure(result.error, false, false).message,
     `已停止自动纠错。首次失败：${f.progress().firstIssue!.message}`)
+})
+
+test('scheduled output missing a confirmed requirement is corrected before the accepted snapshot is saved', async () => {
+  const f = await fixture()
+  f.options.scheduled = true
+  f.options.fileOptions.inspectContent = (file, bytes) => inspectScheduledOutputRequirements([
+    { nodeId: f.node.id, deliverableId: 'report', kind: 'text-contains', value: 'Regional totals' },
+  ], file, bytes)
+  await f.write()
+
+  const response = { text: JSON.stringify(f.submission), stopReason: 'stop' }
+  const correction = await f.validation.settle(response)
+  assert.equal(correction.status, 'correction')
+  if (correction.status === 'correction') assert.match(correction.continueWith, /Regional totals/)
+  assert.deepEqual(f.progress().finalFiles, [])
+  assert.equal(f.progress().issues[0]?.code, 'SCHEDULED_OUTPUT_REQUIREMENT_UNMET')
+  assert.equal(f.checked[0]?.accepted, false)
+
+  await writeFile(join(f.root, 'deliverables/report.txt'), 'Verified findings\nRegional totals')
+  assert.equal((await f.validation.settle(response)).status, 'accepted')
+  const [approved] = f.progress().finalFiles
+  assert.ok(approved?.snapshot)
+  assert.equal((await readDeliveryPreviewFile(f.root, approved, f.options.fileOptions.taskDirectory!)).bytes.toString(), 'Verified findings\nRegional totals')
+  assert.equal(f.checked[1]?.accepted, true)
 })
 
 for (const kind of ['image', 'video'] as const) {

@@ -15,10 +15,11 @@ interface Props {
   scopeKey: string
   api?: ElectronAPI
   onClose(): void
+  restoreFocus?(): void
   onCreated(definition: ScheduledDefinition): void
 }
 
-export function WorkScheduleDialog({ source, definition, scopeKey, api = window.electronAPI, onClose, onCreated }: Props) {
+export function WorkScheduleDialog({ source, definition, scopeKey, api = window.electronAPI, onClose, onCreated, restoreFocus }: Props) {
   const [original] = useState(definition)
   const [pending, setPending] = useState(() => source ? readPendingWorkSchedule(api, scopeKey, source.id) : undefined)
   const [requestId] = useState(() => pending?.requestId ?? crypto.randomUUID())
@@ -84,7 +85,7 @@ export function WorkScheduleDialog({ source, definition, scopeKey, api = window.
     return scheduleTimeResultSchema.parse(result.data)
   } }
   return <Dialog.Root open onOpenChange={open => { if (!open && !busy) onClose() }}>
-    <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content className="ent-sch-modal ent-sch-work-modal" aria-describedby={undefined} onOpenAutoFocus={event => { if (titleInput.current && !titleInput.current.disabled) { event.preventDefault(); titleInput.current.focus() } }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy) event.preventDefault() }}>
+    <Dialog.Portal container={container}><Dialog.Overlay className="ent-sch-modal-overlay" /><Dialog.Content className="ent-sch-modal ent-sch-work-modal" aria-describedby={undefined} onOpenAutoFocus={event => { if (titleInput.current && !titleInput.current.disabled) { event.preventDefault(); titleInput.current.focus() } }} onCloseAutoFocus={event => { if (restoreFocus) { event.preventDefault(); restoreFocus() } }} onPointerDownOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (busy) event.preventDefault() }}>
       <Dialog.Title className="sr-only">{original ? '编辑定时任务' : '加入定时任务'}</Dialog.Title>
       <form className="ent-sch-editor" onSubmit={event => { event.preventDefault(); void submit() }}>
         <header><h2>{original ? '编辑定时任务' : '加入定时任务'}</h2><button type="button" className="ent-sch-close" aria-label="关闭定时任务弹窗" title="关闭" disabled={busy} onClick={onClose}><X size={19} /></button></header>

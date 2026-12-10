@@ -64,6 +64,7 @@ function cloneTask(task: Task): Task {
     ...(task.conversationFileDeliveries ? { conversationFileDeliveries: structuredClone(task.conversationFileDeliveries) } : {}),
     ...(task.cloudDocuments ? { cloudDocuments: task.cloudDocuments.map(document => ({ ...document })) } : {}),
     ...(task.scheduledOrigin ? { scheduledOrigin: { ...task.scheduledOrigin } } : {}),
+    ...(task.scheduledFollowup ? { scheduledFollowup: { ...task.scheduledFollowup } } : {}),
     ...(task.wechatOrigin ? { wechatOrigin: { ...task.wechatOrigin } } : {}),
     ...(task.scheduledAdmission ? { scheduledAdmission: { ...task.scheduledAdmission } } : {}),
     ...(task.fileSaveIntents ? { fileSaveIntents: structuredClone(task.fileSaveIntents) } : {}),
@@ -453,21 +454,25 @@ export class TaskManager {
     workDir?: string,
     subscriptionId: string | null = null,
     reserved?: string | { id: string; origin: import('../../src/shared/scheduled-tasks').ScheduledOrigin }
-      | { id: string; wechat: NonNullable<ClientTask['wechatOrigin']>; assertCurrent: () => void },
+      | { id: string; wechat: NonNullable<ClientTask['wechatOrigin']>; assertCurrent: () => void }
+      | { id: string; followup: NonNullable<ClientTask['scheduledFollowup']> },
   ): Promise<Task> {
     const user = await this.requireCurrentUser()
     const generation = this.generation
     this.assertCurrentScope(user, generation)
     const reservation = typeof reserved === 'object' && 'origin' in reserved ? reserved : undefined
     const connector = typeof reserved === 'object' && 'wechat' in reserved ? reserved : undefined
+    const followup = typeof reserved === 'object' && 'followup' in reserved ? reserved.followup : undefined
     const wechat = connector ? wechatTaskOrigin.parse(connector.wechat) : undefined
     connector?.assertCurrent()
     const id = typeof reserved === 'object' ? reserved.id : reserved ?? randomUUID()
     assertSafeId(id, 'taskId')
     const matchesReservation = (existing: Task) => wechat
       ? existing.wechatOrigin?.bindingId === wechat.bindingId && existing.wechatOrigin.modelId === wechat.modelId && existing.subscriptionId === subscriptionId
+      : followup ? existing.scheduledFollowup?.taskId === followup.taskId && existing.scheduledFollowup.occurrenceId === followup.occurrenceId
+        && existing.scheduledFollowup.definitionId === followup.definitionId
       : !!reservation && existing.scheduledOrigin?.occurrenceId === reservation.origin.occurrenceId && existing.scheduledOrigin.definitionId === reservation.origin.definitionId
-    if (reservation || connector) {
+    if (reservation || connector || followup) {
       const existing = this.tasks.get(id)
       if (existing) {
         if (!matchesReservation(existing)) throw new TaskAdmissionError('Reserved task belongs to another origin.')
@@ -491,6 +496,7 @@ export class TaskManager {
       ownerId: user.memberId, ownerEnterpriseId: user.enterpriseId,
       subscriptionId, activeRunId: null,
       ...(reservation ? { scheduledOrigin: { ...reservation.origin } } : {}),
+      ...(followup ? { scheduledFollowup: { ...followup } } : {}),
       ...(wechat ? { wechatOrigin: wechat } : {}),
     }
     let persistedTask = task

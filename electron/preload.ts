@@ -172,6 +172,7 @@ const electronAPI = {
   interpretScheduleTime: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_INTERPRET_TIME, input),
   createScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CREATE, input),
   editScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_EDIT, input),
+  applyScheduledOutputRequirements: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS, input),
   planScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_PLAN, input),
   confirmScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_CONFIRM, input),
   pauseScheduledTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.SCHEDULE_PAUSE, input),

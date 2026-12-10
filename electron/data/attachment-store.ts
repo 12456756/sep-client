@@ -25,7 +25,8 @@ export interface AttachmentStorePort {
   begin(scope: TaskOwnerScope, target: AttachmentImportTarget, now?: number): Promise<AttachmentImportSession>
   get(scope: TaskOwnerScope, sessionId: string): Promise<AttachmentImportSession | null>
   list(scope: TaskOwnerScope): Promise<AttachmentImportSession[]>
-  importPath(scope: TaskOwnerScope, sessionId: string, path: string, source: AttachmentView['importSource'], displayName?: string, entry?: AttachmentFolderEntry): Promise<AttachmentView>
+  importPath(scope: TaskOwnerScope, sessionId: string, path: string, source: AttachmentView['importSource'], displayName?: string,
+    entry?: AttachmentFolderEntry, expected?: { size: number; sha256: string }): Promise<AttachmentView>
   checkImportSpace?(scope: TaskOwnerScope, sessionId: string, bytes: number): Promise<void>
   importBytes(scope: TaskOwnerScope, sessionId: string, bytes: Uint8Array, displayName: string, mediaType: string, source?: AttachmentView['importSource']): Promise<AttachmentView>
   importFileBatch(scope: TaskOwnerScope, sessionId: string, files: readonly InMemoryAttachment[], validate: () => void): Promise<AttachmentImportSession>
@@ -94,7 +95,8 @@ export class AttachmentStore implements AttachmentStorePort {
     if (bavail * bsize < bytes) throw new Error('ATTACHMENT_DISK_FULL')
   }
 
-  async importPath(scope: TaskOwnerScope, sessionId: string, path: string, source: AttachmentView['importSource'], displayName = basename(path), entry?: AttachmentFolderEntry): Promise<AttachmentView> {
+  async importPath(scope: TaskOwnerScope, sessionId: string, path: string, source: AttachmentView['importSource'],
+    displayName = basename(path), entry?: AttachmentFolderEntry, expected?: { size: number; sha256: string }): Promise<AttachmentView> {
     let handle: Awaited<ReturnType<typeof open>> | undefined
     try {
       if (entry) await assertAttachmentFolderEntry(entry)
@@ -123,7 +125,11 @@ export class AttachmentStore implements AttachmentStorePort {
       if (!sameAttachmentFile(info, after) || total > attachmentImportLimits.maxFileBytes) throw new Error('ATTACHMENT_SOURCE_CHANGED')
       if (entry) await assertAttachmentFolderEntry(entry)
       if (total <= 0) throw new Error('ATTACHMENT_EMPTY')
-      return await this.importBuffer(scope, sessionId, Buffer.concat(chunks, total), displayName, mimeFor(displayName), source)
+      const bytes = Buffer.concat(chunks, total)
+      if (expected && (total !== expected.size || createHash('sha256').update(bytes).digest('hex') !== expected.sha256.toLowerCase())) {
+        throw new Error('ATTACHMENT_SOURCE_CHANGED')
+      }
+      return await this.importBuffer(scope, sessionId, bytes, displayName, mimeFor(displayName), source)
     } catch (error) {
       if (['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new Error('ATTACHMENT_DISK_FULL')
       if (entry && (error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('ATTACHMENT_FOLDER_CHANGED')

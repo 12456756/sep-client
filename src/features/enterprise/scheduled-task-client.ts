@@ -4,10 +4,18 @@ import { resolvedScheduledDataRangeSchema } from '../../shared/scheduled-data-ra
 import type { IpcCommandResult } from '../../shared/ipc'
 import { scheduledCreationSchema, type ScheduledCreation, type ScheduledCreationRequest } from '../../shared/scheduled-creation'
 import { scheduledWechatIntentSchema } from '../../shared/scheduled-wechat-delivery'
+import { scheduledOutputRequirementsSchema } from '../../shared/scheduled-output-requirements'
 
 const time = z.number().int().nonnegative()
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-const deliverables = z.array(z.object({ id: z.string(), name: z.string(), format: z.string(), path: z.string(), contentOutline: z.array(z.string()), acceptanceCriteria: z.array(z.string()) })).min(1)
+const deliverables = z.array(z.object({
+  id: z.string(), name: z.string(), format: z.string(), path: z.string(), contentOutline: z.array(z.string()), acceptanceCriteria: z.array(z.string()),
+  contentPolicy: z.literal('empty').optional(),
+  artifact: z.object({
+    source: z.enum(['workspace', 'media-output', 'either']).optional(), kind: z.enum(['image', 'video', 'document', 'data', 'other']),
+    operation: z.enum(['generate', 'edit', 'text-to-video', 'image-to-video', 'video-to-video']).optional(),
+  }).optional(),
+})).min(1)
 const plan = z.union([
   z.object({ status: z.literal('ready'), kind: z.literal('employee').optional(), objective: z.string().min(1), instruction: z.string().min(1), expectedOutput: z.string().min(1), deliverables, assessmentItems: scheduledAssessmentItemsSchema }),
   z.object({ status: z.literal('ready'), kind: z.literal('arrangement'), title: z.string().min(1),
@@ -19,6 +27,8 @@ const plan = z.union([
   }),
 ])
 export const scheduledDefinitionSchema = z.object({
+  outputRequirements: scheduledOutputRequirementsSchema.optional(),
+  outputRequirementsRevision: z.number().int().nonnegative().optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   id, revision: z.number().int().positive(), input: scheduleInputSchema, plan: plan.nullable(), planInputKey: z.string().nullable(),
   enabled: z.boolean(), deleted: z.boolean(), nextRunAt: time.nullable(), pausedAt: time.nullable().optional(), createdAt: time, updatedAt: time,
@@ -26,6 +36,7 @@ export const scheduledDefinitionSchema = z.object({
 const snapshotSchema = z.object({
   definitions: z.array(scheduledDefinitionSchema),
   occurrences: z.array(z.object({
+    outputRequirements: scheduledOutputRequirementsSchema.optional(),
     wechatIntent: scheduledWechatIntentSchema.optional(),
     id, definitionId: id, revision: z.number().int().positive(), scheduledAt: time, taskId: id, input: scheduleInputSchema, plan,
     status: z.enum(['pending', 'preparing', 'launching', 'running', 'waiting_approval', 'waiting_retry', 'waiting_auth', 'blocked', 'review', 'cancelling', 'completed', 'failed', 'cancelled', 'timed_out', 'missed']),
@@ -56,6 +67,15 @@ function mergeRevisions<T extends { id: string; revision: number }>(current: T[]
   return [...merged.values()]
 }
 
+function newestDefinition(current: ScheduledDefinition | undefined, incoming: ScheduledDefinition): ScheduledDefinition {
+  if (!current) return incoming
+  const latest = current.revision > incoming.revision ? current : incoming
+  const other = latest === current ? incoming : current
+  if ((latest.outputRequirementsRevision ?? 0) >= (other.outputRequirementsRevision ?? 0)) return latest
+  const { outputRequirements, outputRequirementsRevision } = other
+  return { ...latest, outputRequirements, outputRequirementsRevision }
+}
+
 export function creationAccepted(creation: ScheduledCreation, request: ScheduledCreationRequest): boolean {
   return creation.id === request.requestId && (creation.deleted || creation.stage === 'cancelled' || (
     creation.revision > (request.expectedRevision ?? 0) && creation.messages.at(-1)?.content === request.message &&
@@ -80,7 +100,9 @@ export class ScheduledTaskClient {
   acceptDefinition(value: ScheduledDefinition): void {
     if (this.disposed || !this.state.data) return
     ++this.sequence
-    this.update({ data: { ...this.state.data, definitions: mergeRevisions(this.state.data.definitions, [value]) } })
+    const definitions = new Map(this.state.data.definitions.map(item => [item.id, item]))
+    definitions.set(value.id, newestDefinition(definitions.get(value.id), value))
+    this.update({ data: { ...this.state.data, definitions: [...definitions.values()] } })
   }
   acceptCreation(value: ScheduledCreation): void {
     const data = this.state.data ?? { definitions: [], occurrences: [] }
@@ -111,10 +133,7 @@ export class ScheduledTaskClient {
       if (!result.success) { this.update({ loading: false, error: result.error?.message || '无法刷新定时任务，请重新加载。' }); return }
       const incoming = snapshotSchema.parse(result.data)
       const currentDefinitions = new Map(this.state.data?.definitions.map(item => [item.id, item]))
-      const definitions = incoming.definitions.map(item => {
-        const current = currentDefinitions.get(item.id)
-        return current && current.revision > item.revision ? current : item
-      })
+      const definitions = incoming.definitions.map(item => newestDefinition(currentDefinitions.get(item.id), item))
       const data = { ...incoming, definitions, creations: mergeRevisions(this.state.data?.creations ?? [], incoming.creations ?? []) }
       this.resolvePending(data.creations)
       this.update({ data, pendingCreations: [...this.pending.values()], loading: false, error: this.operationError })

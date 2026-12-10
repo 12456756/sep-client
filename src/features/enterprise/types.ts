@@ -189,6 +189,7 @@ export interface WorkItem {
   modelId?: string;
   executionGroup?: { rootTaskId: string; number: number };
   scheduledOrigin?: import('../../shared/scheduled-tasks').ScheduledOrigin;
+  scheduledFollowup?: import('../../shared/scheduled-output-requirements').ScheduledFollowup;
   fromWechat?: true;
   knowledge?: KnowledgeSelection;
   recordKey?: string;

@@ -1,5 +1,6 @@
 import type { SkillLibraryItem } from '../../shared/skill-library';
 import type { EmployeeAvailability, SiliconEmployee, WorkItem } from './types';
+import { scheduledWorkRecords } from './scheduled-task-model';
 
 /** Organization grants and personal subscription validity must both permit use. */
 export function mergeEmployeeDirectory(mine: readonly SiliconEmployee[], organization: readonly SiliconEmployee[]): SiliconEmployee[] {
@@ -41,7 +42,7 @@ export function filterEmployees(employees: readonly SiliconEmployee[], skills: r
 
 export function recentEmployeeWorks(works: readonly WorkItem[], employeeId: string): WorkItem[] {
   const latest = new Map<string, WorkItem>();
-  for (const work of works) {
+  for (const work of scheduledWorkRecords(works).records) {
     if (!work.participants.includes(employeeId) && work.currentEmployeeId !== employeeId) continue;
     if (!latest.has(work.id) || latest.get(work.id)!.updatedAt < work.updatedAt) latest.set(work.id, work);
   }
