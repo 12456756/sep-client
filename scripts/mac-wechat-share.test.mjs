@@ -3,7 +3,22 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import signMacApp from './mac-wechat-share-sign.cjs'
 import { verifyMacWechatShareBundle, afterMacWechatSharePack, signMacWechatShareBundle, verifyMacWechatShareSignatures } from './mac-wechat-share.mjs'
+
+test('Mac app signing forwards the builder ignore predicate as a function', async t => {
+  const app = await mkdtemp(join(tmpdir(), 'csep-mac-sign-policy-'))
+  t.after(() => rm(app, { recursive: true, force: true }))
+  const office = join(app, 'Contents', 'Resources', 'office', 'officecli-mac-x64')
+  let signed = false
+  await signMacApp({ app, ignore: file => file === office }, { sign: async options => {
+    assert.equal(typeof options.ignore, 'function')
+    assert.equal(options.ignore(office), true)
+    assert.equal(options.ignore(join(app, 'Contents', 'MacOS', 'Client')), false)
+    signed = true
+  } })
+  assert.equal(signed, true)
+})
 
 test('Mac Share Extension packaging is opt-in to macOS and exposes the WeChat share point', async t => {
   let called = false
