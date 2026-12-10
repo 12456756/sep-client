@@ -130,6 +130,21 @@ async function fixture(t: TestContext, handle: (body: RequestBody, response: Ser
 }
 
 describe('real SDK model request awareness', () => {
+  for (const status of [200, 400, 422, 502, 503]) it(`does not retry provider invalid_request_error wrapped in HTTP ${status}`, { timeout: 5000 }, async t => {
+    const f = await fixture(t, (_body, response) => {
+      const error = { code: 'UPSTREAM_ERROR', message: 'Invalid JSON schema: regex lookaround is not supported.',
+        body: { error: { type: 'invalid_request_error' } } }
+      response.writeHead(status, { 'Content-Type': status === 200 ? 'text/event-stream' : 'application/json', 'Retry-After': '0' })
+      response.end(status === 200 ? `event: error\ndata: ${JSON.stringify({ error })}\n\n` : JSON.stringify({ error }))
+    })
+    const failures: string[] = []
+    f.session.subscribe(event => { if (event.failure) failures.push(event.failure) })
+    await f.session.prompt('hello')
+    assert.equal(f.requests.length, 1)
+    assert.deepEqual(f.kinds, ['execution'])
+    assert.match(failures.join(' '), /Invalid JSON schema: regex lookaround is not supported/)
+  })
+
   it('reports the latest context rather than cumulative billing and restores it without a provider request', async t => {
     const f = await fixture(t, (_body, response) => answer(response, 'Result', 32000))
     await f.session.prompt('First question')
@@ -193,6 +208,16 @@ describe('real SDK model request awareness', () => {
       })
       await f.session.prompt('做带口播的视频，分两段生成并保留台词和字幕。')
       const request = f.requests[0]!
+      const checkPatterns = (value: unknown): void => {
+        if (!value || typeof value !== 'object') return
+        for (const [key, child] of Object.entries(value)) {
+          if (key === 'pattern' && typeof child === 'string') {
+            for (const operator of ['(?!', '(?=', '(?<=', '(?<!']) assert.ok(!child.includes(operator), child)
+          } else checkPatterns(child)
+        }
+      }
+      checkPatterns(request.tools)
+
       const system = request.messages.find(message => message.role === 'system')!.content
       assert.equal(system.split('【视频口播与音频】').length, 2)
       assert.match(system, /把已录好的旁白加到已有画面时，应本地合成，不能因提到口播就发起生成或报价/)

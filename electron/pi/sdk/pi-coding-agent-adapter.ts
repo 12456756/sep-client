@@ -261,7 +261,8 @@ function videoToolDefinitions(config: PiAgentSessionConfig, names: readonly Vide
   const parameters = Type.Object({
     durationSeconds: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     aspectRatio: Type.Optional(Type.String({ pattern: '^[1-9]\\d*:[1-9]\\d*$', maxLength: 32 })),
-    resolution: Type.Optional(Type.String({ pattern: '^(?![a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/)[^\\u0000-\\u001F\\u007F]+$', minLength: 1, maxLength: 128 })),
+    // URL rejection stays in videoRequestedSpecSchema's local refinement.
+    resolution: Type.Optional(Type.String({ pattern: '^[^\\u0000-\\u001F\\u007F]+$', minLength: 1, maxLength: 128 })),
     width: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     height: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
     frameRate: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: Number.MAX_SAFE_INTEGER })), audio: Type.Optional(Type.Boolean()),

@@ -97,6 +97,16 @@ function value(result: Awaited<ReturnType<Awaited<ReturnType<typeof sdk>>['execu
 }
 
 describe('video tools through the mocked Pi SDK extension API', () => {
+  it('rejects resolution URLs locally for legacy parameters and requestedSpec', async () => {
+    for (const field of ['parameters', 'requestedSpec']) {
+      const runtime = await sdk()
+      const result = await runtime.execute('video_generate', { creativeBrief: 'demo', localAssetIds: [],
+        [field]: { durationSeconds: 5, resolution: 'https://example.com/video' } })
+      assert.match(value(result), /resolution/)
+      assert.equal(runtime.calls.length, 0)
+    }
+  })
+
   it('advertises video-to-video only when authorized and forwards ordered video IDs without exposing upload credentials', async () => {
     const sent: unknown[] = []
     const runtime = videoRuntimeSchema.parse(sepVideoToVideoRuntimeFixture())
