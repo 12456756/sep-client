@@ -8,6 +8,9 @@ import * as arrangementPlan from '../domain/arrangement-plan'
 import * as attachmentContracts from '../../src/shared/attachment-contracts'
 import * as knowledgeSelection from '../../src/shared/knowledge-selection'
 import * as arrangementFeedback from '../../src/shared/arrangement-feedback'
+import { scheduledFollowupSchema } from '../../src/shared/scheduled-output-requirements'
+import { workDiagnosticRequest } from '../domain/arrangement-diagnostic'
+import { AppError } from '../errors/app-error'
 import { INVOKE_CHANNELS } from './channels'
 
 interface TestRoute {
@@ -22,10 +25,14 @@ function settingsRoute(): TestRoute {
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const imports: Record<string, unknown> = {
     zod: { z }, '../channels': { INVOKE_CHANNELS },
+    electron: { dialog: {} },
+    '../../domain/arrangement-diagnostic': { workDiagnosticRequest },
     '../../domain/arrangement-plan': arrangementPlan,
+    '../../errors/app-error': { AppError },
     '../../../src/shared/attachment-contracts': attachmentContracts,
     '../../../src/shared/knowledge-selection': knowledgeSelection,
     '../../../src/shared/arrangement-feedback': arrangementFeedback,
+    '../../../src/shared/scheduled-output-requirements': { scheduledFollowupSchema },
     '../router': {
       NO_INPUT: z.undefined(),
       route: (channel: string, schema: z.ZodType, handle: TestRoute['handle']) => ({ channel, schema, handle }),

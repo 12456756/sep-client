@@ -140,6 +140,7 @@ export interface ClientTask {
   /** A connector-owned, read-only desktop conversation. IDs here are not credentials. */
   wechatOrigin?: { bindingId: string; modelId: string }
   scheduledOrigin?: import('./scheduled-tasks').ScheduledOrigin
+  scheduledFollowup?: import('./scheduled-output-requirements').ScheduledFollowup
   scheduledAdmission?: { runId: string; admittedAt: number }
   stateRevision?: number
   queuedAt?: number | null

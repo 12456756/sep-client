@@ -22,6 +22,7 @@ import { parseScheduledAssessment } from '../domain/scheduled-assessment'
 import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
 import { ownsScheduledDefinition } from '../../src/shared/scheduled-creation'
 import { manualExecutionConfigRestriction, manualRetryRestriction, scheduledRetryMessages, terminalScheduledRuns } from '../../src/shared/scheduled-task-state'
+import { applyScheduledOutputRequirementsSchema, supportsScheduledOutputRequirement, type ApplyScheduledOutputRequirements, type ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
 
 const log = logger.child('scheduled-tasks')
 const planningTimeoutMs = 150_000
@@ -30,6 +31,22 @@ type SelectOutputDirectory = (path: string) => Promise<string | null>
 type CreationReference = { id: string; revision: number; guard?: () => void }
 type ReportCorrection = (attempt: 1 | 2) => void
 type CreationDeliveryReference = CreationReference & { wechatGoal?: string; onCorrection?: ReportCorrection }
+
+function requirementMatchesPlan(rule: NonNullable<ScheduledDefinition['outputRequirements']>[number], plan: ScheduledDefinition['plan']): boolean {
+  if (!plan) return false
+  const nodes = plan.kind === 'arrangement' ? plan.nodes : [{ id: 'employee-work', deliverables: plan.deliverables }]
+  const file = nodes.find(node => node.id === rule.nodeId)?.deliverables?.find(item => item.id === rule.deliverableId)
+  return !!file && !file.contentPolicy && (!file.artifact || file.artifact.source === 'workspace') &&
+    supportsScheduledOutputRequirement(rule.kind, file.format)
+}
+
+function retainOutputRequirements(item: ScheduledDefinition, plan: ScheduledDefinition['plan']): void {
+  if (!item.outputRequirements?.length) return
+  const retained = item.outputRequirements.filter(rule => requirementMatchesPlan(rule, plan))
+  if (retained.length === item.outputRequirements.length) return
+  item.outputRequirements = retained
+  item.outputRequirementsRevision = (item.outputRequirementsRevision ?? 0) + 1
+}
 
 function assertConnectorAuthorization(goal: string, plan: NonNullable<ScheduledDefinition['plan']>, catalog: ScheduledConnectorCatalog): void {
   const missing = missingScheduledConnectors(goal, plan, catalog)
@@ -54,6 +71,7 @@ function assertWechatFileMatch(plan: NonNullable<ScheduledDefinition['plan']>, f
 
 export interface ScheduledServiceOptions {
   source?: ScheduledWorkSource
+  conversationFollowup?(taskId: string): Promise<ScheduledFollowup | undefined>
   repository: ScheduledRepository
   scope: { currentScope(): TaskOwnerScope | null }
   employee(subscriptionId: string, modelId: string): Promise<unknown>
@@ -79,6 +97,48 @@ export class ScheduledTaskService {
     this.now = options.now ?? Date.now
     this.dispatcher = new ScheduledDispatcher(options.repository, options.runner, this.now, () => this.options.scope.currentScope())
     this.timer = new ScheduledTimer(() => this.scan(), () => this.deadlines(), this.now)
+  }
+  async followupSource(taskId: string): Promise<ScheduledFollowup> {
+    const scope = this.scope(), generation = this.generation
+    const data = await this.options.repository.read(scope)
+    this.assertScope(scope, generation)
+    const run = data.occurrences.find(item => item.taskId === taskId && item.status === 'completed')
+    if (!run) throw new AppError('NOT_FOUND', { message: '未找到已完成的定时执行。' })
+    return { taskId: run.taskId, definitionId: run.definitionId, occurrenceId: run.id }
+  }
+
+  async applyOutputRequirements(raw: ApplyScheduledOutputRequirements): Promise<ScheduledDefinition> {
+    const { conversationTaskId, expectedRevision, expectedRequirementsRevision, requirements } = applyScheduledOutputRequirementsSchema.parse(raw)
+    const scope = this.scope(), generation = this.generation
+    const source = await this.options.conversationFollowup?.(conversationTaskId)
+    this.assertScope(scope, generation)
+    if (!source) throw new AppError('NOT_FOUND', { message: '该对话没有关联的定时执行。' })
+    return this.options.repository.update(scope, data => {
+      this.assertScope(scope, generation)
+      const run = data.occurrences.find(item => item.id === source.occurrenceId && item.definitionId === source.definitionId
+        && item.taskId === source.taskId && item.status === 'completed')
+      if (!run) throw new AppError('NOT_FOUND', { message: '未找到本次定时执行。' })
+      const definition = this.definition(data, source.definitionId, expectedRevision)
+      if ((definition.outputRequirementsRevision ?? 0) !== expectedRequirementsRevision) {
+        throw new AppError('CONFLICT', { message: '产出要求已变化，请刷新后确认。' })
+      }
+      const plan = definition.plan
+      if (!plan || definition.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: '当前定时任务没有可更新的产出计划。' })
+      const keys = new Set<string>()
+      for (const requirement of requirements) {
+        if (!requirementMatchesPlan(requirement, plan)) {
+          throw new AppError('INVALID_ARGUMENT', { message: '核对要求必须对应当前计划中受支持的交付物。' })
+        }
+        const key = JSON.stringify([requirement.nodeId, requirement.deliverableId, requirement.kind,
+          requirement.kind === 'xlsx-header' ? requirement.sheet ?? '' : '', requirement.value])
+        if (keys.has(key)) throw new AppError('INVALID_ARGUMENT', { message: '请删除重复的核对要求。' })
+        keys.add(key)
+      }
+      definition.outputRequirements = structuredClone(requirements)
+      definition.outputRequirementsRevision = expectedRequirementsRevision + 1
+      definition.updatedAt = this.now()
+      return definition
+    })
   }
   private scope(): TaskOwnerScope {
     const scope = this.options.scope.currentScope()
@@ -264,6 +324,7 @@ export class ScheduledTaskService {
         const item = this.definition(data, id, revision)
         this.assertCreationAccess(data, id, creation)
         if (item.enabled) throw new AppError('INVALID_STATE')
+        retainOutputRequirements(item, plan)
         Object.assign(item, { plan, planInputKey: planInputKey(item.input), revision: item.revision + 1, updatedAt: this.now() })
         return item
       })
@@ -513,6 +574,7 @@ export class ScheduledTaskService {
         const wechatIntent = confirmedWechatIntent(input.goal, plan)
         if (wechatIntent) item.wechatIntent = wechatIntent
         else delete item.wechatIntent
+        retainOutputRequirements(item, plan)
         Object.assign(item, { plan, planInputKey: planInputKey(input) })
       }
       Object.assign(item, { input, revision: item.revision + 1, updatedAt: this.now() })
@@ -605,10 +667,12 @@ export class ScheduledTaskService {
       if (this.timer.state !== 'running') throw new AppError('INVALID_STATE', { message: scheduledRetryMessages.schedulerStopped })
       const now = this.now()
       const referenceAt = usesCurrentDefinition ? now : source.manualRetry?.referenceAt
+      const outputRequirements = usesCurrentDefinition ? definition.outputRequirements : source.outputRequirements
       data.occurrences.push({ id, taskId: randomUUID(), definitionId: source.definitionId, revision: usesCurrentDefinition ? definition.revision : source.revision,
         scheduledAt: usesCurrentDefinition ? definition.input.scheduledAt : source.scheduledAt,
         input: structuredClone(usesCurrentDefinition ? definition.input : source.input),
         plan: structuredClone(usesCurrentDefinition ? definition.plan! : source.plan),
+        ...(outputRequirements ? { outputRequirements: structuredClone(outputRequirements) } : {}),
         ...((usesCurrentDefinition ? definition.nativeScriptPolicy : source.nativeScriptPolicy) ? { nativeScriptPolicy: usesCurrentDefinition ? definition.nativeScriptPolicy : source.nativeScriptPolicy } : {}),
         connectorRevision: usesCurrentDefinition ? definition.connectorRevision ?? null : source.connectorRevision ?? null,
         ...((usesCurrentDefinition ? definition.connectorCatalog : source.connectorCatalog) ? { connectorCatalog: structuredClone(usesCurrentDefinition ? definition.connectorCatalog! : source.connectorCatalog!) } : {}),
@@ -680,6 +744,7 @@ export class ScheduledTaskService {
             }
             data.occurrences.push({ id: missedId, definitionId: item.id, revision: item.revision, scheduledAt: missedAt, taskId: randomUUID(),
               input: structuredClone(item.input), plan: structuredClone(item.plan), status: 'missed', firstEligibleAt: this.now(),
+              ...(item.outputRequirements ? { outputRequirements: structuredClone(item.outputRequirements) } : {}),
               startDeadline: Math.min(this.now() + 3600000, missedAt + 86400000), startedAt: null, finishedAt: this.now(), nextRetryAt: null,
               error: missedIssue,
               attempts: [], stopReason: null })
@@ -696,6 +761,7 @@ export class ScheduledTaskService {
             } })
             const run: ScheduledOccurrence = { id, definitionId: item.id, revision: item.revision, scheduledAt, taskId: randomUUID(),
               input: structuredClone(item.input), plan: structuredClone(item.plan), status: missed ? 'missed' : 'pending',
+              ...(item.outputRequirements ? { outputRequirements: structuredClone(item.outputRequirements) } : {}),
               ...(!missed && item.nativeScriptPolicy ? { nativeScriptPolicy: item.nativeScriptPolicy } : {}),
               connectorRevision: item.connectorRevision ?? null,
               ...(item.connectorCatalog ? { connectorCatalog: structuredClone(item.connectorCatalog) } : {}),

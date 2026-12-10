@@ -120,6 +120,18 @@ export function ScheduledTaskDetail({ definition, workspace, model, onDelete }: 
         {definition.input.actions?.length ? <section className="ent-sch-card"><h3>已停用的旧版发送配置</h3><ol className="ent-sch-attempts">{definition.input.actions.map((action, index) => <li key={index}>
           <strong>{action.targetType === 'person' ? '成员' : '群会话'} · <code className="ent-sch-path">{action.targetId}</code></strong><p className="ent-sch-instruction">{action.body}</p>
         </li>)}</ol></section> : null}
+        {!!definition.outputRequirements?.length && <section className="ent-sch-card" aria-label="已保存的产出核对要求">
+          <h3>已保存的产出核对要求</h3>
+          <ul className="ent-sch-attempts">{definition.outputRequirements.map(rule => {
+            const plan = definition.plan
+            const files = plan?.kind === 'arrangement' ? plan.nodes.find(node => node.id === rule.nodeId)?.deliverables : plan?.deliverables
+            const name = files?.find(file => file.id === rule.deliverableId)?.name ?? rule.deliverableId
+            const requirement = rule.kind === 'text-contains' ? `包含文字「${rule.value}」`
+              : rule.kind === 'xlsx-sheet' ? `包含工作表「${rule.value}」`
+              : `${rule.sheet ? `工作表「${rule.sheet}」` : '第一张可见工作表'}包含列名「${rule.value}」`
+            return <li key={JSON.stringify(rule)}><strong>{name}</strong><small>{requirement}</small></li>
+          })}</ul>
+        </section>}
         {definition.plan ? <Plan plan={definition.plan} /> : !creation && !local && <section className="ent-sch-card"><h3>工作计划尚未生成</h3><p>{general ? '根据工作目标生成执行指令和文件交付要求。此步骤只做规划。' : '将根据员工职责和工作目标生成执行指令及文件交付要求。此步骤只做规划。'}</p>{!definition.deleted ? <button type="button" className="ent-btn primary" disabled={Boolean(editReason)} title={editReason} onClick={() => void model.plan(definition)}>{operation === 'plan' ? '正在生成…' : '生成工作计划'}</button> : null}</section>}
         {!creation && definition.deleted && <p className="ent-sch-help">该任务已删除，配置和执行记录仅供查阅。</p>}
         {!creation && (active ? <p className="ent-sch-help">请先处理或停止当前执行，再修改或删除配置。暂停后续调度不会停止已经生成的执行。</p> : !recurring && seenTime ? <p className="ent-sch-help">这个时间点已经执行过。再次安排请编辑原任务，选择未来时间并重新启用。</p> : !recurring && definition.input.scheduledAt <= Date.now() && !definition.enabled ? <p className="ent-sch-help">原执行时间已过，请编辑为未来时间后启用。</p> : null)}

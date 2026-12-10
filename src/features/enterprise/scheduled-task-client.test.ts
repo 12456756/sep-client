@@ -62,6 +62,19 @@ test('refresh retains deletion markers and cannot downgrade a known definition r
   assert.deepEqual(client.getSnapshot().data?.definitions, [deleted])
 })
 
+test('refresh merges schedule and requirements revisions independently, including clearing all requirements', async () => {
+  const rule = { nodeId: 'employee-work', deliverableId: 'report', kind: 'text-contains' as const, value: 'Summary' }
+  let incoming: ScheduledDefinition = { ...definition, outputRequirements: [rule], outputRequirementsRevision: 1 }
+  const client = new ScheduledTaskClient(async () => ({ success: true, data: { ...snapshot, definitions: [incoming] } }))
+  await client.refresh()
+  incoming = { ...definition, revision: 2, enabled: true }
+  await client.refresh()
+  assert.deepEqual(client.getSnapshot().data?.definitions, [{ ...incoming, outputRequirements: [rule], outputRequirementsRevision: 1 }])
+  client.acceptDefinition({ ...definition, outputRequirements: [], outputRequirementsRevision: 2 })
+  await client.refresh()
+  assert.deepEqual(client.getSnapshot().data?.definitions, [{ ...incoming, outputRequirements: [], outputRequirementsRevision: 2 }])
+})
+
 test('a late list response cannot discard a definition accepted after that read began', async () => {
   let finish!: (value: { success: true; data: ScheduledSnapshot }) => void
   let reads = 0

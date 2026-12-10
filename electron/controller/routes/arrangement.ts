@@ -8,6 +8,7 @@ import { NO_INPUT, route } from '../router'
 import { arrangementNodeWorkContractSchema, type ArrangementDraft } from '../../domain/arrangement-plan'
 import { attachmentImportLimits, draftAttachmentCandidateSchema, nodeInputRefSchema } from '../../../src/shared/attachment-contracts'
 import { knowledgeSelectionSchema } from '../../../src/shared/knowledge-selection'
+import { scheduledFollowupSchema } from '../../../src/shared/scheduled-output-requirements'
 
 const draftId = z.string().min(1)
 const taskId = z.string().min(1)
@@ -204,8 +205,13 @@ export const arrangementRoutes = [
     success: true,
     ...(await ctx.arrangements.confirmDraft(input.draftId, input.expectedRevision, input.idempotencyKey)),
   })),
-  route(INVOKE_CHANNELS.ARRANGE_CONFIRM_AND_START, confirmInput.extend({ fullFileAccess: z.literal(true).optional(), approveConversationFullFileAccess: z.literal(true).optional() }), async (ctx, input) => {
-    const result = await ctx.arrangements.confirmAndStart(input.draftId, input.expectedRevision, input.idempotencyKey, input.fullFileAccess, input.approveConversationFullFileAccess)
+  route(INVOKE_CHANNELS.ARRANGE_CONFIRM_AND_START, confirmInput.extend({
+    fullFileAccess: z.literal(true).optional(),
+    approveConversationFullFileAccess: z.literal(true).optional(),
+    scheduledSourceTaskId: scheduledFollowupSchema.shape.taskId.optional(),
+  }), async (ctx, input) => {
+    const result = await ctx.arrangements.confirmAndStart(input.draftId, input.expectedRevision, input.idempotencyKey,
+      input.fullFileAccess, input.approveConversationFullFileAccess, input.scheduledSourceTaskId)
     return { success: true, ...result, task: await ctx.tasks.get(result.plan.id) }
   }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.ARRANGE_PLAN_DRAFT, planInput, async (ctx, input) => ({

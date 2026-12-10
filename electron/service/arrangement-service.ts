@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { AuthApiError, type Subscription } from '../common/platform/platform-api'
 import { AuthenticationRequiredError } from '../common/platform/authentication-required-error'
 import type { ArrangementDraftStorePort } from '../data/arrangement-draft-store'
+import type { TaskOwnerScope } from '../data/scope-path'
 import type { WorkPlanStorePort } from '../data/work-plan-store'
 import type { TaskMetadataStore } from '../data/task-metadata-store'
 import type { TaskManager } from '../runtime/task-manager'
@@ -51,6 +52,9 @@ import type { ArrangementProgressStorePort } from '../data/arrangement-progress-
 import { WriteChain } from '../data/write-chain'
 import { listArrangementOutputFiles } from '../data/arrangement-output-files'
 import type { ArrangementDiscussionExecution } from '../domain/arrangement-discussion-context'
+import type { ScheduledFollowup } from '../../src/shared/scheduled-output-requirements'
+
+type StartedArrangement = { plan: WorkPlan; execution: { id: string; status: 'queued' | 'running' } }
 
 export interface ArrangementServiceDependencies {
   scope: ScopeSource
@@ -59,6 +63,7 @@ export interface ArrangementServiceDependencies {
   workPlans: WorkPlanStorePort
   taskMetadata: TaskMetadataStore
   taskManager: TaskManager
+  scheduledFollowupSource?(taskId: string): Promise<ScheduledFollowup>
   creationGate?: TaskCreationGate
   execution: () => Promise<TaskExecutionPort>
   planner?: ArrangementPlannerPort
@@ -127,6 +132,7 @@ interface AuthorizedCandidateRecheck {
 export class ArrangementService {
   private readonly creationGate: TaskCreationGate
   private readonly confirmationFlights = new Map<string, Promise<{ plan: WorkPlan; execution: null }>>()
+  private readonly followupFlights = new Map<string, Promise<StartedArrangement>>()
   private generation = 0
   private readonly progress = new Map<string, PlanningProgressSnapshot>()
   private readonly planningOwners = new Map<string, { scope: { memberId: string; enterpriseId: string }; generation: number; draftId: string }>()
@@ -1243,22 +1249,29 @@ export class ArrangementService {
     }
   }
 
-  async confirmDraft(draftId: string, expectedRevision: number, idempotencyKey: string, approveConversationFullFileAccess?: true): Promise<{ plan: WorkPlan; execution: null }> {
+  async confirmDraft(draftId: string, expectedRevision: number, idempotencyKey: string, approveConversationFullFileAccess?: true, followup?: ScheduledFollowup): Promise<{ plan: WorkPlan; execution: null }> {
     const flightKey = `${draftId}:${expectedRevision}`
     const active = this.confirmationFlights.get(flightKey)
     if (active) return active
-    const flight = this.confirmDraftOnce(draftId, expectedRevision, idempotencyKey, approveConversationFullFileAccess)
+    const flight = this.confirmDraftOnce(draftId, expectedRevision, idempotencyKey, approveConversationFullFileAccess, followup)
     this.confirmationFlights.set(flightKey, flight)
     try { return await flight }
     finally { if (this.confirmationFlights.get(flightKey) === flight) this.confirmationFlights.delete(flightKey) }
   }
 
-  private async confirmDraftOnce(draftId: string, expectedRevision: number, idempotencyKey: string, approveConversationFullFileAccess?: true): Promise<{ plan: WorkPlan; execution: null }> {
+  private async confirmDraftOnce(draftId: string, expectedRevision: number, idempotencyKey: string, approveConversationFullFileAccess?: true, followup?: ScheduledFollowup): Promise<{ plan: WorkPlan; execution: null }> {
     const scope = requireScope(this.deps.scope)
     const draft = await this.getDraft(draftId)
+    if (followup && (draft.mode !== 'conversation' || draft.permissions.preset !== 'workspace-edit' || draft.workspace.path)) {
+      throw new AppError('INVALID_STATE', { message: '请在新会话的独立工作目录中继续处理产物。' })
+    }
     if (draft.confirmedWorkPlanId) {
       const existing = await this.deps.workPlans.get(scope, draft.confirmedWorkPlanId)
-      if (existing) return { plan: existing, execution: null }
+      if (existing) {
+        const task = followup ? await this.deps.taskManager.getTask(existing.id) : undefined
+        if (followup && task?.scheduledFollowup?.taskId !== followup.taskId) throw new AppError('INVALID_STATE')
+        return { plan: existing, execution: null }
+      }
     }
     if (draft.revision !== expectedRevision) throw new AppError('DRAFT_REVISION_CONFLICT')
     const preflight = await this.preflightDraft(draftId, expectedRevision)
@@ -1280,7 +1293,9 @@ export class ArrangementService {
       const taskId = confirmation?.taskId ?? randomUUID()
       if (!confirmation) await this.deps.confirmations?.save(scope, { draftId, revision: expectedRevision, taskId, idempotencyKey, state: 'preparing' })
       const existingTask = confirmation ? await this.deps.taskManager.getTask(taskId) : null
-      const task = existingTask ?? await this.deps.taskManager.createTask(draft.title || draft.goal, draft.goal, draft.workspace.path ?? undefined, primarySubscription, taskId)
+      if (existingTask && followup && existingTask.scheduledFollowup?.taskId !== followup.taskId) throw new AppError('INVALID_STATE')
+      const task = existingTask ?? await this.deps.taskManager.createTask(draft.title || draft.goal, draft.goal, draft.workspace.path ?? undefined,
+        primarySubscription, followup ? { id: taskId, followup } : taskId)
       lease.taskCreated(task.id)
       const inputSnapshot = draft.attachmentCandidates?.length && this.deps.attachments
         ? await this.deps.attachments.freezeDraft(draft.id, task.id, draft.attachmentCandidates.map(item => item.attachment))
@@ -1332,8 +1347,50 @@ export class ArrangementService {
     }
   }
 
-  async confirmAndStart(draftId: string, expectedRevision: number, idempotencyKey: string, fullFileAccess?: boolean, approveConversationFullFileAccess?: true): Promise<{ plan: WorkPlan; execution: { id: string; status: 'queued' | 'running' } }> {
-    const confirmed = await this.confirmDraft(draftId, expectedRevision, idempotencyKey, approveConversationFullFileAccess)
+  async confirmAndStart(draftId: string, expectedRevision: number, idempotencyKey: string, fullFileAccess?: boolean,
+    approveConversationFullFileAccess?: true, scheduledSourceTaskId?: string): Promise<StartedArrangement> {
+    if (!scheduledSourceTaskId) return this.startConfirmedDraft(draftId, expectedRevision, idempotencyKey, fullFileAccess, approveConversationFullFileAccess)
+    if (fullFileAccess || approveConversationFullFileAccess) throw new AppError('INVALID_ARGUMENT')
+    const scope = requireScope(this.deps.scope)
+    const key = JSON.stringify([scope.enterpriseId, scope.memberId, scheduledSourceTaskId])
+    const active = this.followupFlights.get(key)
+    if (active) return active
+    const flight = this.startScheduledFollowup(scope, scheduledSourceTaskId, draftId, expectedRevision, idempotencyKey)
+    this.followupFlights.set(key, flight)
+    try { return await flight } finally { this.followupFlights.delete(key) }
+  }
+
+  private async startScheduledFollowup(scope: TaskOwnerScope, sourceTaskId: string, draftId: string, expectedRevision: number,
+    idempotencyKey: string): Promise<StartedArrangement> {
+    const generation = this.generation
+    const checkScope = () => {
+      const current = requireScope(this.deps.scope)
+      if (generation !== this.generation || current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) {
+        throw new AppError('AUTH_REQUIRED')
+      }
+    }
+    const source = await this.deps.scheduledFollowupSource?.(sourceTaskId)
+    checkScope()
+    if (!source) throw new AppError('NOT_FOUND', { message: '未找到已完成的定时执行。' })
+    const tasks = await this.deps.taskManager.getAllTasks()
+    for (const task of tasks) {
+      if (task.scheduledFollowup?.taskId !== sourceTaskId) continue
+      const plan = await this.deps.workPlans.get(scope, task.id)
+      checkScope()
+      if (plan?.mode !== 'conversation') continue
+      const confirmed = await this.deps.drafts.get(scope, plan.sourceDraftId)
+      checkScope()
+      if (!confirmed || confirmed.confirmedWorkPlanId !== task.id) continue
+      if (task.status === TaskStatus.PENDING && !task.activeRunId && !task.executionHealth) this.deps.conversationQueue?.scheduleInitial(task.id)
+      return { plan, execution: { id: task.id, status: task.activeRunId ? 'running' : 'queued' } }
+    }
+    checkScope()
+    return this.startConfirmedDraft(draftId, expectedRevision, idempotencyKey, undefined, undefined, source)
+  }
+
+  private async startConfirmedDraft(draftId: string, expectedRevision: number, idempotencyKey: string, fullFileAccess?: boolean,
+    approveConversationFullFileAccess?: true, followup?: ScheduledFollowup): Promise<StartedArrangement> {
+    const confirmed = await this.confirmDraft(draftId, expectedRevision, idempotencyKey, approveConversationFullFileAccess, followup)
     const task = await this.deps.taskManager.getTask(confirmed.plan.id)
     if (!task) throw new AppError('NOT_FOUND')
     if (task.status === TaskStatus.PENDING && task.activeRunId === null) {

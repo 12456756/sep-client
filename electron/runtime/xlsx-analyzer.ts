@@ -297,3 +297,31 @@ export async function queryXlsx(bytes: Uint8Array, query: XlsxQuery): Promise<Xl
   if (size(result) > XLSX_RESULT_BYTES) fail('XLSX_BUDGET_EXCEEDED')
   return result
 }
+
+export async function readXlsxHeadings(bytes: Uint8Array, requestedSheets: readonly (string | undefined)[]) {
+  if (!bytes.length || bytes.length > ATTACHMENT_DOCUMENT_PARSE_MAX_BYTES) fail('XLSX_BUDGET_EXCEEDED')
+  const { workbook } = await loadXlsxWorkbook(boundedArchive(bytes), { ignoreNodes: ['drawing', 'conditionalFormatting', 'extLst', 'mergeCells'] })
+  const sheets = workbook.worksheets.filter(sheet => sheet.state === 'visible')
+  const firstSheet = sheets[0]?.name
+  const requested = new Set(requestedSheets.map(name => name ?? firstSheet))
+  const headings = new Map<string, Set<string>>()
+  let scanned = 0
+  for (const sheet of sheets) {
+    if (!requested.has(sheet.name)) continue
+    const values = new Set<string>()
+    let hasHeadingRow = false
+    sheet.eachRow(row => {
+      if (hasHeadingRow || row.hidden) return
+      row.eachCell((cell, column) => {
+        if (sheet.getColumn(column).hidden) return
+        if (++scanned > MAX_SCAN) fail('XLSX_BUDGET_EXCEEDED')
+        const result = readCell(cell)
+        if (result.state === 'blank') return
+        hasHeadingRow = true
+        if (result.state === 'value') values.add(String(result.value).trim())
+      })
+    })
+    headings.set(sheet.name, values)
+  }
+  return { firstSheet, visibleSheets: new Set(sheets.map(sheet => sheet.name)), headings }
+}

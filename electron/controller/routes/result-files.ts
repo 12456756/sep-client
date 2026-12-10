@@ -36,7 +36,7 @@ export const resultFileRoutes = [
       }
       case 'attach': {
         const data = await ctx.resultFiles.withFile(input.file, async (file, scope, assert) => {
-          const session = await ctx.attachments.attachResultFile(scope, input.sessionId, file.path, file.name)
+          const session = await ctx.attachments.attachResultFile(scope, input.sessionId, file.path, file.name, file.expected)
           assert()
           return session
         })

@@ -1,5 +1,5 @@
 import { ArrowDown, Brain, CheckCircle2, ChevronDown, ChevronRight, FileOutput, LoaderCircle, RotateCcw, StopCircle, Wrench, XCircle } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SiliconEmployee, WorkItem } from '../../../features/enterprise/types'
 import { buildArrangementTranscript, type NodeTranscript, type TranscriptEntry } from '../../../features/enterprise/arrangement-transcript'
 import { useArrangementTranscript } from '../../../features/enterprise/use-arrangement-transcript'
@@ -18,6 +18,8 @@ interface Props {
   onResults: () => void
   scheduledStatus?: string
   onScheduledHistory?: () => void
+  scheduledActions?: ReactNode
+  embedded?: boolean
   onExportDiagnostic?: ElectronAPI['exportWorkDiagnostic']
 }
 
@@ -28,7 +30,7 @@ export function ArrangementTranscript(props: Props) {
     onExportDiagnostic={window.electronAPI?.exportWorkDiagnostic} loading={transcript.loading} error={transcript.error} onReload={transcript.reload} />
 }
 
-export function ArrangementTranscriptView({ work, employees, nodes, loading = false, error = null, onReload, onStop, onResults, scheduledStatus, onScheduledHistory, onExportDiagnostic, busy }: Omit<Props, 'scopeKey'> & {
+export function ArrangementTranscriptView({ work, employees, nodes, loading = false, error = null, onReload, onStop, onResults, scheduledStatus, onScheduledHistory, scheduledActions, embedded = false, onExportDiagnostic, busy }: Omit<Props, 'scopeKey'> & {
   nodes: NodeTranscript[]; loading?: boolean; error?: string | null; onReload?: () => void
 }) {
   const body = useRef<HTMLDivElement>(null)
@@ -36,14 +38,15 @@ export function ArrangementTranscriptView({ work, employees, nodes, loading = fa
   const [hasNewContent, setHasNewContent] = useState(false)
   const active = nodes.filter(node => node.step.state === 'running' || node.step.state === 'waiting-user')
   useEffect(() => {
+    if (embedded) return
     if (follow.current && body.current) body.current.scrollTop = body.current.scrollHeight
     else setHasNewContent(true)
-  }, [nodes])
+  }, [embedded, nodes])
   const jump = (nodeId: string) => {
     follow.current = false
     body.current?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }
-  return <section className="ent-arrangement-transcript" aria-label="编排执行过程">
+  return <section className={`ent-arrangement-transcript${embedded ? ' embedded' : ''}`} aria-label="编排执行过程">
     <div className="ent-transcript-toolbar">
       <div className="ent-transcript-running" aria-label="正在执行的节点">
         {work.scheduledOrigin && !work.isActive ? <span>{scheduledStatus ?? '正在核对执行结果'}</span>
@@ -52,9 +55,10 @@ export function ArrangementTranscriptView({ work, employees, nodes, loading = fa
           : <span>{scheduledStatus ?? (work.status === 'completed' ? '全部工作已完成' : work.status === 'paused' ? '工作已终止' : work.status === 'failed' ? '工作已中断' : work.isActive ? '正在完成本次执行' : '等待执行')}</span>}
       </div>
       {onScheduledHistory && !work.isActive && <button type="button" className="ent-btn sm ghost" onClick={onScheduledHistory}>查看执行记录</button>}
+      {scheduledActions}
       {work.isActive ? <button type="button" className="ent-btn sm ghost" disabled={busy} onClick={() => { void onStop(work.id, '用户终止了这项工作') }}><StopCircle size={14} aria-hidden />终止</button> : null}
     </div>
-    <div className="ent-transcript-body" ref={body} onScroll={() => {
+    <div className="ent-transcript-body" ref={body} onScroll={embedded ? undefined : () => {
       const el = body.current
       if (!el) return
       follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
@@ -70,7 +74,7 @@ export function ArrangementTranscriptView({ work, employees, nodes, loading = fa
         {!nodes.length && !loading ? <p className="ent-hint">尚未生成执行节点。</p> : null}
       </div>
     </div>
-    {hasNewContent ? <button type="button" className="ent-btn sm ent-transcript-latest" onClick={() => {
+    {!embedded && hasNewContent ? <button type="button" className="ent-btn sm ent-transcript-latest" onClick={() => {
       follow.current = true; setHasNewContent(false)
       if (body.current) body.current.scrollTop = body.current.scrollHeight
     }}><ArrowDown size={14} aria-hidden />回到最新</button> : null}

@@ -6,6 +6,7 @@ import * as ts from 'typescript'
 import { z } from 'zod'
 import { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema } from '../../src/shared/scheduled-tasks'
 import { CREATE_SCHEDULED_TASK_TOOL, scheduledCreationRequestSchema } from '../../src/shared/scheduled-creation'
+import { applyScheduledOutputRequirementsSchema } from '../../src/shared/scheduled-output-requirements'
 import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS, type ScheduleManagementToolName } from '../../src/shared/scheduled-management'
 import { conversationScheduleManagementTools } from '../pi/sdk/pi-conversation-schedule'
 import { INVOKE_CHANNELS } from './channels'
@@ -18,14 +19,15 @@ const dependencies: Record<string, unknown> = {
   electron: { dialog: {} },
   zod: { z }, '../../../src/shared/scheduled-tasks': { scheduleInputSchema, scheduleTimeRequestSchema, createWorkScheduleSchema, editWorkScheduleSchema }, '../channels': { INVOKE_CHANNELS },
   '../../../src/shared/scheduled-creation': { scheduledCreationRequestSchema },
-  '../router': { NO_INPUT: z.undefined(), route: (channel: string, schema: z.ZodType, handle: Route['handle']) => ({ channel, schema, handle }) },
+  '../../../src/shared/scheduled-output-requirements': { applyScheduledOutputRequirementsSchema },
+  '../router': { NO_INPUT: z.undefined(), route: (channel: string, schema: z.ZodType, handle: Route['handle'], options?: object) => ({ channel, schema, handle, ...options }) },
 }
 const loaded = { exports: {} as { scheduledRoutes?: Route[] } }
 compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => { assert.ok(Object.hasOwn(dependencies, id)); return dependencies[id] }, loaded.exports, loaded)
 const routes = loaded.exports.scheduledRoutes!
 const entry = (channel: string) => { const result = routes.find(item => item.channel === channel); assert.ok(result); return result }
 
-test('schedule routes map to registered conversation operations except renderer-only retry', () => {
+test('schedule routes map to registered conversation operations except renderer-only actions', () => {
   const tools = {
     SCHEDULE_WORK_SOURCE: 'get_schedule_work_source', SCHEDULE_CREATE_FROM_WORK: 'create_scheduled_task_from_work',
     SCHEDULE_EDIT_FROM_WORK: 'edit_scheduled_task_from_work', SCHEDULE_SUBMIT_CREATION: CREATE_SCHEDULED_TASK_TOOL,
@@ -35,13 +37,36 @@ test('schedule routes map to registered conversation operations except renderer-
     SCHEDULE_CONFIRM: 'enable_scheduled_task', SCHEDULE_PAUSE: 'pause_scheduled_task', SCHEDULE_DELETE: 'delete_scheduled_task',
     SCHEDULE_CHECK: 'resume_scheduled_run',
     SCHEDULE_CANCEL: 'cancel_scheduled_run', SCHEDULE_RESUME_SCHEDULER: 'resume_scheduled_scheduler',
-  } satisfies Record<Exclude<Extract<keyof typeof INVOKE_CHANNELS, `SCHEDULE_${string}`>, 'SCHEDULE_RETRY_FAILED'>, ScheduleManagementToolName | typeof CREATE_SCHEDULED_TASK_TOOL>
-  assert.deepEqual(new Set(routes.map(route => route.channel)), new Set([INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED, ...Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])]))
+  } satisfies Record<Exclude<Extract<keyof typeof INVOKE_CHANNELS, `SCHEDULE_${string}`>, 'SCHEDULE_RETRY_FAILED' | 'SCHEDULE_APPLY_OUTPUT_REQUIREMENTS'>, ScheduleManagementToolName | typeof CREATE_SCHEDULED_TASK_TOOL>
+  assert.deepEqual(new Set(routes.map(route => route.channel)), new Set([INVOKE_CHANNELS.SCHEDULE_RETRY_FAILED,
+    INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS, ...Object.keys(tools).map(key => INVOKE_CHANNELS[key as keyof typeof tools])]))
   const manage = async () => ({ status: 'ok' as const, data: null })
   const registered = conversationScheduleManagementTools(manage).map(tool => tool.name)
   assert.equal(registered.length, SCHEDULE_MANAGEMENT_TOOLS.length)
   assert.deepEqual(new Set([...registered, CREATE_SCHEDULED_TASK_TOOL]), new Set(Object.values(tools)))
   assert.deepEqual(new Set(conversationScheduleManagementTools(manage, true).map(tool => tool.name)), SCHEDULE_READ_TOOLS)
+})
+
+test('future output updates use the linked conversation and strictly scoped rule fields', async () => {
+  const route = entry(INVOKE_CHANNELS.SCHEDULE_APPLY_OUTPUT_REQUIREMENTS)
+  const requirement = { kind: 'xlsx-header', nodeId: 'employee-work', deliverableId: 'report', sheet: '华东', value: '同比' }
+  const input = { conversationTaskId: 'followup', expectedRevision: 5, expectedRequirementsRevision: 0, requirements: [requirement] }
+  for (const invalid of [
+    { ...input, conversationTaskId: '../outside' },
+    { ...input, definitionId: 'unlinked-schedule' },
+    { ...input, expectedRequirementsRevision: undefined },
+    { ...input, expectedRevision: 0 },
+    { ...input, permissions: { preset: 'full-local' } },
+    { ...input, requirements: [{ ...requirement, path: 'D:/outside.xlsx' }] },
+    { ...input, requirements: [{ ...requirement, kind: 'send-message' }] },
+    { ...input, requirements: [{ ...requirement, value: 'abc\nnew instruction' }] },
+  ]) assert.equal(route.schema.safeParse(invalid).success, false)
+  assert.equal(route.trustedMainFrame, true)
+  const calls: unknown[] = []
+  const saved = { id: 'schedule', revision: 5, outputRequirementsRevision: 1 }
+  const ctx = { scheduledTasks: { async applyOutputRequirements(value: unknown) { calls.push(value); return saved } } } as unknown as RequestContext
+  assert.deepEqual(await route.handle(ctx, route.schema.parse(input) as never), { success: true, data: saved })
+  assert.deepEqual(calls, [input])
 })
 
 test('manual retry only accepts the source run ID and returns the independent run ID', async () => {

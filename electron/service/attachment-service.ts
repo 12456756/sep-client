@@ -484,12 +484,13 @@ export class AttachmentService {
     return { path, name: item.displayName, size: item.byteLength }
   }
 
-  async attachResultFile(scope: TaskOwnerScope, sessionId: string, path: string, name: string): Promise<AttachmentImportSession> {
+  async attachResultFile(scope: TaskOwnerScope, sessionId: string, path: string, name: string,
+    expected?: { size: number; sha256: string }): Promise<AttachmentImportSession> {
     const session = await this.require(scope, sessionId)
     const current = this.currentScope()
     if (current.memberId !== scope.memberId || current.enterpriseId !== scope.enterpriseId) throw new AppError('AUTH_REQUIRED')
     if (session.status !== 'open' || session.target.kind !== 'compose') throw new AppError('INVALID_STATE')
-    await this.store.importPath(scope, sessionId, path, 'picker', name)
+    await this.store.importPath(scope, sessionId, path, 'picker', name, undefined, expected)
     return this.require(scope, sessionId)
   }
 

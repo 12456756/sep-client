@@ -271,6 +271,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
   return {
     id: task.id,
     ...(task.scheduledOrigin ? { scheduledOrigin: task.scheduledOrigin } : {}),
+    ...(task.scheduledFollowup ? { scheduledFollowup: task.scheduledFollowup } : {}),
     ...(task.wechatOrigin ? { fromWechat: true } : {}),
     executionGroup: task.executionGroup,
     knowledge: plan?.knowledge,

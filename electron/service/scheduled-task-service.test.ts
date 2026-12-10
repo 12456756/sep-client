@@ -16,6 +16,8 @@ import { bindConversationScheduleManagement } from '../runtime/conversation-sche
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
+import type { ScheduledFollowup, ScheduledOutputRequirement } from '../../src/shared/scheduled-output-requirements'
+import { scheduledEffectsAuthorized } from './scheduled-operations'
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
@@ -1476,6 +1478,79 @@ test('recurring definitions stay enabled, advance their deadline, and create one
   assert.equal(h.data.definitions[0]!.enabled, true)
   assert.equal(h.data.definitions[0]!.nextRunAt, Date.parse('1970-01-03T00:00:02.000Z'))
   h.service.stop()
+})
+
+test('applies confirmed output rules only to future recurring occurrences and preserves admitted work authorization', async t => {
+  let source: ScheduledFollowup | undefined
+  const h = harness({}, { conversationFollowup: async taskId => taskId === 'followup' ? source : undefined })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('daily-followup', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  const planned = await h.service.plan(created.id, created.revision)
+  const enabled = await h.service.confirm(created.id, planned.revision)
+  h.advance(enabled.nextRunAt!)
+  await h.service.scan()
+  const historical = h.data.occurrences[0]!
+  assert.equal(historical.status, 'running')
+  await assert.rejects(h.service.followupSource(historical.taskId), { code: 'NOT_FOUND' })
+  historical.status = 'completed'
+  historical.finishedAt = historical.startedAt
+  source = await h.service.followupSource(historical.taskId)
+  assert.deepEqual(source, { taskId: historical.taskId, definitionId: enabled.id, occurrenceId: historical.id })
+
+  h.advance(h.data.definitions[0]!.nextRunAt!)
+  await h.service.scan()
+  const snapshots = structuredClone(h.data.occurrences)
+  assert.deepEqual(snapshots.map(run => run.status), ['completed', 'running'])
+  const [past, active] = snapshots
+  const before = h.data.definitions[0]!
+  assert.equal(scheduledEffectsAuthorized(active!, before), true)
+  const rule: ScheduledOutputRequirement = { nodeId: 'employee-work', deliverableId: 'file', kind: 'text-contains', value: 'Regional totals' }
+  const request = { conversationTaskId: 'followup', expectedRevision: before.revision, expectedRequirementsRevision: 0, requirements: [rule] }
+
+  await assert.rejects(h.service.applyOutputRequirements({ ...request, conversationTaskId: 'unrelated' }), { code: 'NOT_FOUND' })
+  await assert.rejects(h.service.applyOutputRequirements({ ...request, expectedRevision: before.revision - 1 }), { code: 'DRAFT_REVISION_CONFLICT' })
+  await assert.rejects(h.service.applyOutputRequirements({ ...request, requirements: [{ ...rule, deliverableId: 'missing' }] }), { code: 'INVALID_ARGUMENT' })
+  await assert.rejects(h.service.applyOutputRequirements({ ...request, requirements: [{ ...rule, kind: 'xlsx-sheet' }] }), { code: 'INVALID_ARGUMENT' })
+  await assert.rejects(h.service.applyOutputRequirements({ ...request, requirements: [rule, rule] }), { code: 'INVALID_ARGUMENT' })
+  assert.deepEqual(h.data.occurrences, snapshots)
+  assert.deepEqual(h.data.definitions[0], before)
+
+  const applied = await h.service.applyOutputRequirements(request)
+  assert.deepEqual(applied.outputRequirements, [rule])
+  assert.equal(applied.outputRequirementsRevision, 1)
+  assert.deepEqual(applied, { ...before, outputRequirements: [rule], outputRequirementsRevision: 1, updatedAt: applied.updatedAt })
+  assert.deepEqual(h.data.occurrences, snapshots)
+  assert.equal(scheduledEffectsAuthorized(active!, applied), true)
+  await assert.rejects(h.service.applyOutputRequirements(request), { code: 'CONFLICT' })
+
+  const running = h.data.occurrences.find(run => run.id === active?.id)!
+  running.status = 'completed'
+  running.finishedAt = running.startedAt
+  h.advance(applied.nextRunAt!)
+  await h.service.scan()
+  assert.deepEqual(h.data.occurrences.find(run => run.id === past?.id), past)
+  assert.equal(h.data.occurrences.find(run => run.id === active?.id)?.outputRequirements, undefined)
+  const next = h.data.occurrences.find(run => run.scheduledAt === applied.nextRunAt)
+  assert.equal(next?.status, 'running')
+  assert.deepEqual(next?.outputRequirements, [rule])
+  assert.equal(scheduledEffectsAuthorized(next!, applied), true)
+  assert.equal(h.plans, 1)
+})
+
+test('discards an output update if the signed-in workspace changes while resolving its source conversation', async t => {
+  const scope = { memberId: 'm', enterpriseId: 'e' }
+  let currentScope = scope
+  let resolve!: (value: ScheduledFollowup) => void
+  const h = harness({}, { scope: { currentScope: () => currentScope },
+    conversationFollowup: () => new Promise(done => { resolve = done }),
+  })
+  t.after(() => h.service.stop())
+  const pending = h.service.applyOutputRequirements({ conversationTaskId: 'followup', expectedRevision: 4, expectedRequirementsRevision: 0, requirements: [] })
+  const rejected = assert.rejects(pending, { code: 'AUTH_REQUIRED' })
+  currentScope = { ...scope, enterpriseId: 'other' }
+  resolve({ taskId: 'task', definitionId: 'schedule', occurrenceId: 'occurrence' })
+  await rejected
+  assert.deepEqual(h.data, { definitions: [], occurrences: [] })
 })
 
 test('multi-employee plans are generated once and the same immutable DAG is reused by recurring occurrences', async () => {

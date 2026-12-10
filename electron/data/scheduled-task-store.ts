@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { z } from 'zod'
 import { scheduledIssueSchema as issue, scheduleInputSchema, scheduledActionGrantSchema, scheduledActionResultSchema, scheduledManualRetrySchema, scheduledOperationSchema, scheduledContentEvidenceSchema, scheduledConnectorCatalogSchema, type ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
 import { scheduledCreationSchema } from '../../src/shared/scheduled-creation'
+import { scheduledOutputRequirementsSchema } from '../../src/shared/scheduled-output-requirements'
 import { resolvedScheduledDataRangeSchema } from '../../src/shared/scheduled-data-range'
 import { scheduledWechatIntentSchema } from '../../src/shared/scheduled-wechat-delivery'
 import { scheduledPlanSchema } from '../domain/scheduled-task'
@@ -25,6 +26,8 @@ function workspaceError(error: unknown): unknown {
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const time = z.number().int().nonnegative()
 const definition = z.object({
+  outputRequirements: scheduledOutputRequirementsSchema.optional(),
+  outputRequirementsRevision: z.number().int().nonnegative().optional(),
   nativeScriptPolicy: z.literal('windows-v1').optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   connectorCatalog: scheduledConnectorCatalogSchema.optional(),
@@ -34,6 +37,7 @@ const definition = z.object({
   planInputKey: z.string().nullable(), enabled: z.boolean(), deleted: z.boolean(), nextRunAt: time.nullable(), pausedAt: time.nullable().optional(), createdAt: time, updatedAt: time,
 }).strict()
 const occurrence = z.object({
+  outputRequirements: scheduledOutputRequirementsSchema.optional(),
   nativeScriptPolicy: z.literal('windows-v1').optional(),
   wechatIntent: scheduledWechatIntentSchema.optional(),
   connectorCatalog: scheduledConnectorCatalogSchema.optional(),

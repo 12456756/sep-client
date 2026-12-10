@@ -15,16 +15,20 @@ import { groupWorkExecutions, resolveExecutionSelection } from '../../features/e
 import { WorkExecutionList } from './WorkExecutionList'
 import { WorkScheduleDialog } from '../../components/enterprise/scheduled/WorkScheduleDialog'
 import { useWorkListPagination } from '../../features/enterprise/use-work-list-pagination'
+import { scheduledWorkRecords } from '../../features/enterprise/scheduled-task-model'
 
 type CreationRoute = Extract<AppRoute, { name: 'arrange' }>
 
 export function WorkHubPage({ workspace }: { workspace: EnterpriseWorkspace }) {
-  const { route } = workspace
-  const groups = useMemo(() => groupWorkExecutions(workspace.works), [workspace.works])
+  const { route, replaceRoute } = workspace
+  const { records: workRecords, sourceByFollowupId } = useMemo(() => scheduledWorkRecords(workspace.works), [workspace.works])
+  const groups = useMemo(() => groupWorkExecutions(workRecords), [workRecords])
+  const followupSource = route.name === 'work' ? sourceByFollowupId.get(route.executionTaskId ?? route.workId) : undefined
   const groupedWorks = useMemo(() => groups.map(group => group.work), [groups])
   const resolveWorkId = (id: string | null) => {
     if (!id) return id
-    return groups.find(group => group.work.id === id || group.work.recordKey === id || group.executions.some(work => work.id === id))?.work.id ?? id
+    const sourceId = sourceByFollowupId.get(id)?.id ?? id
+    return groups.find(group => group.work.id === sourceId || group.work.recordKey === sourceId || group.executions.some(work => work.id === sourceId))?.work.id ?? sourceId
   }
   const [state, setState] = useState<WorkHubState>(() => enterWorkHubRoute({ filters: readWorkRecordFilters(route), selectedWorkId: null }, route))
   const [creation, setCreation] = useState<CreationRoute>(() => route.name === 'arrange' ? route : { name: 'arrange' })
@@ -48,11 +52,17 @@ export function WorkHubPage({ workspace }: { workspace: EnterpriseWorkspace }) {
   const nextOrder = refreshWorkOrder(groupedWorks, order)
   useLayoutEffect(() => { setOrder(current => refreshWorkOrder(groupedWorks, current)) }, [groupedWorks])
   const creationRoute = route.name === 'arrange' ? route : creation
-  const selectedWorkId = route.name === 'arrange' ? null : route.name === 'work' ? resolveWorkId(route.workId)
+  const selectedWorkId = route.name === 'arrange' ? null : route.name === 'work' ? resolveWorkId(followupSource?.id ?? route.workId)
     : groupedWorks.some(work => work.id === resolveWorkId(state.selectedWorkId)) ? resolveWorkId(state.selectedWorkId) : null
   const selectedGroup = groups.find(group => group.work.id === selectedWorkId)
   const selectedWork = selectedGroup?.work
-  const requestedExecution = route.name === 'work' ? route.executionTaskId
+  const hasMultipleExecutions = (selectedGroup?.executions.length ?? 0) > 1
+  const followupSourceId = followupSource?.id
+  useLayoutEffect(() => {
+    if (followupSourceId) replaceRoute({ name: 'work', workId: selectedWorkId ?? followupSourceId,
+      ...(hasMultipleExecutions ? { executionTaskId: followupSourceId } : {}) })
+  }, [followupSourceId, hasMultipleExecutions, replaceRoute, selectedWorkId])
+  const requestedExecution = route.name === 'work' ? followupSource?.id ?? route.executionTaskId
     ?? (route.workId !== selectedWorkId && selectedGroup?.executions.some(work => work.id === route.workId) ? route.workId : undefined) : undefined
   const selectedExecution = selectedGroup ? resolveExecutionSelection(selectedGroup, requestedExecution).detail : null
   const records = applyWorkOrder(filterWorkRecords(groupedWorks, state.filters), nextOrder)
@@ -78,7 +88,7 @@ export function WorkHubPage({ workspace }: { workspace: EnterpriseWorkspace }) {
       {selectedWork?.planningDraft ? <ArrangeWorkPage key={selectedWork.planningDraft.id} workspace={workspace} mode="auto" planningDraftId={selectedWork.planningDraft.id} />
         : selectedGroup && !selectedExecution ? <WorkExecutionList group={selectedGroup} onSelect={executionTaskId => workspace.navigate({ name: 'work', workId: selectedGroup.work.id, executionTaskId })} />
         : selectedExecution ? <>
-          {selectedGroup && selectedGroup.executions.length > 1 && <div className="ent-work-execution-back"><button type="button" onClick={() => workspace.navigate({ name: 'work', workId: selectedGroup.work.id })}><ArrowLeft size={16} aria-hidden />返回运行记录</button><span>第{selectedExecution.executionGroup?.number ?? 1}次运行</span></div>}
+          {selectedGroup && hasMultipleExecutions && <div className="ent-work-execution-back"><button type="button" onClick={() => workspace.navigate({ name: 'work', workId: selectedGroup.work.id })}><ArrowLeft size={16} aria-hidden />返回运行记录</button><span>第{selectedExecution.executionGroup?.number ?? 1}次运行</span></div>}
           <WorkDetailPage key={selectedExecution.id} workspace={workspace} workId={selectedExecution.id} />
         </>
         : selectedWorkId && <WorkDetailPage workspace={workspace} workId={selectedWorkId} />}

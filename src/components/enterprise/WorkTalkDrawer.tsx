@@ -1,6 +1,6 @@
 import { ArrowDown, Send, SkipForward, StopCircle, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
-import type { SetStateAction } from 'react';
+import type { ReactNode, SetStateAction } from 'react';
 import { isSubmitEnter } from '../../shared/composer-shortcut';
 import type { WorkItem } from '../../features/enterprise/types';
 import { useDrawer } from '../../features/enterprise/use-drawer';
@@ -63,6 +63,8 @@ interface ConversationProps {
   onClose?: () => void;
   mediaRetryState?: MediaRetryState;
   onSkippedChange?: (skipped: boolean) => void;
+  beforeMessages?: ReactNode;
+  beforeComposer?: ReactNode;
 }
 
 export function WorkConversation(props: ConversationProps): React.JSX.Element {
@@ -93,7 +95,7 @@ function WechatConversationRecord({ work, workspace, onClose }: ConversationProp
   </>;
 }
 
-function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef }: ConversationProps): React.JSX.Element {
+function EditableConversation({ work, workspace, onClose, mediaRetryState = 'clear', onSkippedChange, addFileRef, beforeMessages, beforeComposer }: ConversationProps): React.JSX.Element {
   const queued = useConversationQueue(work.id, workspace.attachmentScopeKey);
   const skipped = queued.queue.skipped === true;
   useEffect(() => { onSkippedChange?.(skipped); }, [onSkippedChange, skipped]);
@@ -257,7 +259,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
 
   return (
     <>
-        <header className="ent-drawer-head">
+        {!beforeMessages && <header className="ent-drawer-head">
           <EmployeeFace employee={workspace.employees.find(item => item.id === work.currentEmployeeId)} name={work.currentEmployeeName} size={onClose ? "xl" : "sm"} variant="portrait" />
           <div className="ent-drawer-id">
             <h2 id="ent-talk-title">和{work.currentEmployeeName}的对话</h2>
@@ -266,7 +268,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
           {onClose ? <button type="button" className="ent-icon-btn" onClick={onClose} aria-label="关闭对话">
             <X size={15} aria-hidden />
           </button> : null}
-        </header>
+        </header>}
 
         <div className="ent-drawer-body ent-conversation-body" ref={body} onScroll={() => {
           const node = body.current;
@@ -276,6 +278,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
           savedSession.followsLatest = followsLatest.current;
           if (followsLatest.current) setHasNewContent(false);
         }}>
+          {beforeMessages}
           <div className="ent-talk">
             <FileAttachmentTarget.Provider value={addFile}>
               <ConversationMessages work={work} employees={workspace.employees} scopeKey={workspace.attachmentScopeKey} preparing={preparing} mediaState={mediaState}
@@ -286,6 +289,7 @@ function EditableConversation({ work, workspace, onClose, mediaRetryState = 'cle
         </div>
 
         <div className="ent-drawer-foot ent-conversation-foot">
+          {beforeComposer}
           {queued.queue.items.length > 0 || queued.queue.failed ? <details className="ent-conversation-queue">
             <summary>等待处理 {queued.queue.items.length}/10{queued.queue.paused ? ' · 已暂停' : ''}</summary>
             {queued.queue.failed ? <p>未完成：{conversationDisplayText(queued.queue.failed.prompt, !!queued.queue.failed.attachmentNames.length) || queued.queue.failed.attachmentNames.join('、')}</p> : null}

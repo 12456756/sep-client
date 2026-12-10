@@ -69,6 +69,7 @@ export interface ScheduledExternalOperation {
   // Set only by an adapter that has verified both the destination and the actual payload.
   replayIdentity?: readonly string[]
   dingTalkAction?: import('../../src/shared/scheduled-tasks').ScheduledOperation['dingTalkAction']
+  localAttachmentPath?: string
   readDiagnostic?: true
   // A trusted client adapter may identify a diagnostic rejected before submission.
   // This is not inferred from tool names, model input, or a generic read-only flag.

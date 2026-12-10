@@ -656,6 +656,7 @@ class BackendRuntime {
       taskMetadata: this.taskMetadataStore,
       taskManager: this.taskManager,
       arrangementCheckpoints: this.arrangementCheckpoints,
+      scheduledFollowupSource: taskId => this.scheduledTasks.followupSource(taskId),
       arrangementMediaLinks: new ArrangementMediaLinkStore(userDataDir),
       arrangementMediaAssets: new ArrangementMediaAssets(userDataDir, mediaStore, videoStore, this.attachments),
       mediaStore,
@@ -812,6 +813,7 @@ class BackendRuntime {
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
+      conversationFollowup: async taskId => (await this.taskManager.getTask(taskId))?.scheduledFollowup,
       nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
       connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,

@@ -8,6 +8,9 @@ import * as arrangementPlan from '../domain/arrangement-plan'
 import * as attachmentContracts from '../../src/shared/attachment-contracts'
 import * as knowledgeSelection from '../../src/shared/knowledge-selection'
 import * as arrangementFeedback from '../../src/shared/arrangement-feedback'
+import { scheduledFollowupSchema } from '../../src/shared/scheduled-output-requirements'
+import { workDiagnosticRequest } from '../domain/arrangement-diagnostic'
+import { AppError } from '../errors/app-error'
 import { INVOKE_CHANNELS } from './channels'
 import type { Route } from './router'
 
@@ -16,12 +19,16 @@ function loadRoutes(): Route[] {
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
   const module = { exports: {} as { arrangementRoutes?: Route[] } }
   const dependencies: Record<string, unknown> = {
+    electron: { dialog: {} },
     zod: { z },
     '../channels': { INVOKE_CHANNELS },
+    '../../domain/arrangement-diagnostic': { workDiagnosticRequest },
     '../../domain/arrangement-plan': arrangementPlan,
+    '../../errors/app-error': { AppError },
     '../../../src/shared/attachment-contracts': attachmentContracts,
     '../../../src/shared/knowledge-selection': knowledgeSelection,
     '../../../src/shared/arrangement-feedback': arrangementFeedback,
+    '../../../src/shared/scheduled-output-requirements': { scheduledFollowupSchema },
     '../router': { NO_INPUT: z.undefined(), route: (channel: string, schema: z.ZodType, handle: Route['handle']) => ({ channel, schema, handle }) },
   }
   compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => {
@@ -100,6 +107,25 @@ describe('arrangement work contract IPC', () => {
     const context = { tasks: { confirmArrangementNodes: async (...args: unknown[]) => { calls.push(args) } } }
     assert.deepEqual(await route.handle(context as never, input as never), { success: true })
     assert.deepEqual(calls, [[input.taskId, input.nodeIds]])
+  })
+
+  it('forwards an optional validated scheduled source when opening a follow-up conversation', async () => {
+    const route = loadRoutes().find(entry => entry.channel === INVOKE_CHANNELS.ARRANGE_CONFIRM_AND_START)!
+    const input = { draftId: 'draft', expectedRevision: 2, idempotencyKey: 'start' }
+    assert.equal(route.schema.safeParse({ ...input, scheduledSourceTaskId: '../result' }).success, false)
+    const calls: unknown[][] = []
+    const context = {
+      arrangements: { confirmAndStart: async (...args: unknown[]) => { calls.push(args); return { plan: { id: 'chat' } } } },
+      tasks: { get: async (id: string) => ({ id }) },
+    }
+    for (const payload of [input, { ...input, scheduledSourceTaskId: 'result' }]) {
+      const response = await route.handle(context as never, route.schema.parse(payload) as never)
+      assert.deepEqual(response, { success: true, plan: { id: 'chat' }, task: { id: 'chat' } })
+    }
+    assert.deepEqual(calls, [
+      ['draft', 2, 'start', undefined, undefined, undefined],
+      ['draft', 2, 'start', undefined, undefined, 'result'],
+    ])
   })
 
   it('preserves the work contract when creating a manual draft', () => {
