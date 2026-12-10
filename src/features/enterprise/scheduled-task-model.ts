@@ -15,10 +15,45 @@ export function scheduledResultFiles(work: WorkItem) {
     category === 'final' && nodeId && deliverableId ? [{ name, file: { taskId: work.id, nodeId, deliverableId } }] : [])
 }
 
-export function scheduledFollowupConversation(run: Pick<ScheduledOccurrence, 'id' | 'taskId' | 'definitionId'>, works: readonly WorkItem[]) {
-  return works.find(work => work.workType.state === 'resolved' && work.workType.kind === 'conversation' &&
-    work.scheduledFollowup?.taskId === run.taskId && work.scheduledFollowup.definitionId === run.definitionId &&
-    work.scheduledFollowup.occurrenceId === run.id)
+function followsScheduledWork(work: WorkItem, source: WorkItem): boolean {
+  const origin = source.scheduledOrigin
+  const followup = work.scheduledFollowup
+  return !!origin && !!followup && work.id !== source.id && !work.scheduledOrigin &&
+    (work.workType.state !== 'resolved' || work.workType.kind === 'conversation') &&
+    followup.taskId === source.id && followup.definitionId === origin.definitionId && followup.occurrenceId === origin.occurrenceId
+}
+
+export function scheduledFollowupConversation(source: WorkItem, works: readonly WorkItem[]): WorkItem | undefined {
+  return works.find(work => followsScheduledWork(work, source))
+}
+
+/** The work list represents a scheduled execution and its chat with the execution's identity. */
+export function scheduledWorkRecords(works: readonly WorkItem[]): {
+  records: WorkItem[]
+  sourceByFollowupId: ReadonlyMap<string, WorkItem>
+} {
+  const byId = new Map(works.map(work => [work.id, work]))
+  const sourceByFollowupId = new Map<string, WorkItem>()
+  const followupBySourceId = new Map<string, WorkItem>()
+  for (const work of works) {
+    const source = work.scheduledFollowup && byId.get(work.scheduledFollowup.taskId)
+    if (!source || !followsScheduledWork(work, source) || followupBySourceId.has(source.id)) continue
+    sourceByFollowupId.set(work.id, source)
+    followupBySourceId.set(source.id, work)
+  }
+  const records = works.filter(work => !sourceByFollowupId.has(work.id)).map(work => {
+    const followup = followupBySourceId.get(work.id)
+    if (!followup) return work
+    return { ...work,
+      status: followup.status, isActive: followup.isActive, queuedAt: followup.queuedAt,
+      currentRunStartedAt: followup.currentRunStartedAt, nextUserAction: followup.nextUserAction,
+      messages: followup.messages.length ? followup.messages : work.messages,
+      currentEmployeeId: followup.currentEmployeeId, currentEmployeeName: followup.currentEmployeeName,
+      participants: [...new Set([work.currentEmployeeId, ...work.participants, ...followup.participants])],
+      updatedAt: Math.max(work.updatedAt, followup.updatedAt),
+    }
+  })
+  return { records, sourceByFollowupId }
 }
 
 export function scheduledHistoryRoute(source: Pick<ScheduledFollowup, 'definitionId' | 'occurrenceId'>): AppRoute {

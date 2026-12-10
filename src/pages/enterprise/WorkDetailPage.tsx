@@ -73,9 +73,12 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
   const schedule = useScheduledTasks(undefined, workspace.attachmentScopeKey, !!(origin || work.scheduledFollowup));
   const scheduledRun = origin ? schedule.data?.occurrences.find(item => item.id === origin.occurrenceId && item.definitionId === origin.definitionId && item.taskId === work.id) : undefined;
   const scheduledPresentation = scheduledRun && scheduledRunPresentation(scheduledRun);
-  const followup = scheduledRun?.status === 'completed' ? scheduledFollowupConversation(scheduledRun, workspace.works) : undefined;
+  const linkedConversation = origin && (!scheduledRun || scheduledRun.status === 'completed')
+    ? scheduledFollowupConversation(work, workspace.works) : undefined;
+  const followup = linkedConversation?.workType.state === 'resolved' && linkedConversation.workType.kind === 'conversation'
+    ? linkedConversation : undefined;
   const followupFiles = scheduledRun?.status === 'completed' ? scheduledResultFiles(work) : [];
-  const canDiscussResult = Boolean(followup || followupFiles.length);
+  const canDiscussResult = Boolean(linkedConversation || followupFiles.length);
   const conversationWork = isConversation ? work : followup;
   const scheduledStatus = !origin ? undefined : scheduledRun?.status === 'running' && !work.isActive && work.status === 'completed'
     ? '正在核对执行结果' : scheduledPresentation ? scheduledPresentation.label
@@ -271,7 +274,10 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
               </>} /> : <>
               <div className="ent-conversation-body">{runRecord}</div>
               <div className="ent-conversation-foot">
-                <ScheduledFollowupComposer work={work} workspace={workspace} resultFiles={followupFiles} />
+                {linkedConversation ? <p className="ent-hint" role="status">
+                  {linkedConversation.workType.state === 'loading' ? '正在读取本次对话…' : '暂时无法读取本次对话。'}
+                  {linkedConversation.workType.state === 'unavailable' && <button type="button" className="ent-btn sm" onClick={workspace.retryWorkTypes}>重新读取</button>}
+                </p> : <ScheduledFollowupComposer work={work} workspace={workspace} resultFiles={followupFiles} />}
               </div>
             </>}
           </section> : transcript}
@@ -360,7 +366,7 @@ function Detail({ work, workspace }: { work: WorkItem; workspace: EnterpriseWork
           <section className="ent-panel ent-wk-inspector-content" aria-label="工作信息" hidden={panel !== 'info'}>
             <div className="ent-wk-info-facts"><span>{team.length ? `${team.length} 位协作员工` : work.currentEmployeeName}</span><span>创建于 {dayTimeText(work.createdAt)}</span><span>{runStartedAt === null ? '尚未开始' : `开始于 ${dayTimeText(runStartedAt)}`}</span><span>{over && runEndedAt !== null ? `结束于 ${dayTimeText(runEndedAt)}` : scheduledExecutionClosed ? '执行已结束' : '仍在执行'}</span><span>{work.workDir || '默认工作目录'}</span></div>
             <MoreInfo work={displayWork} stopReason={isConversation && (work.status === 'failed' || work.status === 'paused') ? mediaRetryNotice(mediaSummary.retryState) ?? work.stopReason : work.stopReason} />
-            <button type="button" className="ent-btn danger ghost sm" disabled={workspace.busy} onClick={() => { void workspace.deleteWork(work.id); }}><Trash2 size={13} aria-hidden />删除记录</button>
+            <button type="button" className="ent-btn danger ghost sm" disabled={workspace.busy || linkedConversation?.isActive} onClick={() => { void workspace.deleteWork(work.id); }}><Trash2 size={13} aria-hidden />删除记录</button>
 
           </section>
         </dialog>

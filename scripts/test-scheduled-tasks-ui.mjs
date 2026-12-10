@@ -256,6 +256,7 @@ try {
     if (resultFollowupOnly) {
       const oldFollowupButton = page.getByRole('button', { name: '继续对话', exact: true })
       const newChat = page.getByRole('region', { name: '新建工作', exact: true })
+      const workList = page.getByRole('complementary', { name: '工作列表', exact: true })
       const panel = page.getByRole('region', { name: '本次定时执行的对话', exact: true })
       const editor = panel.getByRole('textbox', { name: '对本次产物的修改意见', exact: true })
       const send = panel.getByRole('button', { name: '发送', exact: true })
@@ -318,6 +319,11 @@ try {
       catch (error) { throw new Error(JSON.stringify({ viewport, errors }), { cause: error }) }
       assert.deepEqual(await page.evaluate(() => window.scheduleRoute), { name: 'work', workId: 'work' })
       await panel.getByText('成果核对', { exact: true }).waitFor()
+      if (await workList.isVisible()) {
+        await workList.getByRole('button', { name: '全部工作，1 项', exact: true }).waitFor()
+        await workList.getByRole('button', { name: /^行业周报执行结果，/ }).waitFor()
+        assert.equal(await workList.getByRole('button', { name: /^继续处理经营日报，/ }).count(), 0)
+      }
       const originalNode = await panel.getByRole('region', { name: '行业研究员 · 生成经营日报' }).boundingBox()
       const firstMessage = await panel.getByText(opinion, { exact: true }).boundingBox()
       assert.ok(originalNode && firstMessage && originalNode.y + originalNode.height <= firstMessage.y,
@@ -372,6 +378,10 @@ try {
       assert.deepEqual(errors, [])
       await page.reload()
       await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
+      await page.evaluate(() => window.scheduleNavigate({ name: 'work', workId: 'followup-work' }))
+      await page.waitForFunction(() => window.scheduleRoute.name === 'work' && window.scheduleRoute.workId === 'work')
+      await panel.getByText('已基于新版整理汇报要点。', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('heading', { name: '继续处理经营日报', exact: true }).count(), 0)
       assert.deepEqual(await page.evaluate(() => window.followupCalls), { attachments: [], start: [], continue: [] })
       await page.close()
       continue
