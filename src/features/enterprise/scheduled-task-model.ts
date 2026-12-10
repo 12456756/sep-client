@@ -21,14 +21,6 @@ export function scheduledFollowupConversation(run: Pick<ScheduledOccurrence, 'id
     work.scheduledFollowup.occurrenceId === run.id)
 }
 
-export function scheduledFollowupRoute(run: Pick<ScheduledOccurrence, 'status' | 'id' | 'taskId' | 'definitionId'>,
-  works: readonly WorkItem[]): AppRoute | undefined {
-  if (run.status !== 'completed') return
-  const source = works.find(work => work.id === run.taskId && work.scheduledOrigin?.definitionId === run.definitionId &&
-    work.scheduledOrigin.occurrenceId === run.id)
-  if (source && (scheduledResultFiles(source).length || scheduledFollowupConversation(run, works))) return { name: 'work', workId: source.id }
-}
-
 export function scheduledHistoryRoute(source: Pick<ScheduledFollowup, 'definitionId' | 'occurrenceId'>): AppRoute {
   return { name: 'scheduled', taskId: source.definitionId, runId: source.occurrenceId, view: 'history' }
 }
