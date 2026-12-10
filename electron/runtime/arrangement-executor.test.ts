@@ -1,6 +1,6 @@
 import { after, describe, it } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { TaskStatus, type TaskExecutionEvent } from '../../src/shared/types'
@@ -18,10 +18,11 @@ import type { MonitorParticipation } from '../common/platform/client-monitor-con
 import type { MediaHostTools, MediaRunPort } from '../domain/media-tools'
 import type { VideoHostTools, VideoRunPort } from '../domain/video-tools'
 import type { EmployeeRuntimeSnapshot } from '../common/platform/employee-runtime-contract'
-import { DeliveryExecutionError } from '../domain/arrangement-delivery'
 import { AppError } from '../errors/app-error'
 import { ArrangementMediaService, type ArrangementMediaServiceOptions } from '../service/arrangement-media-service'
 import type { ArrangementMediaLink } from '../domain/arrangement-media'
+import { bindConversationPythonBackend } from './conversation-script-runtime'
+import type { PiTaskWorkerContext } from '../pi/sdk/pi-task-worker'
 
 const scope: TaskOwnerScope = { memberId: 'member-arrangement', enterpriseId: 'enterprise-arrangement' }
 const employee: EmployeeRuntimeConfig = {
@@ -69,6 +70,69 @@ class MemoryCheckpointStore implements ArrangementCheckpointStorePort {
 describe('TaskRuntime arrangement integration', () => {
   const directories: string[] = []
   after(async () => { await Promise.all(directories.map(directory => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))) })
+
+  for (const mode of ['workspace', 'no-backend', 'allowed-paths', 'denied-paths', 'read-only', 'full-local', 'reap-unknown'] as const) {
+    it(`selects staged Python for an ordinary arrangement only within its existing workspace scope: ${mode}`, async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'sep-arrangement-script-')))
+      directories.push(root)
+      const manager = new TaskManager(root)
+      await manager.initialize()
+      await manager.setCurrentUser(scope.memberId, scope.enterpriseId)
+      const task = await manager.createTask('arrangement script', 'produce a result', undefined, employee.subscriptionId)
+      const arrangement = plan(task.id)
+      if (mode === 'allowed-paths') arrangement.permissions.allowedPaths = ['input']
+      if (mode === 'denied-paths') arrangement.permissions.deniedPaths = ['private']
+      if (mode === 'read-only' || mode === 'full-local') arrangement.permissions.preset = mode
+      const active = mode === 'workspace' || mode === 'reap-unknown'
+      let launches = 0
+      let collected = false
+      let context: PiTaskWorkerContext | undefined
+      const runtime = new TaskRuntime({
+        taskManager: manager,
+        workPlanStore: new MemoryPlanStore(arrangement),
+        getRefreshToken: () => 'test-only', onAuthenticationRequired() {}, onEvent() {},
+        onApprovalRequest() { assert.fail('Unexpected script approval request') },
+        resolveEmployee: () => employee,
+        authorizeEmployee: async () => employee,
+        conversationPythonBackend: mode === 'no-backend' ? undefined : bindConversationPythonBackend(manager,
+          async (engine, _code, layout, assertActive, _signal, access) => {
+            launches++
+            assertActive()
+            assert.equal(engine, 'python')
+            assert.equal(access, 'staged')
+            if (mode === 'reap-unknown') return { state: 'reap-unknown', error: new Error('Synthetic process stop failure') }
+            await writeFile(join(layout.outputs, 'result.bin'), Buffer.from([0, 255, 1]))
+            return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
+          }),
+        createWorker: options => ({ async run() {
+          context = options.context
+          assert.equal(context.executePowerShell, undefined)
+          assert.equal(Boolean(context.executePython), active)
+          assert.equal(Boolean(context.scriptLifetime), active)
+          if (!context.executePython) return
+          const call = () => context!.executePython!('', 'fixture', undefined, { async visitOutputs(directory) {
+            assert.deepEqual(await readFile(join(directory, 'result.bin')), Buffer.from([0, 255, 1]))
+            collected = true
+          } })
+          if (mode === 'reap-unknown') await assert.rejects(call, /Synthetic process stop failure/)
+          else assert.equal((await call()).exitCode, 0)
+        }, async abort() {}, async dispose() {} }),
+      })
+      try {
+        await runtime.executeTask(task.id)
+        await waitFor(async () => !(await manager.getTask(task.id))?.activeRunId, 10_000)
+        const settled = await manager.getTask(task.id)
+        assert.equal(settled?.status, mode === 'reap-unknown' ? TaskStatus.PAUSED : TaskStatus.COMPLETED, settled?.error ?? mode)
+        assert.ok(context)
+        assert.equal(collected, mode === 'workspace')
+        if (active) {
+          assert.ok(context.scriptLifetime?.signal.aborted)
+          await assert.rejects(context.executePython!('', 'fixture'))
+        }
+        assert.equal(launches, active ? 1 : 0)
+      } finally { await runtime.stopAll() }
+    })
+  }
 
   for (const conversation of [true, false]) it(`persists and pushes snapshot skill labels during ${conversation ? 'conversation' : 'arrangement'} execution`, async () => {
     const userDataDir = await mkdtemp(join(tmpdir(), 'sep-run-skill-display-'))
@@ -1517,8 +1581,7 @@ describe('TaskRuntime arrangement controls', () => {
               : '', stopReason: 'stop' })
             if (!correction) return
           }
-          // Simulate an actual terminal storage failure, not a validation limit.
-          throw new DeliveryExecutionError('Delivery storage is unavailable.')
+          assert.fail('The repeated malformed submission must stop before the loop ends')
         }, async abort() {}, async dispose() {},
       }))
       await runtime.executeTask(task.id)
@@ -1530,8 +1593,8 @@ describe('TaskRuntime arrangement controls', () => {
       const savedSession = await readFile(sessionFile!, 'utf8')
       const originalRun = await runStore.get(scope, task.id, original.state.nodes[1]!.sessionRunId!)
       assert.equal(original.state.status, 'failed')
-      assert.equal(original.state.nodes[1]?.delivery?.validationAttempts, 7)
-      assert.equal(original.state.nodes[1]?.modelRequestProgress?.executionRounds, 7)
+      assert.equal(original.state.nodes[1]?.delivery?.validationAttempts, 2)
+      assert.equal(original.state.nodes[1]?.modelRequestProgress?.executionRounds, 2)
       await assert.rejects(runtime.retryTask(task.id, { nodeId: 'node-a' }), { code: 'INVALID_STATE' })
       assert.deepEqual(checkpoints.value, original)
       const admit = manager.admitTask.bind(manager)
@@ -1548,8 +1611,8 @@ describe('TaskRuntime arrangement controls', () => {
       assert.equal(completedNodeRuns, 1)
       assert.equal(failedNodeRuns, 2)
       assert.deepEqual(checkpoints.value?.state.nodes[0], original.state.nodes[0])
-      assert.equal(checkpoints.value?.state.nodes[1]?.delivery?.validationAttempts, outcome === 'repaired' ? 2 : 7)
-      assert.equal(checkpoints.value?.state.nodes[1]?.modelRequestProgress?.executionRounds, outcome === 'repaired' ? 9 : 14)
+      assert.equal(checkpoints.value?.state.nodes[1]?.delivery?.validationAttempts, 2)
+      assert.equal(checkpoints.value?.state.nodes[1]?.modelRequestProgress?.executionRounds, 4)
       assert.equal(await readFile(sessionFile!, 'utf8'), savedSession)
       assert.deepEqual(await runStore.get(scope, task.id, originalRun!.id), originalRun)
     })

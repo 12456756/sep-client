@@ -1,6 +1,7 @@
 import type { TaskExecutionEvent } from '../../shared/types'
 import { RUNTIME_FAILURE_MESSAGES } from '../../shared/runtime-feedback'
 import { LOCAL_MEDIA_TOOL, localMediaProgressSchema } from '../../shared/local-media-progress'
+import { CONVERSATION_SCHEDULE_EVENT, CREATE_SCHEDULED_TASK_TOOL, conversationScheduleReceiptSchema, type ConversationScheduleReceipt } from '../../shared/scheduled-creation'
 import { mergeTranscriptEvents, selectTranscriptEvent, type TranscriptEntry } from './arrangement-transcript'
 import { processActivityLabel } from './work-process'
 import type { WorkItem, WorkMessage } from './types'
@@ -77,7 +78,8 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
     }
     if (type === 'run_failed') {
       if (data.diagnosticAvailable === true) run.diagnosticAvailable = true
-      if (data.error === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE) run.failureMessage = data.error
+      if (data.error === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE || data.error === RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED ||
+          data.error === RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED) run.failureMessage = data.error
       runs.set(runId, run)
       continue
     }
@@ -119,7 +121,7 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
         append(entry)
       }
       if (type === 'tool_execution_end') {
-        entry.state = data.success === false ? 'failed' : 'completed'
+        entry.state = data.failureReason === 'execution-uncertain' ? 'unconfirmed' : data.success === false ? 'failed' : 'completed'
         if (entry.toolName === LOCAL_MEDIA_TOOL) entry.text = '本地音视频处理'
       }
     } else if (type === 'approval_requested') {
@@ -140,6 +142,14 @@ export function buildConversationTranscript(source: readonly TaskExecutionEvent[
       append({ id: `${runId}:${event.sequence}:status`, kind: 'status', at, text: '连接暂时中断，正在重试' })
     }
   }
+  for (const run of runs.values()) {
+    const receipt = run.scheduleReceipt
+    for (const entry of run.entries) {
+      if (entry.toolName !== CREATE_SCHEDULED_TASK_TOOL || !receipt) continue
+      entry.state = receipt.status === 'created' || receipt.status === 'discarded' ? 'completed'
+        : receipt.status === 'pending' ? entry.state === 'running' ? 'running' : 'unconfirmed'
+          : receipt.status === 'needs_confirmation' || receipt.status === 'needs_input' || receipt.status === 'choose_draft' ? 'waiting-user' : 'failed'
+    }
+  }
   return [...runs.values()]
 }
-import { CONVERSATION_SCHEDULE_EVENT, conversationScheduleReceiptSchema, type ConversationScheduleReceipt } from '../../shared/scheduled-creation'

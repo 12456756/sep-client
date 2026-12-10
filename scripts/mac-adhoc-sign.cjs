@@ -1,8 +1,8 @@
 // Builder 25 skips certificate-free signing; sign the completed bundle before archiving.
 module.exports = async options => {
-  const { signAsync } = await import('@electron/osx-sign')
+  const signApp = require('./mac-wechat-share-sign.cjs')
   if (options.platform !== 'darwin') throw new Error('Ad hoc signing requires a non-MAS macOS application')
-  await signAsync({
+  await signApp({
     ...options,
     identity: '-',
     identityValidation: false,
@@ -15,5 +15,5 @@ module.exports = async options => {
       hardenedRuntime: false,
       timestamp: 'none',
     }),
-  })
+  }, { adhoc: true })
 }

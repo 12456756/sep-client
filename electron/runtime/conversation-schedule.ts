@@ -4,7 +4,7 @@ import {
   formatScheduleReceiptTime, type ConversationScheduleDraft, type ConversationScheduleDraftAction, type ConversationScheduleReceipt, type ScheduledCreationRequest, type ScheduleInterpretation,
 } from '../../src/shared/scheduled-creation'
 import type { ScheduleInput } from '../../src/shared/scheduled-tasks'
-import { defaultScheduledPermissions, workspaceScheduledPermissions } from '../../src/shared/scheduled-tasks'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import type { ConversationScheduleTool } from '../pi/sdk/pi-conversation-schedule'
 import type { ConversationMessage } from '../domain/conversation-context'
 import type { TaskExecutionEvent } from '../../src/shared/types'
@@ -16,6 +16,7 @@ export interface ScheduleContextSource {
 }
 export interface ConversationCreationReview {
   signal: AbortSignal; receivedAt: number; approve(input: ScheduleInput): Promise<ScheduleApprovalDecision>
+  onProgress?: (progress: Extract<ConversationScheduleReceipt, { status: 'pending' }>) => void
   candidate?: ScheduleInterpretation; resumeDrafts?: ConversationScheduleDraft[]
   conversationId?: string
   continuation?: 'clock' | 'review' | 'contextual' | 'restart'
@@ -172,23 +173,30 @@ export function bindConversationSchedule(options: {
         assertCurrent()
         const draft = continuation || options.draftAction || input?.action ? undefined : options.draft
         if (!activeProbe && input?.action !== 'restart') await options.receipt({ status: 'pending' })
-        receipt = await options.submit({
+        let progress = Promise.resolve()
+        let receiving = true
+        try { receipt = await options.submit({
           requestId: draft?.id ?? conversationScheduleRequestId(options.taskId, options.messageId),
           ...(draft ? { expectedRevision: draft.revision } : {}),
           message, modelId: options.modelId, workDir: options.workDir,
           ...(options.parserSubscriptionId ? { parserSubscriptionId: options.parserSubscriptionId } : {}),
           timezone,
-          permissions: options.localWorkspaceIdentity || options.workspaceIdentity ? workspaceScheduledPermissions : defaultScheduledPermissions,
+          permissions: defaultScheduledPermissions,
         }, { signal, receivedAt: options.receivedAt, candidate: input?.candidate, resumeDrafts, conversationId: options.taskId,
           localWorkspaceIdentity: options.localWorkspaceIdentity,
           workspaceIdentity: options.workspaceIdentity,
           continuation, precedingDiscard, draftAction: options.draftAction, legacySources: options.legacySources,
-          contextSources, allowContext: !!options.sources?.length, transient: !!input?.candidate, approve: async input => {
+          contextSources, allowContext: !!options.sources?.length, transient: !!input?.candidate,
+          onProgress: next => {
+            if (receiving) progress = progress.then(async () => {
+              if (!signal.aborted && options.isCurrent()) await options.receipt(next)
+            }).catch(() => undefined)
+          }, approve: async input => {
           assertCurrent()
           const approved = await options.approve(input)
           assertCurrent()
           return approved
-        } })
+        } }) } finally { receiving = false; await progress }
       } catch {
         receipt = { status: signal.aborted ? 'cancelled' : 'failed', message: options.draft || options.continuation || options.draftAction || input?.action === 'resume' || input?.action === 'restart'
           ? '未能更新这份定时草稿，请在「定时任务」中查看当前状态后再试。'

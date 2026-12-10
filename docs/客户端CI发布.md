@@ -8,6 +8,12 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 客户端第一次连接时只下载对应连接器组件，验证归档及各文件后写入用户目录的 `connector-runtime/<id>/<归档哈希>/`。列表查询和任务工具发现不下载；已有授权但缓存缺失时，在首次调用资料、契约或命令前补齐。下载支持进度、取消及重试，失败不执行命令。下载由 Electron 网络栈使用系统网络配置，不携带平台登录凭据。腾讯会议和 QQ 邮箱继续使用内置实现。Mac 本地包组件采用 ad hoc 签名，正式签名包的组件另行 Developer ID 签名和公证；Windows 正式签名包组件使用现有打包签名器。各系统真实下载、执行及公证仍需在发布验收中验证。
 
+### Windows 原生脚本沙箱
+
+官网 Windows x64 构建仍运行 `npm run package:ci:stable:win`；命令经 `scripts/stable-native-script-build.mjs win` 下载并校验锁定版本的 Python 嵌入式发行包、编译 Windows 脚本 broker，在系统临时目录生成资源及 SHA-256 清单。清单随主进程构建写入 `app.asar`；`afterPack` 将匹配的资源复制到 `resources/native-chat-sandbox/` 并核验完整目录，`afterSign` 再核验一次。正式签名版 `npm run package:stable` 使用相同资源准备和检查逻辑，但仍先执行发布预检，并保留现有签名、签名验收、更新清单验签、校验和及版本说明步骤；本接入不触发发布或自动更新策略变化。
+
+正式资源不包含验收专用 Python 扩展包。该原生脚本后端只进入 Windows x64 正式构建；其他平台和未嵌入正式资源清单的构建继续使用原有运行路径。普通聊天、定时任务及文件审批由客户端权限策略决定，不在构建步骤中额外授权。
+
 触发方式：
 
 - 推送与 `package.json` 版本一致的 `v<version>` 或 `client-v<version>` 标签：构建、校验并进入生产发布环境。推荐使用 `v<version>`，例如 `v0.5.1`。
@@ -15,6 +21,15 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 - `transfer` 默认选择 `server-pull`（服务器主动下载）；只有手动选择 `ssh` 才使用原来的 SSH/rsync 上传。推送版本标签时也默认使用 `server-pull`。
 
 流水线在 macOS runner 构建 macOS ARM64/x64 DMG 与 ZIP，在 Windows runner 构建 Windows x64 NSIS EXE；Ubuntu runner 汇总并强制校验 10 个安装包及 blockmap。打包平台、缓存与完整性检查保持不变。
+
+### Windows 微信分享组件
+
+默认构建不附带微信分享组件。Windows x64 打包时可显式选择两种方式之一：
+
+- 本机临时签名：设置 `SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX` 为来自受控构建的未签名 MSIX 绝对路径。随包只复制候选 MSIX、版本和 SHA-256 校验值，不能直接安装未签名候选。用户在「设置 → 微信分享」明确确认后才下载锁定的 Jsign 和 Azul Zulu JRE（合计约 46 MB，版本及 SHA-256 在客户端代码中），只签候选组件，不安装 Java，不上传私钥。临时的 14 天自签证书私钥和签名工具用完即清理；临时签名包和公钥等待手动确认证书，超时、取消或安装后清理。
+- 预签名：设置 `SEP_WINDOWS_SHARE_TARGET_DIR` 为存放 `YuanjiAI.ShareTarget.msix` 和可选 `YuanjiAI.ShareTarget.cer` 的绝对目录。MSIX 须单独签名；客户端 EXE 签名不代替此步骤。自签包须随附匹配的 DER 公钥，不得随包提供私钥。当前身份与 `scripts/windows-share-target/AppxManifest.xml` 一致；正式签名若使用不同的 Publisher，须同步调整安装与卸载的身份校验并验证迁移。
+
+NSIS 安装时只复制资源；用户登录后从设置明确确认才安装或更新。自签证书须由用户通过 Windows 证书向导，经管理员确认加入「本地计算机 → 受信任的人」，不要加入根证书存储。客户端不自行添加或删除证书；用户已经手动加入的信任不会因取消启用或关闭入口而撤销，管理员可按指纹移除。「关闭入口」只移除分享组件；覆盖升级保留入口，常规当前用户卸载尝试清理指向本安装路径的分享协议及其包。不启用分享或下载、信任失败，不影响主客户端其他功能。首次分发前须在无旧组件的 Windows x64 机器验收安装、升级、卸载及真实微信点击分享。
 
 ### 本地音视频组件
 

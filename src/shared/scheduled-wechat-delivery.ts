@@ -81,7 +81,10 @@ export function describeScheduledWechatIntent(intent: ScheduledWechatIntent): st
   return `发送到绑定微信：${[text, file].filter(Boolean).join('、')}`
 }
 
-export function scheduledWechatDeliveryPreview(goal: string): string {
-  const { intent, ambiguous } = previewScheduledWechatIntent(goal)
-  return intent ? describeScheduledWechatIntent(intent) : ambiguous ? '微信投递待明确：请补充要发送的正文或文件。' : '仅在 CSEP 交付，不发送到微信。'
+export function describeScheduledWechatDelivery({ intent, ambiguous }: ReturnType<typeof previewScheduledWechatIntent>): string | undefined {
+  return intent ? describeScheduledWechatIntent(intent) : ambiguous ? '微信投递待明确：请补充要发送的正文或文件。' : undefined
+}
+
+export function scheduledWechatDeliveryPreview(goal: string): string | undefined {
+  return describeScheduledWechatDelivery(previewScheduledWechatIntent(goal))
 }

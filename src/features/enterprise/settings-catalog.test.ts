@@ -4,10 +4,11 @@ import { getSettingsPages } from './settings-catalog'
 
 test('settings catalog exposes only supported sections and authorized enterprise settings', () => {
   const personal = getSettingsPages(false, false)
-  deepEqual(personal.map(page => page.id), ['general', 'account', 'account-password', 'multimedia'])
+  deepEqual(personal.map(page => page.id), ['general', 'account', 'account-password', 'multimedia', 'wechat-share'])
   deepEqual(personal[1].sections.map(section => section.id), ['profile'])
   deepEqual(getSettingsPages(true, true)[1].sections.map(section => section.id), ['profile', 'enterprise'])
-  equal(getSettingsPages(false, true).at(-1)?.id, 'voice')
+  equal(getSettingsPages(false, true).at(-1)?.id, 'wechat-share')
+  deepEqual(getSettingsPages(false, true, '微信 分享').flatMap(page => page.sections.map(section => section.id)), ['wechat-share'])
   deepEqual(getSettingsPages(false, true, 'Logo'), [])
 })
 

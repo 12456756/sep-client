@@ -533,6 +533,34 @@ describe('C9 — check-then-commit 会歪曲错误码，并留下竞态窗口', 
     assert.equal(stored?.logs.filter(log => log.message.includes('out/report.md')).length, 1)
   })
 
+  it('persists managed CAD results with the run that generated them', async () => {
+    const userData = await makeUserDataDir()
+    const manager = new TaskManager(userData)
+    await manager.initialize()
+    await manager.setCurrentUser('member-a', 'enterprise-a')
+    const task = await manager.createTask('CAD', '生成外壳')
+    const signal = new AbortController().signal
+    await manager.admitTask(task.id, 'box-run')
+    await manager.updateTaskStatus(task.id, TaskStatus.RUNNING)
+    await Promise.all([
+      manager.addTaskFile(task.id, 'box.step', undefined, { runId: 'box-run', signal }),
+      manager.addTaskFile(task.id, 'box.step', undefined, { runId: 'box-run', signal }),
+    ])
+    await manager.settleTaskRun(task.id, 'box-run', TaskStatus.COMPLETED)
+    await manager.updateTaskStatus(task.id, TaskStatus.PENDING)
+    await manager.admitTask(task.id, 'gear-run')
+    await manager.addTaskFile(task.id, 'gear.step', undefined, { runId: 'gear-run', signal })
+    await manager.addTaskFile(task.id, 'wrong.step', undefined, { runId: 'box-run', signal })
+    const reloaded = new TaskManager(userData)
+    await reloaded.initialize()
+    await reloaded.setCurrentUser('member-a', 'enterprise-a')
+    const result = await reloaded.getTask(task.id)
+    assert.deepEqual(result?.files, ['box.step', 'gear.step'])
+    assert.deepEqual(result?.conversationFileDeliveries, [
+      { runId: 'box-run', fileIndexes: [0] }, { runId: 'gear-run', fileIndexes: [1] },
+    ])
+  })
+
   it('reuses the stored index for verified alternate paths without merging distinct files', async () => {
     const userData = await makeUserDataDir()
     const work = join(userData, 'work')

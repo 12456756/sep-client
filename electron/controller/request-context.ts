@@ -22,6 +22,7 @@ export interface RequestContext {
   readonly arrangements: Backend['arrangements']
   readonly arrangementDiagnostics: Backend['arrangementDiagnostics']
   readonly attachments: Backend['attachments']
+  readonly windowsWechatShare: Backend['windowsWechatShare']
   readonly documentPreviews: Backend['documentPreviews']
   readonly resultFiles: Backend['resultFiles']
   readonly employees: Backend['employees']
@@ -62,6 +63,7 @@ export function createRequestContext(
     arrangements: backend.arrangements,
     arrangementDiagnostics: backend.arrangementDiagnostics,
     attachments: backend.attachments,
+    windowsWechatShare: backend.windowsWechatShare,
     documentPreviews: backend.documentPreviews,
     resultFiles: backend.resultFiles,
     employees: backend.employees,

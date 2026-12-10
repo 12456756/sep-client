@@ -8,6 +8,11 @@ import { runWecom, validateWecomArgs, wecomAuthorizationUrl, wecomSchemaArgs, ty
 import { WecomSuccessPage } from './wecom-success-page'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+const commandDefinition = { id: 'wecom', name: '企业微信', instructions: {
+  reference: 'Read CSEP WeCom integration instructions at SKILL.md. Authentication is managed by the client; do not use shell or auth/config commands.',
+  schema: 'Inspect live official WeCom CLI contracts. Use a service or space-separated method for help, or a dotted method path for schema get. Services: chat, message, identity, contact. Do not guess commands or permissions.',
+  execute: 'Execute an authorized WeCom business method. Read wecom_reference and the exact wecom_schema first. args is argv without wecom-cli; use --json for the request object. Sending identity and recipient must be verified: employee and bot messages are different. No automatic fallback, auth/config flags, filesystem operations, or retry of uncertain sends. Enterprise policy restrictions must be preserved.',
+  } } as const
 interface Attempt { controller: AbortController; done: Promise<void>; state: ConnectorState }
 const notice = '消息读取和发送范围取决于企业策略与本次授权；员工消息与机器人消息身份不同。授权失效后需重新扫码。'
 const guide = `WeCom CLI 1.3.4 is managed by CSEP. Never use shell or auth/config commands.
@@ -112,6 +117,12 @@ export class WecomWorkspaceRuntime implements ConnectorRuntimePort {
     for (const lease of this.leases.values()) lease.abort()
     this.attempts.clear(); this.leases.clear(); this.versions.clear()
   }
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.options.store.read(scope)
+    return record && this.current(scope) ? { revision: record.revision, account: record.botId, command: commandDefinition, } : undefined
+  }
+  authorizationInvalid(scope: TaskOwnerScope): boolean { return this.expired.has(key(scope)) }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     if (!this.current(scope) || this.attempts.has(key(scope)) || this.expired.has(key(scope))) return undefined
     const record = await this.options.store.read(scope)
@@ -142,11 +153,7 @@ export class WecomWorkspaceRuntime implements ConnectorRuntimePort {
         return result
       } catch { return { text: '企业微信调用未完成；若已提交发送，请先核实结果，勿自动重发。', isError: true, executionUncertain: true } }
     }
-    return { revision: record.revision, servers: [], fetch, commands: [{ id: 'wecom', name: '企业微信', instructions: {
-      reference: 'Read CSEP WeCom integration instructions at SKILL.md. Authentication is managed by the client; do not use shell or auth/config commands.',
-      schema: 'Inspect live official WeCom CLI contracts. Use a service or space-separated method for help, or a dotted method path for schema get. Services: chat, message, identity, contact. Do not guess commands or permissions.',
-      execute: 'Execute an authorized WeCom business method. Read wecom_reference and the exact wecom_schema first. args is argv without wecom-cli; use --json for the request object. Sending identity and recipient must be verified: employee and bot messages are different. No automatic fallback, auth/config flags, filesystem operations, or retry of uncertain sends. Enterprise policy restrictions must be preserved.',
-    }, reference: async path => {
+    return { revision: record.revision, servers: [], fetch, commands: [{ ...commandDefinition, reference: async path => {
       if (!valid() || path !== 'SKILL.md') throw new Error('WeCom reference unavailable.')
       return guide
     }, schema: (path, source) => invoke(wecomSchemaArgs(path), source),

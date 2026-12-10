@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { dirname, extname, join } from 'node:path'
-import { canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type ResultMediaPreviewRequest, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
+import { cadPreviewToolRequestSchema, canOpenResultFile, resultFileRequestSchema, resultFileReleaseSchema, resultMediaPreviewRequestSchema, type CadPreviewToolRequest, type CadPreviewToolResult, type ResultMediaPreviewRequest, type ResultFileRequest, type ResultFilePreview, type ResultArchiveStatus, type ResultSaveIntent } from '../../src/shared/result-files'
 import { createResultOpenCopy, saveResultCopy, type CommittedResultSave, type OpenResultFile, type ResultActionFile, type ResultFileStorePort } from '../data/result-file-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { requireScope, type ScopeSource } from './scope-guard'
@@ -8,9 +8,13 @@ import { AppError } from '../errors/app-error'
 import { alternateArchiveConfirmation, archiveFileName, ResultArchiveConfirmationChanged, ResultArchiveFailure, type ResultArchiveEntry, type ResultArchiveFailureReason } from '../data/result-archive-store'
 import type { ResultArchiveService } from './result-archive-service'
 import { logger } from '../common/logger'
+import type { CadgenInlineSession } from '../runtime/cadgen-inline-preview'
 
-interface Options { scope: ScopeSource; store: ResultFileStorePort; reveal(path: string): void | Promise<void>; archive?: ResultArchiveService }
-interface Lease { scope: TaskOwnerScope; file: OpenResultFile; abort: AbortController }
+interface Options { scope: ScopeSource; store: ResultFileStorePort; reveal(path: string): void | Promise<void>; archive?: ResultArchiveService;
+  openCadApp?: (file: OpenResultFile, signal: AbortSignal, assert: () => void) => Promise<CadgenInlineSession | undefined> }
+interface Lease { scope: TaskOwnerScope; file: OpenResultFile; abort: AbortController; cadApp?: CadgenInlineSession }
+const cadAppUrl = /^sep-result:\/\/([a-f0-9]{64})\.cad-app\/index\.html$/
+const cadAppCsp = "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data: blob:; worker-src blob:; connect-src data: blob:; base-uri 'none'; form-action 'none'; sandbox allow-scripts allow-same-origin"
 const archiveFailure = '原文件已生成，副本未保存。请重试。'
 const archiveFailureDetails: Record<ResultArchiveFailureReason, string> = {
   space: '保存位置空间不足，请释放空间或换个文件夹后重试。',
@@ -55,6 +59,7 @@ export class ResultFileService {
     if (!lease) return
     this.leases.delete(url); lease.abort.abort()
     void lease.file.close().catch(() => undefined)
+    void lease.cadApp?.close().catch(() => undefined)
   }
 
   private assert(scope: TaskOwnerScope, epoch = this.epoch): void {
@@ -65,13 +70,36 @@ export class ResultFileService {
   async preview(raw: ResultMediaPreviewRequest): Promise<ResultFilePreview> {
     const input = resultMediaPreviewRequestSchema.parse(raw), scope = requireScope(this.options.scope), epoch = this.epoch
     const file = await this.options.store.open(scope, input)
+    let url: string | undefined
     try {
       this.assert(scope, epoch)
       if (this.leases.size >= 64) this.dispose(this.leases.keys().next().value!)
-      const url = `sep-result://preview/${randomBytes(32).toString('hex')}`
-      this.leases.set(url, { scope, file, abort: new AbortController() })
-      return { url, mime: file.mime, kind: file.kind }
-    } catch (error) { await file.close(); throw error }
+      const token = randomBytes(32).toString('hex')
+      url = `sep-result://preview/${token}`
+      const lease: Lease = { scope, file, abort: new AbortController() }
+      this.leases.set(url, lease)
+      const assert = () => { this.assert(scope, epoch); lease.abort.signal.throwIfAborted() }
+      if ('inlineCad' in input && file.kind === 'cad' && this.options.openCadApp) {
+        await file.validate(); await file.authorize?.(); assert()
+        const app = await this.options.openCadApp(file, lease.abort.signal, assert).catch(() => undefined)
+        try { assert() } catch (error) { await app?.close(); throw error }
+        lease.cadApp = app
+      }
+      return { url, mime: file.mime, kind: file.kind,
+        ...(lease.cadApp ? { cadApp: { url: `sep-result://${token}.cad-app/index.html`, toolResult: lease.cadApp.toolResult } } : {}) }
+    } catch (error) { if (url) this.dispose(url); else await file.close(); throw error }
+  }
+
+  async cadPreviewTool(raw: CadPreviewToolRequest): Promise<CadPreviewToolResult> {
+    const input = cadPreviewToolRequestSchema.parse(raw)
+    const lease = this.leases.get(input.url)
+    if (!lease?.cadApp) throw new AppError('NOT_FOUND')
+    const epoch = this.epoch
+    const assert = () => { this.assert(lease.scope, epoch); lease.abort.signal.throwIfAborted() }
+    assert(); await lease.file.validate(); await lease.file.authorize?.(); assert()
+    const result = await lease.cadApp.request(input)
+    assert()
+    return result
   }
 
   async release(raw: { url: string }): Promise<void> {
@@ -401,7 +429,9 @@ export class ResultFileService {
   }
 
   async handle(request: Request): Promise<Response> {
-    const lease = this.leases.get(request.url)
+    const cadDocument = cadAppUrl.exec(request.url)
+    const url = cadDocument ? `sep-result://preview/${cadDocument[1]}` : request.url
+    const lease = this.leases.get(url)
     const headers: Record<string, string> = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
     if (!lease) return new Response(null, { status: 404, headers })
     if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405, headers: { ...headers, Allow: 'GET, HEAD' } })
@@ -409,6 +439,11 @@ export class ResultFileService {
     const check = () => { this.assert(lease.scope, epoch); lease.abort.signal.throwIfAborted(); request.signal.throwIfAborted() }
     try {
       check(); await lease.file.validate(); await lease.file.authorize?.(); check()
+      if (cadDocument) {
+        if (!lease.cadApp) return new Response(null, { status: 404, headers })
+        return new Response(request.method === 'HEAD' ? null : lease.cadApp.html, { headers: { ...headers,
+          'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': cadAppCsp, 'Referrer-Policy': 'no-referrer' } })
+      }
       const size = lease.file.size
       let start = 0, end = size - 1
       const range = request.headers.get('range')
@@ -423,6 +458,6 @@ export class ResultFileService {
       if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`
       const body = request.method === 'HEAD' ? null : lease.file.stream(start, end, lease.abort.signal, check)
       return new Response(body, { status: range ? 206 : 200, headers })
-    } catch { this.dispose(request.url); return new Response(null, { status: 403, headers }) }
+    } catch { this.dispose(url); return new Response(null, { status: 403, headers }) }
   }
 }

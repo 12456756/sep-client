@@ -298,7 +298,8 @@ export interface WorkPlan {
   conversationFullFileAccess?: true
   scheduledOrigin?: import('../../src/shared/scheduled-tasks').ScheduledOrigin & {
     wechatIntent?: import('../../src/shared/scheduled-wechat-delivery').ScheduledWechatIntent
-    execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null; localOnly?: true
+    execution?: 'general' | 'empty-text'; requestedGoal?: string; connectorRevision?: string | null
+    connectorCatalog?: import('../../src/shared/scheduled-tasks').ScheduledConnectorCatalog; localOnly?: true
     fullFileAccess?: true; publicationDirectory?: string
   }
   knowledge?: KnowledgeSelection

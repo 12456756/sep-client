@@ -279,9 +279,12 @@ test('macOS packaging declares microphone purpose and signed audio input access'
   }
 })
 
-test('local and signed installers preserve the Skills import system protocol', () => {
+test('local and signed installers preserve both local import protocols', () => {
   const build = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).build
-  assert.deepEqual(build.protocols, [{ name: 'SEP Skills Import', schemes: ['sep-import'] }])
+  assert.deepEqual(build.protocols, [
+    { name: 'SEP Skills Import', schemes: ['sep-import'] },
+    { name: 'YuanjiAI WeChat Share', schemes: ['yuanji-wechat-share'] },
+  ])
   assert.deepEqual(createBuilderConfig(build, 'stable').protocols, build.protocols)
   const signed = createBuilderConfig(build, 'stable', { signed: true, platform: 'darwin', env: { SEP_MAC_TEAM_ID: 'ABCDE12345', APPLE_KEYCHAIN_PROFILE: 'test-profile' } })
   assert.deepEqual(signed.protocols, build.protocols)
@@ -367,7 +370,7 @@ test('local release packaging builds the complete macOS and Windows artifact set
   for (const channel of ['stable']) {
     assert.match(pkg.scripts['package:' + channel], new RegExp('release:config:' + channel))
     assert.match(pkg.scripts['package:' + channel], new RegExp('release:builder:signed:' + channel))
-    assert.match(pkg.scripts['package:' + channel], new RegExp(`electron-builder --config \\.release/electron-builder\\.${channel}\\.signed\\.json --publish never`))
+    assert.match(pkg.scripts['package:' + channel], new RegExp(`stable-native-script-build\\.mjs native --config \\.release/electron-builder\\.${channel}\\.signed\\.json --publish never`))
     assert.ok(pkg.scripts['package:' + channel].startsWith('npm run release:preflight && '))
     assert.match(pkg.scripts['package:' + channel], new RegExp(`verify-release-signatures\\.mjs ${channel} && node scripts/verify-update-manifest\\.mjs dist/${channel} && node scripts/generate-checksums`))
     assert.match(pkg.scripts['package:local:' + channel], /--publish never/)
@@ -380,6 +383,8 @@ test('local release packaging builds the complete macOS and Windows artifact set
     assert.doesNotMatch(pkg.scripts['package:ci:' + channel + ':mac'], /--win/)
     assert.match(pkg.scripts['package:ci:' + channel + ':win'], /--win/)
     assert.doesNotMatch(pkg.scripts['package:ci:' + channel + ':win'], /--mac/)
+    assert.match(pkg.scripts['package:ci:' + channel + ':win'], /stable-native-script-build\.mjs win/)
+    assert.match(pkg.scripts['package:' + channel], /stable-native-script-build\.mjs native/)
   }
   for (const name of ['package:beta', 'package:local:beta', 'release:config:beta', 'release:builder:beta', 'release:builder:signed:beta']) assert.equal(pkg.scripts[name], undefined)
   assert.equal(pkg.dependencies['@earendil-works/pi-coding-agent'], '0.83.0')
@@ -399,6 +404,8 @@ test('dynamically imported Pi provider is a pinned production dependency', () =>
   const hook = readFileSync(resolve(root, pkg.build.afterPack), 'utf8')
   assert.match(hook, /verify-packaged-runtime\.mjs/)
   assert.match(hook, /verifyAfterPack\(context\)/)
+  assert.match(hook, /stable-native-script-build\.mjs/)
+  assert.match(readFileSync(resolve(root, pkg.build.afterSign), 'utf8'), /verifyStandardScriptPack\(context\)/)
 })
 
 test('notification WebSocket transport is a direct production dependency', () => {

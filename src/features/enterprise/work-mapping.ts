@@ -276,6 +276,7 @@ export function buildWorkItem({ task, employees, messages, streamingText, stream
     knowledge: plan?.knowledge,
     title: task.title,
     pinnedAt: task.pinnedAt ?? null,
+    lastArrangementDiscussionAt: task.lastArrangementDiscussionAt,
     goal: meta?.goal || taskGoal,
     ...(hasInitialAttachments ? { hasInitialAttachments } : {}),
     kind,

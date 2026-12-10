@@ -6,7 +6,7 @@ import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import yaml from 'js-yaml'
 import {
   MAX_MANIFEST_BYTES, parseManifest, validateArtifactPath,
@@ -627,7 +627,10 @@ test('CLI main guards execute when launched through symlinked temporary paths (i
 })
 
 test('importing either module performs no CLI work or output', async () => {
-  const result = await spawnCli('--input-type=module', ['-e', `await import(${JSON.stringify(join(scriptDirectory, 'verify-update-manifest.mjs'))}); await import(${JSON.stringify(join(scriptDirectory, 'test-update-feed.mjs'))});`], { cwd: resolve(scriptDirectory, '..') })
+  const imports = ['verify-update-manifest.mjs', 'test-update-feed.mjs']
+    .map(name => `await import(${JSON.stringify(pathToFileURL(join(scriptDirectory, name)).href)});`)
+    .join('\n')
+  const result = await spawnCli('--input-type=module', ['-e', imports], { cwd: resolve(scriptDirectory, '..') })
   assert.equal(result.code, 0, result.stderr)
   assert.equal(result.stdout, '')
   assert.equal(result.stderr, '')

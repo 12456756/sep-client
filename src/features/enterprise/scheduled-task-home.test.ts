@@ -4,6 +4,7 @@ import * as assert from 'node:assert/strict'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { authorizedScheduledModels, automaticPlanningSelection, emptyScheduledTaskDraft, SCHEDULE_EXAMPLES } from './scheduled-task-home'
+import { defaultScheduledPermissions } from '../../shared/scheduled-tasks'
 
 const employees = [
   { id: 'first', assignedToMe: true, availability: 'ready' as const, allowedModels: ['model-a', 'shared'] },
@@ -84,15 +85,26 @@ test('new editor defaults to the general assistant, hides the picker for orchest
     const wechat = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, workspaceIdentity: '1:2:3' },
     } }))
-    assert.doesNotMatch(wechat, /<option value="full-local"/)
-    assert.match(fresh, /<option value="" selected="">不单独设置<\/option>/)
+    assert.match(wechat, /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
+    assert.doesNotMatch(fresh, /数据日期设置|id="scheduled-range-kind"/)
     const withRange = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, dataRange: { kind: 'calendar', unit: 'week', offset: -2, basis: 'started' } },
     } }))
-    assert.match(withRange, /<option value="calendar" selected="">相对自然周期<\/option>/)
-    assert.match(withRange, /<option value="week" selected="">周（周一开始）<\/option>/)
-    assert.match(withRange, /<option value="started" selected="">本轮开始准备<\/option>/)
-    assert.match(withRange, /id="scheduled-range-periods"[^>]*value="2"/)
+    assert.match(withRange, /本轮开始准备往前第 2 个自然周/)
+    assert.match(withRange, /修改数据日期/)
+    assert.doesNotMatch(withRange, /id="scheduled-range-kind"/)
+    const legacyGoal = renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
+      ...generalDefinition, input: { ...generalInput, goal: '调研昨天的开奖数据' },
+    } }))
+    assert.doesNotMatch(legacyGoal, /数据日期设置|id="scheduled-range-kind"/)
+    for (const binding of ['workspaceIdentity', 'localWorkspaceIdentity'] as const) {
+      const renderWechat = (permissions: typeof generalInput.permissions | typeof defaultScheduledPermissions) =>
+        renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
+          ...generalDefinition, input: { ...generalInput, [binding]: '1:2:3', permissions },
+        } }))
+      assert.match(renderWechat(generalInput.permissions), /<option value="workspace-edit" selected="">工作区内修改<\/option>/)
+      assert.match(renderWechat(defaultScheduledPermissions), /<option value="full-local" selected="">完全访问（本机文件）<\/option>/)
+    }
     const renderSchedule = (expression: string) => renderToStaticMarkup(React.createElement(ScheduledTaskEditorForm, { ...props, definition: {
       ...generalDefinition, input: { ...generalInput, recurrence: { frequency: 'cron', interval: 1, preset: 'custom', expression, description: expression } },
     } }))

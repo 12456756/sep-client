@@ -54,7 +54,7 @@ Path('inputs/source.txt').write_text('modified copy')
 Path('outputs/result.txt').write_text('success')
 `, undefined, { inputs: new Map([['source.txt', Buffer.from('copy')]]), outputs: ['result.txt'] })
     assert.equal(result.exitCode, 0, result.stderr)
-    assert.equal(result.files.get('result.txt'), 'success')
+    assert.deepEqual(result.files.get('result.txt'), Buffer.from('success'))
     assert.equal(await readFile(file, 'utf8'), 'unchanged')
   } finally { await rm(root, { recursive: true, force: true }) }
 })

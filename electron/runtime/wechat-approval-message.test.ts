@@ -9,13 +9,13 @@ const firstRunAt = Date.parse('2026-12-07T02:00:00Z')
 
 test('schedule edits combine readable dates, recurrence, delivery, and the full replacement goal', () => {
   const message = wechatToolApprovalMessage({ toolName: UPDATE_SCHEDULED_TASK_TOOL, registeredTool: true,
-    input: { ...task, newTitle: '工作简报', newGoal: '整理最新进展\n附上来源。', delivery: '仅在 CSEP 交付',
+    input: { ...task, newTitle: '工作简报', newGoal: '整理最新进展\n将摘要发送到绑定微信。', delivery: '发送到绑定微信：任务摘要或通知',
       newTime: { firstRunAt, recurrence: { frequency: 'cron', interval: 1, expression: '0 10 * * 1-5', preset: 'custom' } } } })
   assert.match(message!, /当前下次执行：2026年12月4日 10:46（北京时间）。/u)
   assert.match(message!, /更新后下次执行：2026年12月7日 10:00（北京时间）。\n重复规则：周一至周五 10:00。/u)
   assert.match(message!, /新名称：工作简报/u)
-  assert.match(message!, /投递：仅在 CSEP 交付/u)
-  assert.match(message!, /新工作目标：\n整理最新进展\n附上来源。$/u)
+  assert.match(message!, /投递：发送到绑定微信：任务摘要或通知/u)
+  assert.match(message!, /新工作目标：\n整理最新进展\n将摘要发送到绑定微信。$/u)
   assert.doesNotMatch(message!, /private-id|firstRunAt|Asia\/Shanghai|0 10 \* \*/u)
 })
 

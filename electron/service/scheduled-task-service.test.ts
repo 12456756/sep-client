@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import type { ArrangementWorkPlan, ScheduledSnapshot, ScheduleInput, EmployeeWorkPlan } from '../../src/shared/scheduled-tasks'
+import type { ArrangementWorkPlan, ScheduledSnapshot, ScheduleInput, EmployeeWorkPlan, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { ScheduledTaskService } from './scheduled-task-service'
 import { ScheduledTaskStore, type ScheduledRepository } from '../data/scheduled-task-store'
 import type { ScheduledServiceOptions } from './scheduled-task-service'
@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { bindConversationScheduleManagement } from '../runtime/conversation-schedule-management'
 import { DELETE_SCHEDULED_TASK_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementApproval } from '../../src/shared/scheduled-management'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
+import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 
 const input: ScheduleInput = { name: 'Report', goal: 'Produce report', subscriptionId: 'sub', modelId: 'model', workDir: 'D:/reports', scheduledAt: 2000, timezone: 'Asia/Shanghai', permissions: { preset: 'workspace-edit', approvalMode: 'confirm-each' } }
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Report', instruction: 'Produce report', expectedOutput: 'File', deliverables: [{ id: 'file', name: 'Report', format: 'md', path: 'report.md', contentOutline: ['Summary'], acceptanceCriteria: ['Sources'] }] }
@@ -231,6 +232,83 @@ function harness(overrides: Partial<ScheduledRunnerPort> = {}, serviceOverrides:
     ...serviceOverrides,
   })
   return { service, get data() { return data }, get starts() { return starts }, get plans() { return plans }, advance(value: number) { now = value } }
+}
+
+test('native policy is assigned only to new candidate two-tier definitions and is not restored for legacy tasks', async t => {
+  const legacy = harness()
+  const candidate = harness({}, { nativeScriptsForNewDefinitions: true })
+  t.after(() => { legacy.service.stop(); candidate.service.stop() })
+  const existing = await legacy.service.create('existing', input)
+  candidate.data.definitions.push(existing)
+  assert.equal((await candidate.service.create('existing', input)).nativeScriptPolicy, undefined)
+  assert.equal((await candidate.service.edit(existing.id, existing.revision, { ...input, scheduledAt: 3000 })).nativeScriptPolicy, undefined)
+
+  const fullLocal: ScheduleInput = { ...input, permissions: defaultScheduledPermissions }
+  assert.equal((await candidate.service.create('initial-full-local', fullLocal)).nativeScriptPolicy, 'windows-v1')
+  const created = await candidate.service.create('new-workspace', input)
+  assert.equal(created.nativeScriptPolicy, 'windows-v1')
+  const retimed = await candidate.service.edit(created.id, created.revision, { ...input, scheduledAt: 4000 })
+  assert.equal(retimed.nativeScriptPolicy, 'windows-v1')
+  const changed = await candidate.service.edit(retimed.id, retimed.revision, fullLocal)
+  assert.equal(changed.nativeScriptPolicy, 'windows-v1')
+  const unauthorizedFullLocal: ScheduleInput = { ...input, permissions: { preset: 'full-local', approvalMode: 'confirm-each' } }
+  const unauthorized = await candidate.service.edit(changed.id, changed.revision, unauthorizedFullLocal)
+  assert.equal(unauthorized.nativeScriptPolicy, undefined)
+  assert.equal((await candidate.service.edit(unauthorized.id, unauthorized.revision, input)).nativeScriptPolicy, undefined)
+  assert.equal((await candidate.service.create('unauthorized-full-local', unauthorizedFullLocal)).nativeScriptPolicy, undefined)
+})
+
+for (const permissions of [input.permissions, defaultScheduledPermissions]) {
+  test(`candidate scheduling preserves ${permissions.preset} through a time-only edit and dispatch`, async t => {
+    const folder = await realpath(await mkdtemp(join(tmpdir(), 'csep-scheduled-tier-')))
+    const repository = new ScheduledTaskStore(folder)
+    const scope = { memberId: 'm', enterpriseId: 'e' }
+    const admitted: ScheduledOccurrence[] = []
+    const h = harness({ async launch(run) { admitted.push(run) } }, { repository, nativeScriptsForNewDefinitions: true })
+    t.after(async () => { h.service.stop(); await rm(folder, { recursive: true, force: true }) })
+    const draft = await h.service.create('retime', { ...input, workDir: folder, permissions })
+    const edited = await h.service.edit(draft.id, draft.revision, { ...draft.input, scheduledAt: 3000 })
+    assert.deepEqual(edited.input.permissions, permissions)
+    const planned = await h.service.plan(edited.id, edited.revision)
+    const enabled = await h.service.confirm(planned.id, planned.revision)
+    h.advance(3000)
+    await h.service.scan()
+    const reloaded = await new ScheduledTaskStore(folder).read(scope)
+    assert.deepEqual(reloaded.definitions[0]?.input.permissions, permissions)
+    assert.equal(reloaded.occurrences.length, 1)
+    const [run] = reloaded.occurrences
+    assert.equal(run?.definitionId, enabled.id)
+    assert.equal(run?.revision, enabled.revision)
+    assert.equal(run?.scheduledAt, 3000)
+    assert.equal(run?.nativeScriptPolicy, 'windows-v1')
+    assert.deepEqual(run?.input.permissions, permissions)
+    assert.deepEqual(admitted.map(item => [item.id, item.input.permissions]), [[run?.id, permissions]])
+  })
+}
+
+for (const nativeScriptsForNewDefinitions of [false, true]) {
+  test(`scheduled policy snapshot survives reload and manual retry (candidate: ${nativeScriptsForNewDefinitions})`, async t => {
+    const folder = await mkdtemp(join(tmpdir(), 'csep-scheduled-policy-'))
+    const repository = new ScheduledTaskStore(folder)
+    const scope = { memberId: 'm', enterpriseId: 'e' }
+    const h = harness({ async inspect() { return { state: 'failed' } } }, { repository, nativeScriptsForNewDefinitions })
+    t.after(async () => { h.service.stop(); await rm(folder, { recursive: true, force: true }) })
+    await enable(h, 'snapshot', { ...input, workDir: folder })
+    await h.service.scan()
+    await h.service.scan()
+    const policy = nativeScriptsForNewDefinitions ? 'windows-v1' : undefined
+    const reloaded = await new ScheduledTaskStore(folder).read(scope)
+    assert.equal(reloaded.definitions[0]?.nativeScriptPolicy, policy)
+    const source = reloaded.occurrences[0]!
+    assert.equal(source.status, 'failed')
+    assert.equal(source.nativeScriptPolicy, policy)
+    await h.service.resume()
+    const retryId = await h.service.retryFailedRun(source.id)
+    const retry = (await repository.read(scope)).occurrences.find(item => item.id === retryId)
+    assert.ok(retry)
+    assert.equal(retry.nativeScriptPolicy, policy)
+    assert.notEqual(retry.taskId, source.taskId)
+  })
 }
 
 test('optional assessment items are planned once, carried to the run and never gate completion', async t => {
@@ -604,6 +682,28 @@ test('create, plan, confirm, repeated scans and restart do not duplicate a sched
   h.service.stop()
 })
 
+test('enabling snapshots connector tools and replaces stale snapshots even when the latest catalog is empty', async t => {
+  let catalog = { version: 1 as const, connectors: [{ id: 'dingtalk' as const, revision: 'ding-1', tools: [] }] }
+  let legacyRevisionCalls = 0
+  const h = harness({}, {
+    connectorSnapshot: async () => ({ revision: null, catalog }),
+    connectorRevision: async () => { legacyRevisionCalls++; return 'aggregate-revision' },
+  })
+  t.after(() => h.service.stop())
+  const created = await h.service.create('connector-snapshot', input)
+  const planned = await h.service.plan(created.id, created.revision)
+  const enabled = await h.service.confirm(planned.id, planned.revision)
+  assert.deepEqual(enabled.connectorCatalog, catalog)
+  assert.equal(enabled.connectorRevision, null)
+  assert.equal(legacyRevisionCalls, 0)
+
+  const paused = await h.service.pause(enabled.id, enabled.revision)
+  catalog = { version: 1, connectors: [] }
+  const reenabled = await h.service.confirm(paused.id, paused.revision)
+  assert.deepEqual(reenabled.connectorCatalog, catalog)
+  assert.equal(reenabled.connectorRevision, null)
+})
+
 async function enable(h: ReturnType<typeof harness>, requestId = 'test', configured = input) {
   const task = await h.service.create(requestId, configured)
   const planned = await h.service.plan(task.id, task.revision)
@@ -710,22 +810,119 @@ test('completed work can be rerun explicitly without reopening its schedule or c
   await h.service.scan()
   assert.deepEqual(launched, [source.id, rerun, again])
   assert.equal(h.data.occurrences.at(-1)?.manualRetry?.referenceAt, launchedAt + 1000)
+  const currentInputsRun = await h.service.rerunScheduledRun(source.id, 'current-folder-click', 'current')
+  await h.service.scan()
+  await h.service.scan()
+  assert.equal(h.data.occurrences.find(run => run.id === currentInputsRun)?.manualRetry?.inputStrategy, 'current')
+  assert.deepEqual(launched, [source.id, rerun, again, currentInputsRun])
   assert.deepEqual(h.data.occurrences[0], source)
   assert.deepEqual(h.data.definitions, [definition])
 })
 
-test('completed rerun is still blocked by changed execution settings', async t => {
-  const h = harness({ async inspect() { return { state: 'completed' } } })
+test('cancelled scheduled work reruns with the current confirmed definition and preserves its history', async t => {
+  const launched: string[] = []
+  const replacementGoal = 'Current confirmed goal'
+  const replacementPlan = { ...plan, objective: replacementGoal, instruction: replacementGoal }
+  const h = harness({ async launch(run) { launched.push(run.id) }, async inspect() { return { state: 'completed' } } }, {
+    nativeScriptsForNewDefinitions: true,
+    planner: async value => value.goal === replacementGoal ? replacementPlan : plan,
+  })
   t.after(() => h.service.stop())
   await enable(h, 'protected-rerun')
   await h.service.scan()
   await h.service.scan()
-  const id = h.data.occurrences[0]!.id
+  const source = structuredClone(h.data.occurrences[0]!)
+  const definition = h.data.definitions[0]!
+  h.data.occurrences[0]!.status = 'cancelled'
+  h.data.occurrences[0]!.finishedAt = 3000
+  const cancelledSource = structuredClone(h.data.occurrences[0]!)
   await h.service.resume()
-  h.data.definitions[0]!.input.goal = 'New goal with different permissions or destination'
-  await assert.rejects(h.service.rerunScheduledRun(id, 'work-click'), { message: scheduledRetryMessages.rerunConfigChanged })
+  const edited = await h.service.edit(definition.id, definition.revision, { ...definition.input, goal: replacementGoal, scheduledAt: 5000 })
+  const planned = await h.service.plan(edited.id, edited.revision)
+  const confirmed = await h.service.confirm(planned.id, planned.revision)
+  const rerunId = await h.service.rerunScheduledRun(source.id, 'work-click')
+  await h.service.scan()
+  await h.service.scan()
+  const rerun = h.data.occurrences.find(run => run.id === rerunId)!
+  assert.equal(rerun.status, 'completed')
+  assert.equal(rerun.revision, confirmed.revision)
+  assert.equal(rerun.scheduledAt, confirmed.input.scheduledAt)
+  assert.deepEqual(rerun.input, confirmed.input)
+  assert.deepEqual(rerun.plan, replacementPlan)
+  assert.equal(rerun.connectorRevision, confirmed.connectorRevision ?? null)
+  assert.equal(rerun.nativeScriptPolicy, 'windows-v1')
+  assert.equal(rerun.manualRetry?.definitionRevision, confirmed.revision)
+  assert.deepEqual(h.data.occurrences[0], cancelledSource)
+  assert.deepEqual(launched, [source.id, rerunId])
+})
+
+test('completed rerun rejects an edited definition until its changed plan is confirmed', async t => {
+  const h = harness({ async inspect() { return { state: 'completed' } } })
+  t.after(() => h.service.stop())
+  await enable(h, 'unconfirmed-rerun')
+  await h.service.scan()
+  await h.service.scan()
+  const source = h.data.occurrences[0]!
+  const definition = h.data.definitions[0]!
+  await h.service.resume()
+  const changedInput = { ...definition.input, goal: 'Edited but not confirmed' }
+  Object.assign(definition, { input: changedInput, plan: null, planInputKey: null, revision: definition.revision + 1, enabled: false, pausedAt: null })
+  await assert.rejects(h.service.rerunScheduledRun(source.id, 'work-click'), { message: scheduledRetryMessages.rerunConfigChanged })
   assert.equal(h.data.occurrences.length, 1)
-  assert.equal(h.starts, 1)
+})
+
+test('manual retry uses a changed definition after its replacement plan is confirmed', async t => {
+  let fail = true
+  const launched: ScheduledOccurrence[] = []
+  const replacementGoal = 'Current confirmed goal for retry'
+  const replacementPlan = { ...plan, objective: replacementGoal, instruction: replacementGoal }
+  const h = harness({ async launch(run) { launched.push(structuredClone(run)) }, async inspect() { return { state: fail ? 'failed' : 'completed' } } }, {
+    planner: async value => value.goal === replacementGoal ? replacementPlan : plan,
+  })
+  t.after(() => h.service.stop())
+  await enable(h, 'changed-config-retry', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  const source = structuredClone(h.data.occurrences[0]!)
+  assert.equal(source.status, 'failed')
+
+  const definition = h.data.definitions[0]!
+  const edited = await h.service.edit(definition.id, definition.revision, { ...definition.input, goal: replacementGoal, scheduledAt: 5000 })
+  const planned = await h.service.plan(edited.id, edited.revision)
+  const confirmed = await h.service.confirm(planned.id, planned.revision)
+  fail = false
+  h.advance(3000)
+  await h.service.resume()
+  const retryId = await h.service.retryFailedRun(source.id)
+  await h.service.scan()
+  await h.service.scan()
+
+  const retry = h.data.occurrences.find(run => run.id === retryId)!
+  assert.equal(retry.status, 'completed')
+  assert.equal(retry.revision, confirmed.revision)
+  assert.equal(retry.scheduledAt, confirmed.input.scheduledAt)
+  assert.deepEqual(retry.input, confirmed.input)
+  assert.deepEqual(retry.plan, replacementPlan)
+  assert.equal(retry.manualRetry?.definitionRevision, confirmed.revision)
+  assert.equal(retry.manualRetry?.referenceAt, 3000)
+  assert.deepEqual(h.data.occurrences[0], source)
+  assert.deepEqual(launched.map(run => run.id), [source.id, retry.id])
+  assert.deepEqual(launched[1]?.input, confirmed.input)
+  assert.deepEqual(launched[1]?.plan, replacementPlan)
+})
+
+test('manual retry remains blocked while a changed definition has no confirmed plan', async t => {
+  const h = harness({ async inspect() { return { state: 'failed' } } })
+  t.after(() => h.service.stop())
+  await enable(h, 'unconfirmed-config-retry', { ...input, recurrence: { frequency: 'daily', interval: 1 } })
+  await h.service.scan()
+  await h.service.scan()
+  const source = h.data.occurrences[0]!
+  const definition = h.data.definitions[0]!
+  const edited = await h.service.edit(definition.id, definition.revision, { ...definition.input, goal: 'Edited but not confirmed', scheduledAt: 5000 })
+  assert.equal(edited.plan, null)
+  await assert.rejects(h.service.retryFailedRun(source.id), { message: scheduledRetryMessages.rerunConfigChanged })
+  assert.equal(h.data.occurrences.length, 1)
 })
 
 test('manual retry rejects deleted or retired records, and a paused retry does not wait for future scheduled points', async t => {

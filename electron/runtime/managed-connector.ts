@@ -1,7 +1,7 @@
 import type { ConnectorState, QQMailCredentials } from '../../src/shared/connectors'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorDependencyPort, DependencyProgress } from '../domain/connector-dependencies'
-import type { ConnectorBinding, ConnectorRuntimePort } from '../domain/connectors'
+import type { ConnectorBinding, ConnectorRuntimePort, LocalConnectorAuthorization } from '../domain/connectors'
 import { ConnectorInputError } from '../domain/connectors'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
@@ -57,10 +57,10 @@ export class ManagedConnector implements ConnectorRuntimePort {
     }
     await this.runtime.disconnect(scope)
   }
-  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
+  async binding(scope: TaskOwnerScope, preparation?: AbortSignal): Promise<ConnectorBinding | undefined> {
     const attempt = this.attempts.get(key(scope))
     if (attempt && !attempt.error) return undefined
-    const binding = await this.runtime.binding(scope)
+    const binding = await this.runtime.binding(scope, preparation)
     if (!binding) return undefined
     const owner = key(scope)
     let lease = this.leases.get(owner)
@@ -74,11 +74,25 @@ export class ManagedConnector implements ConnectorRuntimePort {
       combined.throwIfAborted()
       if (!this.current(scope)) throw new Error('Connector account changed')
     }
+    const commandSignal = (source?: AbortSignal) => source ? AbortSignal.any([signal, source]) : signal
+    const ready = async (source?: AbortSignal): Promise<AbortSignal> => {
+      if (!preparation) await ensure(source)
+      const combined = commandSignal(source)
+      combined.throwIfAborted()
+      if (!this.current(scope)) throw new Error('Connector account changed')
+      return combined
+    }
+    if (preparation && binding.commands?.length) await ensure(preparation)
     return { ...binding, commands: binding.commands?.map(command => ({ ...command,
-      reference: async (path, source) => { await ensure(source); return command.reference(path, source) },
-      schema: async (path, source) => { await ensure(source); return command.schema(path, source) },
-      execute: async (args, workspace, source) => { await ensure(source); return command.execute(args, workspace, source ? AbortSignal.any([signal, source]) : signal) },
+      reference: async (path, source) => command.reference(path, await ready(source)),
+      schema: async (path, source) => command.schema(path, await ready(source)),
+      execute: async (args, workspace, source, scheduled) => command.execute(args, workspace, await ready(source), scheduled),
     })) }
+  }
+  async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> { return this.runtime.localAuthorization?.(scope) }
+  pendingRecovery(scope: TaskOwnerScope, remote?: boolean): Promise<unknown> | undefined { return this.runtime.pendingRecovery?.(scope, remote) }
+  authorizationInvalid(scope: TaskOwnerScope, revision: string, remote?: boolean): boolean {
+    return this.runtime.authorizationInvalid?.(scope, revision, remote) === true
   }
   cancel(): void {
     this.lifetime.abort(); this.lifetime = new AbortController()

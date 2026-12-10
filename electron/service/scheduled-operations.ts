@@ -166,7 +166,8 @@ export class ScheduledOperations {
           if (!existing && operations.length < 256) operations.push({ ...entry, status: 'not-executed', reason: 'previous-submission-uncertain' })
           return 'previous-submission-uncertain'
         }
-        if (existing?.reason === 'previous-submission-uncertain') operations.splice(operations.indexOf(existing), 1)
+        if (existing?.reason === 'previous-submission-uncertain' ||
+            existing?.status === 'not-executed' && existing.reason === 'connection-unavailable') operations.splice(operations.indexOf(existing), 1)
         else if (existing) return existing.status === 'submitting' ? 'unknown'
           : existing.status === 'not-executed' && (existing.reason === 'read-diagnostic-rejected' || existing.reason === 'diagnostic-rejected') ? existing.reason : existing.status
         // A separate explicit recipient can still be served. Do not assume that

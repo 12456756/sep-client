@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { validateConfiguration } from 'app-builder-lib/out/util/config/config.js'
 import { DebugLogger } from 'builder-util'
 import { createBuilderConfig, generateBuilderConfig } from './generate-builder-config.mjs'
@@ -55,15 +56,23 @@ test('mac preflight rejects absent, expired, other-team or development-only iden
 })
 
 test('local/imported certificate, base64 and HTTPS sources defer authentication to actual signing without leaking passwords', () => {
-  for (const link of ['cert.p12', 'file:///private/cert.p12', 'https://example.test/cert.p12', 'BASE64VALUE']) {
+  const certificatePath = resolve(tmpdir(), 'release fixture', 'cert.p12')
+  for (const [link, expectedReads] of [
+    ['cert.p12', ['cert.p12']],
+    [pathToFileURL(certificatePath).href, [certificatePath]],
+    ['https://example.test/cert.p12', []],
+    ['BASE64VALUE', []],
+  ]) {
     const env = { ...mac, CSC_LINK: link, CSC_KEY_PASSWORD: 'secret-value' }
     const commands = []
     const reads = []
     const policy = preflightSigning({ ...args(env), run: command => { commands.push(command); return ok }, read: path => reads.push(path) })
     assert.deepEqual(commands, ['xcrun'])
-    assert.equal(reads.length, link.startsWith('https:') || link === 'BASE64VALUE' ? 0 : 1)
+    assert.deepEqual(reads, expectedReads)
     assert.doesNotMatch(JSON.stringify(policy), /secret-value|cert\.p12|BASE64VALUE/)
   }
+  const invalidFileURL = pathToFileURL(certificatePath).href.replace('cert.p12', 'private%2Fcert.p12')
+  assert.throws(() => preflightSigning(args({ ...mac, CSC_LINK: invalidFileURL, CSC_KEY_PASSWORD: 'secret-value' })), /^Error: CSC_LINK contains an invalid file URL$/)
   assert.throws(() => preflightSigning(args({ ...mac, CSC_LINK: 'cert.p12' })), /CSC_KEY_PASSWORD/)
   assert.throws(() => preflightSigning(args({ ...mac, CSC_IDENTITY_AUTO_DISCOVERY: 'false' })), /not allowed/)
 })

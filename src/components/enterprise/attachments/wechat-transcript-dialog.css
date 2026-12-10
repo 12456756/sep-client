@@ -1,0 +1,39 @@
+.feedback-dialog.wechat-transcript-dialog { width: 640px; row-gap: 16px; }
+.wechat-transcript-dialog-body { min-width: 0; overflow: auto; overflow-wrap: anywhere; }
+.wechat-transcript-file-name { margin-block-start: 12px; font-weight: 600; }
+.wechat-transcript-text { margin: 8px 0 0; padding: 12px; max-height: min(30dvh, 280px); overflow: auto; border: 1px solid color-mix(in srgb, currentColor 24%, transparent); border-radius: 6px; font: inherit; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wechat-transcript-dialog .feedback-actions { align-items: end; }
+.wechat-transcript-dialog .feedback-field { margin: 0 auto 0 0; gap: 4px; min-width: 150px; }
+.wechat-transcript-dialog .feedback-field select { max-width: 100%; min-height: 36px; color: inherit; background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 40%, transparent); border-radius: 6px; padding-inline: 10px; font: inherit; }
+.wechat-transcript-text:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.wechat-transcript-files { margin: 6px 0 0; padding: 0; list-style: none; }
+.wechat-transcript-files li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 6px 0; }
+.wechat-transcript-files small { opacity: .8; white-space: nowrap; }
+.wechat-share-pending { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-width: 0; min-height: 76px; padding: 12px 14px; border: 1px solid var(--ent-brand-border, #e9c4c5); border-inline-start: 4px solid var(--ent-brand, #ae383d); border-radius: 8px; color: var(--ent-ink, #302e34); background: var(--ent-brand-softer, #fcf5f4); }
+.wechat-share-pending-icon { display: grid; width: 40px; height: 40px; place-items: center; border-radius: 8px; color: var(--ent-brand-ink, #9e343b); background: var(--ent-brand-soft, #f8e9e9); }
+.wechat-share-pending-copy { min-width: 0; }
+.wechat-share-pending-copy strong { display: block; font-size: 14px; line-height: 1.4; }
+.wechat-share-pending-copy p { margin: 3px 0 0; color: var(--ent-ink-3, #716a72); font-size: 12px; line-height: 1.45; }
+.wechat-share-pending-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.wechat-share-pending-actions button { min-height: 36px; padding: 0 12px; border: 1px solid transparent; border-radius: 6px; font: inherit; font-size: 12px; cursor: pointer; }
+.wechat-share-pending-actions button:focus-visible { outline: 2px solid var(--ent-brand-ink, #9e343b); outline-offset: 2px; }
+.wechat-share-pending-actions button:disabled { cursor: not-allowed; opacity: .55; }
+.wechat-share-pending-dismiss { color: var(--ent-ink-2, #514d55); background: transparent; }
+.wechat-share-pending-dismiss:hover { background: color-mix(in srgb, var(--ent-brand, #ae383d) 7%, transparent); }
+.wechat-share-pending-open { color: #fff; background: var(--ent-brand-solid, #ae383d); }
+.wechat-share-pending-open:hover:not(:disabled) { background: var(--ent-brand-deep, #8f2d34); }
+.ent-shell.dark .wechat-share-pending { border-color: var(--ent-brand-border); border-inline-start-color: var(--ent-brand); background: var(--ent-brand-softer); }
+.ent-shell.dark .wechat-share-pending-icon { color: var(--ent-brand-ink); background: var(--ent-brand-soft); }
+@media (max-width: 620px) {
+  .wechat-share-pending { grid-template-columns: 36px minmax(0, 1fr); gap: 10px; padding: 11px; }
+  .wechat-share-pending-icon { width: 36px; height: 36px; }
+  .wechat-share-pending-actions { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
+}
+:root[data-theme='dark'] .wechat-transcript-dialog select, .dark .wechat-transcript-dialog select, :root:has(.ent-shell.dark) .wechat-transcript-dialog select { color-scheme: dark; }
+@media (max-height: 580px) {
+  .feedback-dialog.wechat-transcript-dialog { padding: 16px; row-gap: 12px; }
+  .wechat-transcript-text { max-height: min(18dvh, 100px); }
+}
+@media (max-width: 440px) {
+  .wechat-transcript-dialog .feedback-field { flex-basis: 100%; }
+}

@@ -22,7 +22,7 @@ process.parentPort.on('message', ({ data }) => {
 })`
 
 async function fixture(t, { nested = false, version = '0.83.0', source = 'export function streamSimple() {}', dependency = 'production',
-  documentSource = documentWorker, browser = 'ready' } = {}) {
+  documentSource = documentWorker, browser = 'ready', pdfSource = 'export function renderMarkdownPdf() {}', nestedPdfMessage = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'sep-packaged-runtime-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const app = join(directory, 'app')
@@ -34,6 +34,15 @@ async function fixture(t, { nested = false, version = '0.83.0', source = 'export
     [dependency === 'production' ? 'dependencies' : 'devDependencies']: { [provider]: '0.83.0' },
   }))
   await writeFile(join(app, 'out/main/chunks/pi-task-worker-fixture.js'), 'export {}')
+  if (pdfSource !== null) await writeFile(join(app, 'out/main/chunks/pdf-export-fixture.js'), pdfSource)
+  if (nestedPdfMessage) {
+    for (const name of ['hast-util-to-jsx-runtime', 'vfile/node_modules/vfile-message']) {
+      const root = join(app, 'node_modules', name)
+      await mkdir(root, { recursive: true })
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', exports: './index.js' }))
+      await writeFile(join(root, 'index.js'), name === 'hast-util-to-jsx-runtime' ? "import 'vfile-message'" : 'export {}')
+    }
+  }
   await writeFile(join(app, 'out/main/document-preview-worker.js'), documentSource)
   await writeFile(join(providerRoot, 'package.json'), JSON.stringify({
     name: provider, version, type: 'module',
@@ -68,6 +77,7 @@ test('imports a packaged provider with Electron, including Chinese and spaced ar
   assert.equal(result.browser, 'ready')
   assert.equal(result.xlsx, 'ready')
   assert.equal(result.xlsxAnalysis, 'ready')
+  assert.equal(result.pdf, 'ready')
   assert.match(result.electron, /^33\./)
 })
 
@@ -86,6 +96,17 @@ test('rejects the released nested-only dependency layout even when development h
 test('rejects missing transitive imports rather than only checking package presence', async t => {
   const { archive } = await fixture(t, { source: "import 'missing-packaged-transport'; export function streamSimple() {}" })
   await assert.rejects(verifyPackagedRuntime(archive), /Packaged runtime import failed[\s\S]*missing-packaged-transport/)
+})
+
+test('rejects missing PDF chunks, exports and transitive dependencies', async t => {
+  const missing = await fixture(t, { pdfSource: null })
+  await assert.rejects(verifyPackagedRuntime(missing.archive), /Missing packaged PDF export module/)
+  const broken = await fixture(t, { pdfSource: 'export const renderMarkdownPdf = undefined' })
+  await assert.rejects(verifyPackagedRuntime(broken.archive), /Missing packaged PDF export function/)
+  // Reproduce the released sibling-only layout, despite a root copy in development.
+  const transitive = await fixture(t, { nestedPdfMessage: true,
+    pdfSource: "import 'hast-util-to-jsx-runtime'; export function renderMarkdownPdf() {}" })
+  await assert.rejects(verifyPackagedRuntime(transitive.archive), /Packaged runtime import failed[\s\S]*vfile-message/)
 })
 
 test('rejects a worker that reports XLSX extraction failure', async t => {

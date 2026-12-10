@@ -15,13 +15,15 @@ import { MediaQuoteApproval } from '../service/media-quote-approval'
 import { LocalMediaSettingsService } from '../service/local-media-settings-service'
 import { localMediaTarget } from '../domain/local-media-platform'
 import { finalDeliveryFileSchema } from '../domain/arrangement-delivery'
+import { WindowsWechatShareService } from '../service/windows-wechat-share-service'
+import { createWindowsWechatShareInstaller } from './create-windows-wechat-share-installer'
 /**
  * 后端组合根。
  *
  * 所有存储、服务和运行时依赖都在这里绑定。除运行时的惰性加载外，业务模块不创建
  * 隐藏单例，因此入口、生命周期和依赖方向都能从这个文件追踪。
  */
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { app, safeStorage, shell, systemPreferences } from 'electron'
 import { ConnectorService } from '../service/connector-service'
 import { WechatBindingService } from '../service/wechat-binding-service'
@@ -59,6 +61,7 @@ import { EmployeeDirectory } from '../service/employee-directory'
 import { ConversationService } from '../service/conversation-service'
 import { ConversationQueueService } from '../service/conversation-queue-service'
 import { ConversationQueueStore } from '../data/conversation-queue-store'
+import { ArrangementDiscussionStore } from '../data/arrangement-discussion-store'
 import { runtimeFailureEvent } from '../errors/runtime-feedback'
 import { TaskService } from '../service/task-service'
 import { TaskCreationGate } from '../service/task-creation-gate'
@@ -117,6 +120,21 @@ import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
 import type { ArrangementWorkPlan } from '../../src/shared/scheduled-tasks'
+import { nativeScriptAdmission } from './native-script-admission'
+
+declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
+declare const __SEP_STANDARD_SCRIPT_IMAGES__: unknown
+declare const __SEP_ISOLATED_NATIVE_CANDIDATE__: boolean
+const isolatedNativeCandidate = typeof __SEP_ISOLATED_NATIVE_CANDIDATE__ !== 'undefined' && __SEP_ISOLATED_NATIVE_CANDIDATE__
+
+function packagedNativeScripts() {
+  return nativeScriptAdmission({
+    packaged: app.isPackaged, platform: process.platform, arch: process.arch, candidate: isolatedNativeCandidate,
+    candidateOptIn: process.env.SEP_NATIVE_CHAT_SANDBOX,
+    candidatePins: typeof __SEP_NATIVE_CHAT_SCRIPT_IMAGES__ === 'undefined' ? null : __SEP_NATIVE_CHAT_SCRIPT_IMAGES__,
+    standardPins: typeof __SEP_STANDARD_SCRIPT_IMAGES__ === 'undefined' ? null : __SEP_STANDARD_SCRIPT_IMAGES__,
+  })
+}
 
 const log = logger.child('build-backend')
 
@@ -143,6 +161,7 @@ export interface BackendOptions {
  */
 class BackendRuntime {
   private readonly selectScheduledOutputDirectory: BackendOptions['selectScheduledOutputDirectory']
+  private arrangementDiscussionLifetime = new AbortController()
   readonly connectors: ConnectorService
   readonly wechat: WechatBindingService
   private readonly scheduledOperations: ScheduledOperations
@@ -177,6 +196,7 @@ class BackendRuntime {
   readonly media: MediaService
   readonly mediaQuoteApproval: MediaQuoteApproval
   readonly speech: SpeechService
+  readonly windowsWechatShare: WindowsWechatShareService
   private readonly speechRuntime: LazyAsync<SpeechRuntimePort>
   readonly video?: MockVideoHostService
   private readonly videoRuns?: VideoRunService
@@ -205,6 +225,17 @@ class BackendRuntime {
     this.selectScheduledOutputDirectory = selectScheduledOutputDirectory
     this.skillImport = skillImport
     this.userDataDir = userDataDir
+    const devShareResources = app.isPackaged ? '' : process.env.SEP_WINDOWS_SHARE_TARGET_DEV_RESOURCES?.trim() ?? ''
+    const devShareEnabled = process.defaultApp === true && isAbsolute(devShareResources)
+    const shareResourcesRoot = devShareEnabled ? devShareResources : process.resourcesPath
+    const shareMode = process.platform !== 'win32' || process.arch !== 'x64' ? 'unsupported'
+      : app.isPackaged || devShareEnabled ? 'manage' : process.defaultApp === true ? 'inspect' : 'unsupported'
+    const shareProtocolClient = devShareEnabled ? {
+      isDefaultProtocolClient: (protocol: string) => app.isDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
+      setAsDefaultProtocolClient: (protocol: string) => app.setAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
+      removeAsDefaultProtocolClient: (protocol: string) => app.removeAsDefaultProtocolClient(protocol, process.execPath, [app.getAppPath()]),
+    } : app
+    this.windowsWechatShare = new WindowsWechatShareService(this, createWindowsWechatShareInstaller(shareProtocolClient, shareResourcesRoot, shareMode, path => shell.openPath(path)))
     this.modelTraces = new ModelTraceStore(join(userDataDir, 'model-logs'))
     this.renderer = renderer
     this.isEncryptionAvailable = isEncryptionAvailable
@@ -533,7 +564,33 @@ class BackendRuntime {
       onFailure: (taskId, entry, error, scope, subscriptionId) => this.renderer.taskEvent(runtimeFailureEvent({ taskId, runId: entry.runId, subscriptionId, owner: scope }, error)),
     })
     this.tasks = new TaskService({ ...shared, taskRunStore: this.taskRunStore, workPlans: this.workPlans, creationGate,
-      rerunScheduledRun: (runId, requestId) => this.scheduledTasks.rerunScheduledRun(runId, requestId),
+      rerunScheduledRun: (runId, requestId, inputStrategy) => this.scheduledTasks.rerunScheduledRun(runId, requestId, inputStrategy),
+      arrangementDiscussion: {
+        store: new ArrangementDiscussionStore(userDataDir),
+        readExecution: (id, planHash) => this.arrangements.getDiscussionExecution(id, planHash),
+        readScheduledRun: async id => (await this.scheduledTasks.list()).occurrences.find(run => run.id === id),
+        authorization: () => ({ revision: this.authSession.getSessionRevision(), signal: this.arrangementDiscussionLifetime.signal }),
+        interpret: async (input, signal, toolAccess, owner, assertCurrent) => {
+          const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
+          signal.throwIfAborted()
+          assertCurrent()
+          return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'arrangement-discussion'),
+            getRefreshToken: () => { signal.throwIfAborted(); assertCurrent(); return this.authSession.getRefreshToken() },
+            onAuthenticationRequired: () => {
+              try { signal.throwIfAborted(); assertCurrent() } catch { return }
+              this.invalidateAuthentication()
+            },
+            requestToolApproval: async (request, detection, approvalSignal) => {
+              const runtime = await this.getTaskRuntime()
+              approvalSignal.throwIfAborted()
+              assertCurrent()
+              return runtime.requestTaskToolApproval(request, detection, approvalSignal)
+            },
+            discussionTools: { assertCurrent, resolveConnectorBinding: () => this.connectors.binding(owner),
+              wechatOutbound: turnSignal => this.wechat.outbound(owner, turnSignal) } })
+            .interpretArrangementDiscussion(input, signal, toolAccess)
+        },
+      },
       releaseTaskResources: async (taskId, scope) => { await this.runtime.peek()?.releaseTaskResources(taskId, scope) },
       media: this.media, runSnapshots: mediaStore, conversationQueue: this.conversationQueue })
     this.conversations = new ConversationService({ ...shared, tasks: this.tasks, workPlans: this.workPlans, queue: this.conversationQueue })
@@ -550,6 +607,7 @@ class BackendRuntime {
     this.resultFiles = new ResultFileService({
       scope: this,
       archive: this.resultArchive,
+      openCadApp: async (...args) => (await import('../runtime/cadgen-inline-preview')).openCadgenInlinePreview(...args),
       store: new ResultFileStore(userDataDir, previewFiles, taskId => this.tasks.get(taskId), mediaStore, videoStore,
         (...args) => this.attachments.resolveTaskFile(...args), (...args) => this.attachments.resolveMediaPreview(...args)),
       reveal: path => shell.showItemInFolder(path),
@@ -707,12 +765,12 @@ class BackendRuntime {
       tasks: this.taskManager, metadata: this.taskMetadataStore, attachments: this.attachments })
     const validateScheduledEmployee = (subscriptionId: string, modelId: string) => this.employees.validateScheduled(subscriptionId, modelId)
     const authorizeScheduledModel = (modelId: string) => this.employees.authorizeScheduledModel(modelId)
-    const employeePlanner = async (input: import('../../src/shared/scheduled-tasks').ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string) => {
+    const employeePlanner = async (input: import('../../src/shared/scheduled-tasks').ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: (attempt: 1 | 2) => void) => {
       const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
       return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'scheduled-planning'),
-        getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).plan(input, employee, signal, modelGrantId)
+        getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).plan(input, employee, signal, modelGrantId, report)
     }
-    const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
+    const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal, report?: (attempt: 1 | 2) => void): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
       const scope = this.currentScope()
       if (!scope) throw new AppError('AUTH_REQUIRED')
       const authorized = await this.employees.refresh()
@@ -737,7 +795,7 @@ class BackendRuntime {
       }
       const planner = await this.arrangementPlanner.get()
       const generated = await planner.plan({ planningId: randomUUID(), modelId: input.modelId, plannerModelId: input.modelId,
-        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledDelivery: true, onProgress: () => undefined })
+        draft, employees: catalog, plannerEmployees: catalog, signal, scheduledDelivery: true, onProgress: () => undefined, onCorrection: report })
       if (generated.unresolvedSteps?.length || !generated.nodes.length) return {
         status: 'blocked', reasons: generated.unresolvedSteps?.map(step => step.reason) ?? ['规划没有生成可执行工作步骤。'],
       }
@@ -754,7 +812,8 @@ class BackendRuntime {
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())
     this.scheduledTasks = new ScheduledTaskService({
-      connectorRevision: async scope => (await this.connectors.binding(scope))?.revision ?? null,
+      nativeScriptsForNewDefinitions: packagedNativeScripts()?.scheduled === true,
+      connectorSnapshot: (scope, workspaceDir) => this.connectors.scheduledCatalog(scope, workspaceDir),
       repository: scheduledStorage, scope: this, employee: validateScheduledEmployee, planner: employeePlanner, source: scheduledWorkSource,
       arrangementPlanner: arrangeScheduledWork, authorizeModel: authorizeScheduledModel,
       timeInterpreter: async (input, signal) => {
@@ -776,10 +835,10 @@ class BackendRuntime {
       })),
       authorize: validateScheduledEmployee,
       validateWorkspace: async workDir => { await scheduledStorage.validateWorkspace(workDir) },
-      interpret: async (input, signal) => {
+      interpret: async (input, signal, report) => {
         const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
         return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'scheduled-planning'),
-          getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).interpretCreation(input, signal)
+          getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).interpretCreation(input, signal, report)
       },
     })
   }
@@ -807,7 +866,10 @@ class BackendRuntime {
   }
 
   /** 收干净所有在跑的 run。运行时没加载过就没有 run。 */
-  async stopAll(): Promise<void> {
+  async stopAll(options?: { forLogin: boolean }): Promise<void> {
+    const discussionLifetime = this.arrangementDiscussionLifetime
+    discussionLifetime.abort()
+    this.attachments.wechatShares.changingWorkspace(options?.forLogin === true)
     this.connectorRuntime.peek()?.cancel()
     this.skills.cancelAllRewrites()
     this.conversationQueue.stop()
@@ -830,6 +892,7 @@ class BackendRuntime {
     await this.media.stopAll()
     await this.videoRuns?.stopAll()
     await this.runtime.peek()?.stopAll()
+    if (this.arrangementDiscussionLifetime === discussionLifetime) this.arrangementDiscussionLifetime = new AbortController()
   }
 
   /** Application shutdown/update includes import cleanup; consumer logout remains independent. */
@@ -945,6 +1008,11 @@ class BackendRuntime {
       log.warn('safeStorage encryption is not available on this platform')
     }
     const { TaskRuntime } = await import('../runtime/task-runtime')
+    const nativeScripts = packagedNativeScripts()
+    const scriptRuntime = nativeScripts ? await import('../runtime/conversation-script-runtime') : undefined
+    const brokerOptions = { imagePins: nativeScripts?.imagePins, systemRoot: process.env.SystemRoot,
+      resourcesPath: process.resourcesPath, userDataDir: this.userDataDir }
+    const scriptBackends = nativeScripts && scriptRuntime?.packagedScriptBackends(brokerOptions, this.taskManager, nativeScripts.scheduled)
     const mediaTarget = localMediaTarget(process.platform, process.arch)
     const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
@@ -952,11 +1020,16 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
+      conversationPythonBackend: scriptBackends?.conversation.python,
+      conversationPowerShellBackend: scriptBackends?.conversation.powershell,
+      scheduledScriptBackends: scriptBackends?.scheduled,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,
       localMedia,
       connectorBinding: owner => this.connectors.binding(owner),
+      scheduledConnectorBinding: (owner, entry, signal) => this.connectors.scheduledBinding(owner, entry, signal),
+      scheduledConnectorTools: (owner, catalog) => this.connectors.withCachedTools(owner, catalog),
       scheduledOperations: this.scheduledOperations,
       onConversationSettled: async (taskId, runId, owner, wechat) => {
         if (wechat) await this.wechat.settled(taskId, runId, owner)

@@ -8,7 +8,7 @@ import type { ScheduledWechatItem } from '../domain/scheduled-wechat-delivery'
 import { wechatText } from '../domain/wechat-inbox'
 import { AppError } from '../errors/app-error'
 import { WechatOutboundUnavailableError, WechatOutboundUncertainError } from '../errors/wechat-outbound-error'
-import type { ConversationWechatFiles, SendWechatFile } from './conversation-wechat-files'
+import { bindConversationWechatFiles, requestsWechatFileSend, type ConversationWechatFiles, type SendWechatFile } from './conversation-wechat-files'
 
 export const wechatSendInputSchema = z.union([
   z.strictObject({ text: wechatText }),
@@ -21,6 +21,23 @@ export type SendWechat = (input: WechatSendInput, signal?: AbortSignal) => Promi
 export interface WechatOutboundPort extends ConversationWechatFiles {
   recipientKey?: string
   sendText(body: string, signal?: AbortSignal): Promise<boolean>
+}
+
+export function bindDesktopWechatTools(options: {
+  port: WechatOutboundPort
+  prompt: string
+  fileAccess?: Omit<Parameters<typeof bindConversationWechatFiles>[0], 'port' | 'assertActive'>
+  assertActive(signal?: AbortSignal): void
+}): { maySend: boolean; sendWechat: SendWechat; sendWechatFile?: SendWechatFile } {
+  const maySend = requestsWechatFileSend(options.prompt, false) &&
+    !/(?:创建|新建|添加|设置|修改|编辑|配置)[^。！？\n]{0,32}定时任务|\b(?:create|set up|edit)\b[^.!?\n]{0,32}\b(?:schedule|scheduled task)\b/iu.test(options.prompt)
+  const assertActive = (signal?: AbortSignal) => {
+    options.assertActive(signal)
+    if (!maySend) throw new AppError('INVALID_STATE', { message: '本轮用户没有要求立即发送到绑定微信，未发送。' })
+  }
+  const sendWechatFile = options.fileAccess ? bindConversationWechatFiles({ ...options.fileAccess,
+    port: { ...options.port, fullFileAccess: true }, assertActive }) : undefined
+  return { maySend, sendWechatFile, sendWechat: bindWechatSend({ port: options.port, file: sendWechatFile, assertActive }) }
 }
 
 async function submitScheduledWechat(execution: ScheduledToolExecution, recipientKey: string | undefined, identity: readonly string[],

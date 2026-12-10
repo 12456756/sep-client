@@ -32,7 +32,8 @@ export const ConversationProcessView = React.memo(function ConversationProcessVi
           return <div key={entry.id} className={`ent-conversation-operation ${state ?? ''}`}>
             <Icon size={14} className={state === 'running' ? 'ent-spin' : undefined} aria-hidden />
             <span>{entry.text}{entry.toolName ? <code>{entry.toolName}</code> : null}</span>
-            <small>{state === 'completed' ? '已完成' : state === 'failed' ? '失败' : state === 'running' ? '进行中' : state === 'interrupted' ? '已中断' : ''}</small>
+            <small>{state === 'completed' ? '已完成' : state === 'failed' ? '失败' : state === 'running' ? '进行中' : state === 'interrupted' ? '已中断'
+              : state === 'unconfirmed' ? '待核实' : state === 'waiting-user' ? '待处理' : ''}</small>
           </div>
       })}
       {!entries.length ? <p className="ent-conversation-process-empty">{active ? '正在进行…' : loading ? '正在读取工作过程…' : '暂无可展示的执行过程'}</p> : null}

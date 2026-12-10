@@ -8,12 +8,12 @@ import { ConnectorProcessDirectories } from '../data/connector-process-directori
 import type { TaskOwnerScope } from '../data/scope-path'
 import { FeishuWorkspaceRuntime } from './feishu-workspace'
 import { feishuSchemaArgs, runFeishu, validateFeishuArgs, type FeishuRunner } from './feishu-command'
-import type { FeishuToken } from './feishu-oauth'
+import { FeishuAuthorizationExpired, type FeishuToken } from './feishu-oauth'
 
 const owner = { enterpriseId: 'e', memberId: 'a' }
 const other = { enterpriseId: 'e', memberId: 'b' }
 const token = (): FeishuToken => ({ accessToken: 'private-user-token', refreshToken: 'private-refresh-token', expiresAt: Date.now() + 3600000, refreshExpiresAt: Date.now() + 86400000, scope: 'docs:document:read' })
-async function fixture() {
+async function fixture(refresh?: () => Promise<FeishuToken>) {
   const base = process.env.CSEP_TEST_TEMP ?? tmpdir()
   await mkdir(base, { recursive: true })
   const root = await mkdtemp(join(base, 'feishu-'))
@@ -36,7 +36,7 @@ async function fixture() {
         await new Promise<void>(resolve => { complete = resolve; signal.addEventListener('abort', () => resolve(), { once: true }) })
         return token()
       },
-      refresh: async () => { refreshes++; return { ...token(), accessToken: 'rotated-access-token' } },
+      refresh: async () => { refreshes++; return refresh ? refresh() : { ...token(), accessToken: 'rotated-access-token' } },
       revoke: async () => { revokes++ },
     },
     runner: async options => { calls.push(options); return { text: options.args[0] === 'skills' ? '{"content":"official Feishu instructions"}' : '{"ok":true,"data":[],"next_page_token":"next-page"}', isError: false } },
@@ -113,6 +113,34 @@ test('Feishu rotating refresh is serialized and committed before concurrent busi
   assert.ok(f.calls.every(call => call.identity?.token.accessToken === 'rotated-access-token'))
   assert.equal((await f.store.read(owner) as { token: FeishuToken }).token.accessToken, 'rotated-access-token')
   f.runtime.cancel()
+})
+
+test('a transient scheduled token refresh failure is retryable but a revoked grant is refused', async t => {
+  let failure: Error | undefined = new TypeError('offline')
+  const f = await fixture(async () => { if (failure) throw failure; return token() })
+  t.after(() => f.runtime.cancel())
+  await f.runtime.connect(owner); await f.finish()
+  const expire = async () => {
+    const stored = await f.store.read(owner) as { revision: string; token: FeishuToken }
+    stored.token.expiresAt = Date.now() - 1
+    await f.store.write(owner, stored)
+    return stored.revision
+  }
+  const revision = await expire()
+  const preparation = new AbortController().signal
+  await assert.rejects(f.runtime.binding(owner, preparation), /offline/)
+  assert.equal(f.runtime.authorizationInvalid(owner, revision), false)
+  assert.equal(f.calls.length, 0)
+  failure = undefined
+  const restored = await f.runtime.binding(owner, preparation)
+  assert.equal(restored?.revision, revision)
+  assert.equal((await restored?.commands?.[0]?.execute(['task', '+list'], f.root))?.isError, false)
+  assert.equal(f.calls.length, 1)
+  await expire()
+  failure = new FeishuAuthorizationExpired()
+  await assert.rejects(f.runtime.binding(owner, preparation), { reason: 'authorization-changed' })
+  assert.equal(f.runtime.authorizationInvalid(owner, revision), true)
+  assert.equal(f.calls.length, 1)
 })
 
 test('Feishu cancellation and signout prevent late OAuth credentials from being saved', async () => {

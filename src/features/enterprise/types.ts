@@ -197,6 +197,7 @@ export interface WorkItem {
   title: string;
   /** 本机持久化的置顶时间，未置顶为 null。 */
   pinnedAt?: number | null;
+  lastArrangementDiscussionAt?: number;
   goal: string;
   /** 对话式工作与流程式工作走不同的页面，但在记录里统一呈现。 */
   kind: 'conversation' | 'flow';
@@ -309,7 +310,7 @@ export type AppRoute =
   /** employeeId 只在 chat 下有意义：从员工页点「安排工作」时预选那位同事。 */
   | { name: 'arrange'; templateId?: string; mode?: ArrangeMode; employeeId?: string }
   | { name: 'records'; bucket?: 'all' | 'active' | 'mine' | 'done' | 'stopped'; workType?: 'all' | 'conversation' | 'arrangement'; search?: string }
-  | { name: 'scheduled'; taskId?: string; view?: 'new' | 'edit' | 'configuration' | 'history' | 'creations'; runId?: string }
+  | { name: 'scheduled'; taskId?: string; view?: 'new' | 'edit' | 'configuration' | 'history' | 'creations'; runId?: string; editSection?: 'data-range' }
   | { name: 'work'; workId: string; executionTaskId?: string }
   | { name: 'skills'; skillId?: string; employeeFilterId?: string; sourceEmployeeId?: string; returnTo?: { name: 'skill-list' } | { name: 'employee'; employeeId: string } }
   | { name: 'knowledge'; kbId?: string }

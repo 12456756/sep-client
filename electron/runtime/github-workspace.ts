@@ -74,6 +74,11 @@ export class GitHubWorkspaceRuntime implements ConnectorRuntimePort {
     for (const controller of this.leases.values()) controller.abort()
     this.attempts.clear(); this.leases.clear(); this.versions.clear()
   }
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.read(scope)
+    return record && this.current(scope) ? { revision: record.revision, account: record.login, remote: true,  } : undefined
+  }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     const epoch = this.epoch
     if (!this.current(scope)) return undefined

@@ -1,6 +1,7 @@
 import { gitHubCredentialsSchema, qqMailCredentialsSchema, type ConnectorId, type ConnectorState, type GitHubCredentials, type QQMailCredentials } from '../../src/shared/connectors'
 import { MAIL_ASSISTANT_INVALID, mailAssistantCredentialsSchema, type MailAssistantCredentials } from '../../src/shared/mail-assistant'
-import { ConnectorInputError } from '../domain/connectors'
+import { ConnectorInputError, ScheduledConnectorError } from '../domain/connectors'
+import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
 import type { ConnectorBinding, ConnectorRegistryPort } from '../domain/connectors'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { appError } from '../errors/app-error'
@@ -15,7 +16,8 @@ export class ConnectorService {
     if (id === 'github') throw appError('INVALID_ARGUMENT', { message: '请填写 GitHub 个人访问令牌后连接。' })
     if (id === 'mail-assistant') throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
     try { await (await (await this.runtime()).provider(id)).connect(owner) }
-    catch { throw appError('INVALID_ARGUMENT', { message: '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
+    catch (error) { throw appError('INVALID_ARGUMENT', { message: id === 'cad-toolbox' && error instanceof ConnectorInputError
+      ? error.message : '无法发起连接器授权，请检查网络和系统安全存储后重试。' }) }
   }
   async disconnect(id: ConnectorId): Promise<void> { const owner = requireScope(this.scope); await (await (await this.runtime()).provider(id)).disconnect(owner) }
   async resolveDouyinShare(url: string): Promise<{ id: string }> {
@@ -36,6 +38,14 @@ export class ConnectorService {
     catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '无法保存邮箱连接，请检查系统安全存储后重试。' }) }
   }
   async binding(owner: TaskOwnerScope): Promise<ConnectorBinding | undefined> { return (await this.runtime()).binding(owner) }
+  async bindingFor(id: ConnectorId, owner: TaskOwnerScope): Promise<ConnectorBinding | undefined> { return (await this.runtime()).bindingFor(id, owner) }
+  async scheduledCatalog(owner: TaskOwnerScope, workspaceDir: string) { return (await this.runtime()).scheduledCatalog(owner, workspaceDir) }
+  async withCachedTools(owner: TaskOwnerScope, catalog: ScheduledConnectorCatalog) { return (await this.runtime()).withCachedTools?.(owner, catalog) ?? catalog }
+  async scheduledBinding(owner: TaskOwnerScope, entry: ScheduledConnectorEntry, signal: AbortSignal) {
+    const binding = await (await this.runtime()).scheduledBinding?.(owner, entry, signal)
+    if (!binding) throw new ScheduledConnectorError('unavailable')
+    return binding
+  }
   async connectMailAssistant(credentials: MailAssistantCredentials): Promise<void> {
     const owner = requireScope(this.scope)
     const parsed = mailAssistantCredentialsSchema.safeParse(credentials)
@@ -47,7 +57,11 @@ export class ConnectorService {
     const owner = requireScope(this.scope)
     const parsed = gitHubCredentialsSchema.safeParse(credentials)
     if (!parsed.success) throw appError('INVALID_ARGUMENT', { message: '请输入有效的 GitHub 个人访问令牌并选择访问模式。' })
-    try { await (await (await this.runtime()).provider('github')).connect(owner, parsed.data) }
+    try {
+      const registry = await this.runtime()
+      await (await registry.provider('github')).connect(owner, parsed.data)
+      registry.warmCatalog?.('github', owner)
+    }
     catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : 'GitHub 连接失败，请检查网络和系统安全存储后重试。' }) }
   }
 }

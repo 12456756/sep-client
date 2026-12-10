@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   platform: 'win32',
   previewArrangementDocument: input => ipcRenderer.invoke('result-test:document-preview', input),
   previewResultFile: input => ipcRenderer.invoke('result-test:preview', input),
+  requestCadPreviewTool: input => ipcRenderer.invoke('result-test:cad-preview-tool', input),
   previewAttachment: input => ipcRenderer.invoke('result-test:attachment-image', input),
   releaseResultFilePreview: input => ipcRenderer.invoke('result-test:release', input),
   revealResultFile: input => ipcRenderer.invoke('result-test:reveal', input),
@@ -21,6 +22,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelAttachmentImport: async () => ({ success: true }),
   bindAttachmentPaste: () => () => {},
   onAttachmentPaste: () => () => {},
+  getArrangementDiscussion: async taskId => ({ success: true, discussion: { taskId, messages: [] } }),
   getTaskTimeline: async () => ({ success: true, data: [] }),
   listTaskRuns: async () => ({ success: true, runs: [] }),
   conversationQueue: async ({ taskId, action }) => {

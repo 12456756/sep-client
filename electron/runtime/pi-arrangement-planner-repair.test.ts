@@ -78,11 +78,21 @@ describe('planning validation repair requests', () => {
     assert.equal(h.disposals, 1)
   })
 
-  it('does not limit the number of content corrections', async () => {
-    const h = harness([...Array.from({ length: 8 }, () => ({ text: 'not JSON', stopReason: 'stop' })), { text: valid, stopReason: 'stop' }])
-    const result = await h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} })
-    assert.equal(result.title, 'Report')
-    assert.equal(h.prompts.length, 9)
+  it('stops on a repeated syntax rejection, even at a different offset', async () => {
+    const h = harness([{ text: valid + '"', stopReason: 'stop' }, { text: ' ' + valid + '"', stopReason: 'stop' }])
+    const attempts: number[] = []
+    await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees, onProgress() {}, onCorrection: n => attempts.push(n) }),
+      { code: 'PLANNING_FAILED', details: { correctionStop: 'repeated-error' } })
+    assert.equal(h.prompts.length, 2)
+    assert.match(h.prompts[1]!, /结束后还有多余字符/)
+    assert.deepEqual(attempts, [1])
+  })
+
+  it('stops after two corrections even when each rejection is different', async () => {
+    const h = harness([{ text: 'not JSON' }, { text: '{' }, { text: '{"nodes":[]}' }])
+    await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees, onProgress() {} }),
+      { code: 'PLANNING_FAILED', details: { correctionStop: 'attempt-limit' } })
+    assert.equal(h.prompts.length, 3)
   })
 
   it('sends the exact attachment failure to the worker and accepts the corrected response', async () => {
@@ -99,13 +109,13 @@ describe('planning validation repair requests', () => {
     assert.doesNotMatch(h.prompts[1]!, /stack|causeFingerprint/)
   })
 
-  it('can cancel during repeated content corrections', async () => {
+  it('can cancel while the correction is in progress', async () => {
     const controller = new AbortController()
-    const h = harness(Array.from({ length: 10 }, () => ({ text: 'not JSON', stopReason: 'stop' })), index => {
-      if (index === 5) controller.abort()
+    const h = harness([{ text: 'not JSON', stopReason: 'stop' }, { text: valid, stopReason: 'stop' }], index => {
+      if (index === 1) controller.abort()
     })
     await assert.rejects(h.planner.plan({ planningId: 'p', draft, employees, signal: controller.signal, onProgress() {} }), error => error instanceof Error && error.name === 'AbortError')
-    assert.equal(h.prompts.length, 6)
+    assert.equal(h.prompts.length, 2)
     assert.ok(h.aborts > 0)
     assert.equal(h.disposals, 1)
   })

@@ -11,6 +11,7 @@ import { ConnectorInputError, type ConnectorBinding, type ConnectorCommandResult
 import { runDouyin, douyinSchemaArgs, validateDouyinArgs, type DouyinRunner } from './douyin-command'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+const commandDefinition = { id: 'douyin', name: '抖音', instructions: { reference: 'Read SKILL.md for the personal Douyin source research and production workflow.', schema: 'Read parameter help for video list, user favorites, video text or video parse.', execute: 'Read your own Douyin posts and favorites or accessible text for a supplied video ID. No publishing, messaging, search or downloads.' } } as const
 const disconnected = { id: 'douyin', status: 'disconnected' } as const
 const envelope = z.object({ ok: z.boolean(), data: z.unknown().optional(), error: z.object({ code: z.string().max(80).optional(), message: z.string().max(2048).optional() }).optional() })
 const login = z.object({ status: z.enum(['success', 'pending']), qr_image_path: z.string().max(1024).optional(), expires_at: z.union([z.number().int(), z.string().max(40)]).optional(), retry_after_seconds: z.number().positive().max(60).optional() })
@@ -219,6 +220,13 @@ export class DouyinWorkspaceRuntime implements ConnectorRuntimePort {
     this.attempts.clear(); this.leases.clear(); this.failures.clear()
   }
 
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.options.credentials.read(scope)
+    return record && this.current(scope) ? { revision: record.revision,  command: commandDefinition, } : undefined
+  }
+  authorizationInvalid(scope: TaskOwnerScope): boolean { return this.expired.has(key(scope)) }
+  pendingRecovery(scope: TaskOwnerScope): Promise<unknown> | undefined { return this.recovered.get(key(scope)) }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     const owner = key(scope)
     const lifetime = this.lifetime.signal
@@ -264,7 +272,7 @@ export class DouyinWorkspaceRuntime implements ConnectorRuntimePort {
       return outcome
     }).catch(() => errorResult('抖音查询未完成，请检查连接状态后重试。'))
     return { revision: record.revision, servers: [], fetch, commands: [{
-      id: 'douyin', name: '抖音', instructions: { reference: 'Read SKILL.md for the personal Douyin source research and production workflow.', schema: 'Read parameter help for video list, user favorites, video text or video parse.', execute: 'Read your own Douyin posts and favorites or accessible text for a supplied video ID. No publishing, messaging, search or downloads.' },
+      ...commandDefinition,
       reference: async (path, source) => { source?.throwIfAborted(); if (!valid() || path !== 'SKILL.md') throw new ConnectorInputError('抖音参考不可用。'); return guide },
       schema: (path, source) => invoke(douyinSchemaArgs(path), source),
       evaluateCommand: args => { try { validateDouyinArgs(args); return { kind: 'read' } } catch { return undefined } },

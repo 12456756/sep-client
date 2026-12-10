@@ -1,5 +1,5 @@
-export type SettingsPageId = 'general' | 'account' | 'account-password' | 'voice' | 'multimedia'
-export type SettingsSectionId = 'permissions' | 'models' | 'workspace' | 'window' | 'profile' | 'enterprise' | 'password' | 'speech' | 'multimedia'
+export type SettingsPageId = 'general' | 'account' | 'account-password' | 'voice' | 'multimedia' | 'wechat-share'
+export type SettingsSectionId = 'permissions' | 'models' | 'workspace' | 'window' | 'profile' | 'enterprise' | 'password' | 'speech' | 'multimedia' | 'wechat-share'
 
 interface SettingsSection {
   id: SettingsSectionId
@@ -35,6 +35,9 @@ const SETTINGS_PAGES: readonly SettingsPage[] = [
   ] },
   { id: 'voice', title: '语音', group: '个人', sections: [
     { id: 'speech', title: '语音输入', keywords: '允许语音输入 麦克风 权限 系统 设置 microphone' },
+  ] },
+  { id: 'wechat-share', title: '微信分享', group: '个人', sections: [
+    { id: 'wechat-share', title: '微信聊天记录分享', keywords: '微信 聊天记录 分享 Windows 入口 安装 证书 wechat' },
   ] },
 ]
 

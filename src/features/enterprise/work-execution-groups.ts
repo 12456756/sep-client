@@ -18,8 +18,9 @@ export function groupWorkExecutions(works: readonly WorkItem[]): WorkExecutionGr
     const executions = [...entries].sort((a, b) => (b.executionGroup?.number ?? 1) - (a.executionGroup?.number ?? 1) || b.createdAt - a.createdAt)
     const root = entries.find(item => item.id === rootTaskId) ?? executions.at(-1)!
     const representative = executions.find(item => item.isActive) ?? executions[0]!
+    const lastArrangementDiscussionAt = Math.max(0, ...entries.map(item => item.lastArrangementDiscussionAt ?? 0)) || undefined
     return { executions, work: { ...representative, id: rootTaskId, recordKey: root.recordKey,
-      title: root.title, pinnedAt: root.pinnedAt, updatedAt: Math.max(...entries.map(item => item.updatedAt)) } }
+      title: root.title, pinnedAt: root.pinnedAt, lastArrangementDiscussionAt, updatedAt: Math.max(...entries.map(item => item.updatedAt)) } }
   })
 }
 

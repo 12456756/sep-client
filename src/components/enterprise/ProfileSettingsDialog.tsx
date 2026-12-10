@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { ArrowLeft, Camera, CircleUserRound, Clapperboard, ImagePlus, KeyRound, LogOut, Mic, PanelLeft, RefreshCw, Search, Settings, X } from 'lucide-react'
+import { ArrowLeft, Camera, CircleUserRound, Clapperboard, ImagePlus, KeyRound, LogOut, MessageSquareShare, Mic, PanelLeft, RefreshCw, Search, Settings, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { PROFILE_IMAGE_MAX_BYTES, PROFILE_IMAGE_SIZE_MESSAGE, type ClientProfile } from '../../shared/profile-wallet-contracts'
 import type { UploadInput } from '../../shared/ipc'
@@ -14,6 +14,7 @@ import { DefaultWorkspaceSettings } from './DefaultWorkspaceSettings'
 import { ResultArchiveSettings } from './ResultArchiveSettings'
 import { LocalMediaTempSettings } from './LocalMediaTempSettings'
 import { MultimediaSettings } from './MultimediaSettings'
+import { WindowsWechatShareSettings } from './WindowsWechatShareSettings'
 import { getSettingsPages, type SettingsPageId, type SettingsSectionId } from '../../features/enterprise/settings-catalog'
 import '../../styles/settings.css'
 
@@ -62,7 +63,7 @@ export function ProfileSettingsDialog({
   const matches = getSettingsPages(canManage, speechSupported, query)
   const currentPage = pages.find(page => page.id === activePage) ?? pages[0]
   const visiblePages = searching ? matches : currentPage ? [currentPage] : []
-  const pageIcons = { general: Settings, account: CircleUserRound, 'account-password': KeyRound, voice: Mic, multimedia: Clapperboard }
+  const pageIcons = { general: Settings, account: CircleUserRound, 'account-password': KeyRound, voice: Mic, multimedia: Clapperboard, 'wechat-share': MessageSquareShare }
 
   useEffect(() => setLogoFailed(false), [profile?.enterprise?.logo])
   useEffect(() => { content.current?.scrollTo(0, 0) }, [activePage, query])
@@ -121,6 +122,7 @@ export function ProfileSettingsDialog({
       <input ref={logoInput} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void choose('logo', event.target.files?.[0]); event.target.value = '' }} />
     </div>,
     speech: <SpeechSettings />,
+    'wechat-share': <WindowsWechatShareSettings />,
   }
 
   return (

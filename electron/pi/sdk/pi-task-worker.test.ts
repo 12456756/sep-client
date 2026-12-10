@@ -12,6 +12,7 @@ import type { PiAgentRuntime, PiAgentSession, PiAgentSessionConfig } from './pi-
 import { advanceModelRequestProgress, type ModelRequestProgress } from '../../domain/model-request-progress'
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
+import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
 import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
 
 const temporaryDirectories: string[] = []
@@ -75,6 +76,14 @@ function context(root: string) {
 }
 
 describe('PiTaskWorker', () => {
+  it('rejects connector catalog resolution in isolated text execution', async () => {
+    assert.throws(() => new PiTaskWorker({
+      context: { ...context('workspace'), isolatedTextOnly: true, resolveConnectorBindingFor: async () => undefined },
+      getRefreshToken: () => 'mock', onAuthenticationRequired() {}, onEvent() {},
+      onApprovalRequest: async () => false,
+    }), /Isolated text execution cannot use shared sessions, connectors or attachments/)
+  })
+
   it('forwards validated approval details with the originating run identity', async () => {
     const approval = { toolName: 'mcp__playwright__browser_navigate', input: {}, registeredTool: true,
       summary: { kind: 'browser-navigate', origin: 'https://example.test' } } as const
@@ -294,7 +303,7 @@ describe('PiTaskWorker', () => {
       const scheduleTool = requests[0].tools?.find(tool => tool.function.name === CREATE_SCHEDULED_TASK_TOOL)
       const parameters = scheduleTool?.function.parameters as { type: string; properties: Record<string, unknown>; additionalProperties: boolean }
       assert.equal(parameters.type, 'object')
-      assert.deepEqual(Object.keys(parameters.properties), ['action', 'candidate'])
+      assert.deepEqual(Object.keys(parameters.properties), ['action', 'candidate', 'sourceTurns'])
       assert.equal(parameters.additionalProperties, false)
       for (const name of SCHEDULE_MANAGEMENT_TOOLS) assert.ok(requests[0].tools?.some(tool => tool.function.name === name), name)
       await planned.run('Run a previously scheduled job')
@@ -681,6 +690,7 @@ describe('PiTaskWorker', () => {
       context: {
         ...context(root),
         gatewayUrl: `http://127.0.0.1:${address.port}/v1`,
+        disablePython: true,
         toolPolicy: {
           allowedTools: ['read', 'grep', 'find', 'ls'],
           allowedPaths: [], deniedPaths: [], commandPolicy: 'disabled',
@@ -704,7 +714,7 @@ describe('PiTaskWorker', () => {
           ? (fn as Record<string, unknown>).name
           : undefined
       })
-      assert.deepEqual(names.filter(name => !String(name).startsWith('mcp__')), ['read', 'grep', 'find', 'ls'])
+      assert.deepEqual(names.filter(name => !String(name).startsWith('mcp__')), ['read', 'grep', 'find', 'ls', 'get_current_time'])
       assert.ok(names.includes('mcp__playwright__browser_navigate'))
       assert.ok(names.includes('mcp__playwright__browser_snapshot'))
       assert.ok(!names.includes('mcp__playwright__browser_evaluate'))
@@ -1100,8 +1110,45 @@ it('never opens a shared browser lease after cancellation during connector setup
 })
 
 
-for (const recover of [true, false]) {
-  it(`real SDK returns unknown-tool errors to the model and ${recover ? 'allows correction' : 'allows correction after four identical invalid batches'}`, { timeout: 20000 }, async () => {
+it('requests JSON object mode only on explicitly verified tool-free gateway/model combinations', async () => {
+  const bodies: Array<Record<string, unknown>> = []
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(Buffer.from(chunk))
+    bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    writeChunk(response, { role: 'assistant', content: '{}' })
+    writeChunk(response, {}, 'stop')
+    response.end('data: [DONE]\n\n')
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const gatewayUrl = `http://127.0.0.1:${address.port}/v1`
+  try {
+    for (const { modelId, disableTools, jsonObjectResponse } of [
+      { modelId: 'model-a', disableTools: true, jsonObjectResponse: true },
+      { modelId: 'unlisted', disableTools: true, jsonObjectResponse: true },
+      { modelId: 'model-a', disableTools: false, jsonObjectResponse: true },
+      { modelId: 'model-a', disableTools: true, jsonObjectResponse: false },
+    ]) {
+      const worker = new PiTaskWorker({
+        context: { ...context(await makeDirectory()), modelId, gatewayUrl, disableTools, jsonObjectResponse, mcpServers: [] },
+        runtime: new PiCodingAgentAdapter([{ modelId: 'model-a', gatewayUrl }]), createTokenManager: () => new FakeTokenManager(),
+        getRefreshToken: () => 'test-refresh', onAuthenticationRequired() {}, onApprovalRequest: async () => false, onEvent() {},
+      })
+      try { await worker.run('Return a JSON object.') } finally { await worker.dispose() }
+    }
+    assert.deepEqual(bodies.map(body => body.response_format), [{ type: 'json_object' }, undefined, undefined, undefined])
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
+})
+
+for (const scenario of ['recover', 'mixed-progress', 'repeated-only-failure'] as const) {
+  const includeLs = scenario !== 'repeated-only-failure'
+  it(`real SDK reports unknown-tool failures: ${scenario}`, { timeout: 20000 }, async () => {
     const requests: Array<{ messages: Array<Record<string, unknown>> }> = []
     const logs: LogRecord[] = []
     const restoreLog = setLogSink(record => { logs.push(record) })
@@ -1112,18 +1159,18 @@ for (const recover of [true, false]) {
         requests.push(JSON.parse(body))
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         const round = requests.length
-        if ((recover && round === 2) || round > 4) {
+        if ((scenario === 'recover' && round === 2) || round > 4) {
           writeChunk(response, { role: 'assistant', content: 'Done' })
           writeChunk(response, {}, 'stop')
         } else {
           // Fragmented SSE arguments with stable indexes; two independent calls in one response.
           writeChunk(response, { role: 'assistant', tool_calls: [
-            { index: 0, id: `ls-${round}`, type: 'function', function: { name: 'ls', arguments: '' } },
-            { index: 1, id: `unknown-${round}`, type: 'function', function: { name: 'tool', arguments: '' } },
+            ...(includeLs ? [{ index: 0, id: `ls-${round}`, type: 'function', function: { name: 'ls', arguments: '' } }] : []),
+            { index: includeLs ? 1 : 0, id: `unknown-${round}`, type: 'function', function: { name: 'tool', arguments: '' } },
           ] })
           writeChunk(response, { tool_calls: [
-            { index: 0, function: { arguments: '{}' } },
-            { index: 1, function: { arguments: '{"privateValue":"do-not-log-tool-arguments"}' } },
+            ...(includeLs ? [{ index: 0, function: { arguments: '{}' } }] : []),
+            { index: includeLs ? 1 : 0, function: { arguments: '{"privateValue":"do-not-log-tool-arguments"}' } },
           ] })
           writeChunk(response, {}, 'tool_calls')
         }
@@ -1146,20 +1193,21 @@ for (const recover of [true, false]) {
       onEvent: event => { events.push(event) },
     })
     try {
-      await worker.run('List files')
-      assert.equal(requests.length, recover ? 2 : 5)
+      if (includeLs) await worker.run('List files')
+      else await assert.rejects(worker.run('List files'), { message: RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED })
+      assert.equal(requests.length, scenario === 'mixed-progress' ? 5 : 2)
       for (let round = 1; round < requests.length; round++) {
         const messages = requests[round]!.messages
         const unknownResult = messages.find(message => message.tool_call_id === `unknown-${round}`)
         assert.equal(unknownResult?.role, 'tool')
         assert.match(String(unknownResult?.content), /Tool tool not found/)
-        assert.ok(messages.some(message => message.role === 'tool' && message.tool_call_id === `ls-${round}`))
+        if (includeLs) assert.ok(messages.some(message => message.role === 'tool' && message.tool_call_id === `ls-${round}`))
       }
       const endings = events.filter(event => event.type === 'tool_execution_end').map(event => event.data as { toolName: string; success: boolean })
-      assert.ok(endings.some(event => event.toolName === 'ls' && event.success))
+      assert.equal(endings.some(event => event.toolName === 'ls' && event.success), includeLs)
       assert.ok(endings.some(event => event.toolName === 'tool' && !event.success))
       assert.equal(events.some(event => event.type === 'auto_retry_start'), false)
-      assert.equal(events.some(event => event.type === 'tool_loop_detected'), false)
+      assert.equal(events.some(event => event.type === 'tool_loop_detected'), !includeLs)
       const audit = logs.find(record => record.message === 'provider returned unavailable tool calls')
       assert.ok(audit, 'streamed tool names must be audited after SDK assembly, not through nonexistent response.body')
       assert.deepEqual(audit.fields['toolNames'], ['tool'])
@@ -1173,6 +1221,60 @@ for (const recover of [true, false]) {
   })
 }
 
+
+for (const corrected of [true, false]) {
+  it(`real SDK returns invalid tool arguments to the model and ${corrected ? 'accepts a correction' : 'stops a repeated failure'}`, { timeout: 20_000 }, async () => {
+    const requests: Array<{ messages: Array<Record<string, unknown>> }> = []
+    const server = createServer((request, response) => {
+      let body = ''
+      request.on('data', chunk => { body += String(chunk) })
+      request.on('end', () => {
+        requests.push(JSON.parse(body))
+        const round = requests.length
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        if (round <= 2) {
+          const args = corrected && round === 2 ? {} : { path: { privateNote: 'do-not-repeat-invalid-arguments' } }
+          writeChunk(response, { role: 'assistant', tool_calls: [{ index: 0, id: `list-${round}`, type: 'function',
+            function: { name: 'ls', arguments: JSON.stringify(args) } }] })
+          writeChunk(response, {}, 'tool_calls')
+        } else {
+          writeChunk(response, { role: 'assistant', content: 'Done' })
+          writeChunk(response, {}, 'stop')
+        }
+        response.end('data: [DONE]\n\n')
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    const root = await makeDirectory()
+    const file = 'tool-argument-validation-fixture.txt'
+    await writeFile(join(root, file), 'fixture')
+    const events: Array<{ type: string; data: unknown }> = []
+    const worker = new PiTaskWorker({ context: { ...context(root), gatewayUrl: `http://127.0.0.1:${address.port}/v1`, mcpServers: [],
+      toolPolicy: { allowedTools: ['ls'], allowedPaths: [], deniedPaths: [], commandPolicy: 'disabled', approvalMode: 'confirm-each', workspaceDir: root } },
+      runtime: new PiCodingAgentAdapter(), createTokenManager: () => new FakeTokenManager(),
+      getRefreshToken: () => 'test-refresh', onAuthenticationRequired() {},
+      onApprovalRequest: async () => assert.fail('Read-only ls must not ask approval'), onEvent: event => { events.push(event) },
+    })
+    try {
+      if (corrected) await worker.run('List files')
+      else await assert.rejects(worker.run('List files'), { message: RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED })
+      assert.equal(requests.length, corrected ? 3 : 2)
+      const feedback = requests[1]?.messages.find(message => message.tool_call_id === 'list-1')
+      assert.equal(feedback?.role, 'tool')
+      assert.match(String(feedback?.content), /工具参数未通过校验[\s\S]*path/i)
+      assert.doesNotMatch(String(feedback?.content), /do-not-repeat-invalid-arguments|Received arguments:/)
+      if (corrected) assert.ok(String(requests[2]?.messages.find(message => message.tool_call_id === 'list-2')?.content).includes(file))
+      assert.equal(events.some(event => event.type === 'tool_loop_detected'), !corrected)
+      assert.equal(events.some(event => event.type === 'auto_retry_start'), false)
+    } finally {
+      await worker.dispose()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+}
 
 for (const scenario of [
   { name: 'ls', arguments: { path: '.' }, text: 'test.txt' },

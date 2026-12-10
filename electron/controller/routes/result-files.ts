@@ -1,5 +1,5 @@
 import { clipboard, dialog, shell } from 'electron'
-import { resultFileRequestSchema, resultFileReleaseSchema, resultFileActionSchema, resultMediaPreviewRequestSchema } from '../../../src/shared/result-files'
+import { cadPreviewToolRequestSchema, resultFileRequestSchema, resultFileReleaseSchema, resultFileActionSchema, resultMediaPreviewRequestSchema } from '../../../src/shared/result-files'
 import { AppError } from '../../errors/app-error'
 import { INVOKE_CHANNELS } from '../channels'
 import { openResultWithApplication } from '../result-file-open-with'
@@ -7,6 +7,7 @@ import { route } from '../router'
 
 export const resultFileRoutes = [
   route(INVOKE_CHANNELS.RESULT_FILE_PREVIEW, resultMediaPreviewRequestSchema, async (ctx, input) => ({ success: true, data: await ctx.resultFiles.preview(input) }), { trustedMainFrame: true }),
+  route(INVOKE_CHANNELS.RESULT_FILE_CAD_TOOL, cadPreviewToolRequestSchema, async (ctx, input) => ({ success: true, data: await ctx.resultFiles.cadPreviewTool(input) }), { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.RESULT_FILE_RELEASE, resultFileReleaseSchema, async (ctx, input) => { await ctx.resultFiles.release(input); return { success: true } }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.RESULT_FILE_REVEAL, resultFileRequestSchema, async (ctx, input) => ({ success: true,
     ...(await ctx.resultFiles.reveal(input) ? { archiveFailed: true } : {}) }), { trustedMainFrame: true }),

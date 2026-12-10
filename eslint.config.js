@@ -8,6 +8,7 @@ export default [
   {
     ignores: [
       'out/**',
+      'out-video-mock/**',
       'dist/**',
       'node_modules/**',
       '.omx/**',

@@ -84,7 +84,7 @@ export const authRoutes = [
       }
       if (!response.enterprise) throw new LoginFeedbackError('enterprise_missing')
 
-      try { await ctx.backend.stopAll() }
+      try { await ctx.backend.stopAll({ forLogin: true }) }
       catch (error) { throw new LoginFeedbackError('workspace', error) }
       if (!safeStorage.isEncryptionAvailable()) throw new LoginFeedbackError('storage_unavailable')
       try { ctx.backend.authSession.setLogin(response) }
@@ -120,6 +120,7 @@ export const authRoutes = [
       void ctx.backend.resumeScheduledTasks().catch(error => {
         log.warn('scheduled task recovery failed after login', { cause: describeError(error) })
       })
+      ctx.attachments?.wechatShares?.workspaceReady()
       return { success: true, data: { user: response.user, enterprise: response.enterprise } }
     } catch (error) {
       // 登录失败必须把半成品会话清干净，否则下一次调用会带着一个坏令牌走。

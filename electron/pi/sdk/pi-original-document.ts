@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
-import { boundOriginal, managedFilePath, managedFileWriteAccess } from '../../../pi-extension/guard'
+import { boundOriginal, canRequestManagedFileWrite, managedFilePath, managedFileWriteAccess } from '../../../pi-extension/guard'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from '../../../src/shared/python-tool'
 import { redactText } from '../../common/redact'
 import { resolveUnlinkedChild } from '../../data/workspace-result-path'
@@ -14,7 +14,7 @@ const backupDirectory = '原件备份'
 
 export function canReplaceOriginalDocument(config: PiAgentSessionConfig): boolean {
   const policy = config.toolPolicy
-  return !!policy?.fileAccess && !policy.unattended && policy.preset !== 'read-only' &&
+  return !!policy && canRequestManagedFileWrite(policy) && !policy.unattended &&
     policy.allowedTools.includes('read') && policy.allowedTools.includes('write') &&
     [...(policy.originalFiles?.values() ?? [])].some(file => supportsOriginalDocument(extname(file.path).toLowerCase()))
 }

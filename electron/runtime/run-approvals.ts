@@ -12,18 +12,18 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
 import type { ToolApprovalResponse } from '../../src/shared/ipc'
-import { isDetectedBrowserHandoff, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
+import { CAD_BUILD_TOOL_NAME, isDetectedBrowserHandoff, NATIVE_FIXTURE_EXTERNAL_WRITE, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
 import { MAIL_ASSISTANT_TOOL } from '../../src/shared/mail-assistant'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 import { MEDIA_QUOTE_CONFIRMATION } from '../../src/shared/media-quote-confirmation'
-import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
+import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../src/shared/python-tool'
 import type { BrowserHandoffDetection } from '../domain/browser-handoff'
 import { logger } from '../common/logger'
 import { normalizeConnectorJsonArgs } from './connector-command'
 
 const log = logger.child('run-approvals')
 type ApprovalInput = Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>
-const directTaskTools = new Set(['write', 'edit', LOCAL_MEDIA_TOOL, RUN_PYTHON_TOOL])
+const directTaskTools = new Set(['write', 'edit', LOCAL_MEDIA_TOOL, RUN_PYTHON_TOOL, RUN_POWERSHELL_TOOL])
 
 function canExecuteDirectly(input: ApprovalInput): boolean {
   if (input.toolName === ORIGINAL_DOCUMENT_REPLACE_TOOL) return false
@@ -32,7 +32,9 @@ function canExecuteDirectly(input: ApprovalInput): boolean {
   // Registered tools are already enabled for the run. Keep consent for actions
   // that can extend the browser or account grants rather than use them.
   if (input.toolName === 'mcp__playwright__browser_set_mode') return false
+  // Validated mailbox reads bypass this gate in the SDK adapter; sends and replies require consent.
   if (input.toolName === MAIL_ASSISTANT_TOOL) return false
+  if (input.toolName === CAD_BUILD_TOOL_NAME) return false
   if (input.summary?.kind === 'browser-snapshot' && input.summary.savesFile) return false
   if (input.summary?.kind === 'browser-navigate' && !input.summary.origin) return false
   if (input.toolName === 'dingtalk_execute' && input.summary?.kind !== 'dingtalk-message') {
@@ -75,10 +77,11 @@ export class ToolApprovals {
 
   /** Called after the task's tool and resource policies have allowed the operation. */
   requestTaskTool(input: ApprovalInput, detection?: BrowserHandoffDetection, unattended = false,
-    confirm?: (input: ApprovalInput) => Promise<boolean>): Promise<boolean> {
-    if (input.toolName === MEDIA_QUOTE_CONFIRMATION) return Promise.resolve(false)
+    confirm?: (input: ApprovalInput) => Promise<boolean>, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false)
+    if (input.toolName === NATIVE_FIXTURE_EXTERNAL_WRITE || input.toolName === MEDIA_QUOTE_CONFIRMATION) return Promise.resolve(false)
     if (!unattended && !detection && canExecuteDirectly(input)) return Promise.resolve(true)
-    return !detection && confirm ? confirm(input) : this.request(input, detection)
+    return !detection && confirm ? confirm(input) : this.request(input, detection, signal)
   }
 
   requestDecision(input: Omit<ToolAuthorizationRequest, 'requestId' | 'timestamp'>, detection?: BrowserHandoffDetection, signal?: AbortSignal): Promise<{ approved: boolean; reason: string }> {

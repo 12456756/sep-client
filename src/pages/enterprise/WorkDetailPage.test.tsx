@@ -27,7 +27,7 @@ import { SaveWordCopyButton } from '../../components/workspace/SaveWordCopyButto
 import { useResultFilePreview } from '../../features/enterprise/use-result-file-preview';
 import * as contentCopy from '../../components/ContentCopyMenu';
 import * as fileMenuActions from '../../components/workspace/file-menu-actions';
-import { resultFileReleaseSchema } from '../../shared/result-files';
+import * as resultFiles from '../../shared/result-files';
 import type { WorkItem } from '../../features/enterprise/types';
 import { buildWorkItem } from '../../features/enterprise/work-mapping';
 import type { ClientTask } from '../../shared/types';
@@ -54,7 +54,7 @@ const cardDependencies: Record<string, unknown> = { react: React, 'react/jsx-run
   './SaveWordCopyButton': { SaveWordCopyButton }, '../ContentCopyMenu': contentCopy,
   '../feedback/FeedbackProvider': { useFeedback },
   './file-menu-actions': fileMenuActions,
-  '../../shared/result-files': { resultFileReleaseSchema }, './result-file-card.css': {} };
+  '../../shared/result-files': resultFiles, './result-file-card.css': {} };
 compileFunction(cardSource, ['require', 'exports', 'module'], { filename: cardFilename })((id: string) => { assert.ok(Object.hasOwn(cardDependencies, id), `unexpected card import: ${id}`); return cardDependencies[id] }, cardModule.exports, cardModule);
 const { ResultFileCard, ResultFileMedia, resultFileRequest } = cardModule.exports as typeof import('../../components/workspace/ResultFileCard');
 
@@ -68,6 +68,7 @@ const dependencies: Record<string, unknown> = {
   '../../components/enterprise/arrange/ArrangementSteps': { ArrangementSteps },
   '../../components/enterprise/arrange/ArrangementTranscript': { ArrangementTranscript: (props: React.ComponentProps<typeof ArrangementTranscriptView>) =>
     React.createElement(ArrangementTranscriptView, { ...props, nodes: buildArrangementTranscript(props.work.steps, []) }) },
+  '../../components/enterprise/arrange/ArrangementDiscussion': { ArrangementDiscussion: () => React.createElement('section', { 'aria-label': '编排会话' }) },
   '../../components/enterprise/WorkPlanDrawer': { WorkPlanDrawer: () => null },
   '../../components/enterprise/WorkTalkDrawer': { WorkConversation: () => null, WorkTalkDrawer: () => null },
   '../../components/enterprise/WechatConversationAttachments': { WechatConversationAttachments: () => null },
@@ -140,21 +141,19 @@ it('shows scheduled exceptions before collapsed successes without inventing miss
   } finally { Object.defineProperty(globalThis, 'React', { configurable: true, value: previousReact }); }
 });
 
-it('shows the document and backup location before allowing an original replacement', () => {
-  const toolName = ORIGINAL_DOCUMENT_REPLACE_TOOL;
-  const input = { path: 'C:/docs/report.docx', backup: 'C:/docs/csep-backup.docx', purpose: '修订标题', beforeBytes: 100, afterBytes: 120 };
-  const request = { taskId: work.id, requestId: 'file-approval', runId: 'run', subscriptionId: 'sub', timestamp: 1, toolName, input };
-  assert.equal(isInlineFileApproval(toolName), true);
-  const render = (value: unknown) => renderToStaticMarkup(<InlineFileApprovals.Provider value={{ requests: [{ ...request, input: value }], resolve() {} }}>
+it('keeps original selection inline but sends write approvals to the dialog', () => {
+  const input = { path: 'C:/docs/report.docx' };
+  const request = { taskId: work.id, requestId: 'file-approval', runId: 'run', subscriptionId: 'sub', timestamp: 1, toolName: 'file_select_original', input };
+  const render = (toolName: string, taskId = work.id) => renderToStaticMarkup(<InlineFileApprovals.Provider value={{ requests: [{ ...request, toolName, taskId }], resolve() {} }}>
     <InlineFileApproval taskId={work.id} />
   </InlineFileApprovals.Provider>);
-  const html = render(input);
-  assert.match(html, /替换本地原件/);
-  assert.match(html, /修订标题/);
-  assert.match(html, /C:\/docs\/csep-backup\.docx/);
-  assert.match(html, /备份并替换/);
-  assert.doesNotMatch(html, /查看改动|disabled/);
-  assert.match(render({ path: input.path }), /disabled/);
+  assert.equal(isInlineFileApproval(request.toolName), true);
+  assert.match(render(request.toolName), /请选择要访问的原文件.*C:\/docs\/report\.docx/);
+  assert.equal(render(request.toolName, 'other-task'), '');
+  for (const toolName of ['file_edit_once', 'file_save_as', ORIGINAL_DOCUMENT_REPLACE_TOOL]) {
+    assert.equal(isInlineFileApproval(toolName), false);
+    assert.equal(render(toolName), '');
+  }
 });
 
 it('renders archived compact skill labels while leaving current-library loading disabled', () => {
@@ -244,6 +243,14 @@ it('associates each final media file with its original delivery identity only on
   assert.match(html, /result-file-card-list/);
   assert.match(html, /aria-expanded="false" aria-label="预览图片：mug\.png"/);
   assert.doesNotMatch(html, /正在读取媒体|复制路径/);
+});
+
+it('places the arrangement discussion at the bottom of a regular arrangement detail', () => {
+  const html = renderDetail({ ...work, kind: 'flow', workType: { state: 'resolved', kind: 'arrangement' } })
+  assert.match(html, /aria-label="编排会话"/)
+  const transcript = html.indexOf('aria-label="编排执行过程"')
+  const discussion = html.indexOf('aria-label="编排会话"')
+  assert.ok(transcript >= 0 && discussion > transcript)
 });
 
 it('keeps pending media visible but removes delivery status after final acceptance including historical files', () => {
@@ -626,7 +633,7 @@ describe('WorkDetailPage media entry', () => {
     for (const state of ['loading', 'unavailable'] as const) {
       const html = renderDetail({ ...work, workType: { state } });
       assert.match(html, /工作类型/);
-      assert.doesNotMatch(html, /aria-label="工作对话"/);
+      assert.doesNotMatch(html, /aria-label="(?:工作对话|编排会话)"/);
       assert.doesNotMatch(html, /查看产出结果/);
       if (state === 'unavailable') assert.match(html, /重新读取工作类型/);
     }
@@ -661,10 +668,10 @@ describe('WorkDetailPage media entry', () => {
       ] };
       const activeHtml = renderDetail({ ...scheduledWork, status: 'running', isActive: true });
       assert.match(activeHtml, /data-work-status="running"/);
-      assert.doesNotMatch(activeHtml, /操作执行记录|钉钉操作|定时执行异常/);
+      assert.doesNotMatch(activeHtml, /操作执行记录|钉钉操作|定时执行异常|aria-label="(?:工作对话|编排会话)"/);
       const settlingHtml = renderDetail(scheduledWork);
       assert.match(settlingHtml, /正在核对执行结果/);
-      assert.doesNotMatch(settlingHtml, /data-work-status="completed"/);
+      assert.doesNotMatch(settlingHtml, /data-work-status="completed"|aria-label="(?:工作对话|编排会话)"/);
       scheduledRecord = { ...record, status: 'failed', finishedAt: 5,
         error: { code: 'SCHEDULED_OUTPUT_NOT_DELIVERED', action: 'blocked', message: '未能交付报表' },
         operations: [{ key: '0'.repeat(64), tool: 'scheduled_file_publish', target: 'report.txt', status: 'not-executed', reason: 'file-not-published' }] };
@@ -672,6 +679,8 @@ describe('WorkDetailPage media entry', () => {
       assert.match(html, /data-work-status="failed"/);
       assert.match(html, /aria-label="定时执行异常".*未能交付报表.*aria-label="查看执行记录"/);
       assert.match(html, /aria-label="成果核对".*report\.txt · 产出目录 · 未达成/);
+      assert.match(html, /aria-label="编排执行过程".*aria-label="编排会话"/);
+      assert.doesNotMatch(html, /aria-label="工作对话"/);
       assert.doesNotMatch(html, /操作执行记录|重试此节点|定时计划已完成|全部工作已完成/);
       const routes: unknown[] = [];
       const mounted = mountDetail(scheduledWork, { navigate: route => { routes.push(route); } });
@@ -685,7 +694,13 @@ describe('WorkDetailPage media entry', () => {
       assert.match(uncertain, /aria-label="定时执行异常".*发送结果尚未确认.*aria-label="查看执行记录"/);
       assert.doesNotMatch(uncertain, /重试此节点|>需要核查</);
       scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
-      assert.match(renderDetail(scheduledWork), />已完成</);
+      const completedHtml = renderDetail(scheduledWork);
+      assert.match(completedHtml, />已完成</);
+      assert.match(completedHtml, /aria-label="编排执行过程".*aria-label="编排会话"/);
+      assert.doesNotMatch(completedHtml, /aria-label="工作对话"/);
+      scheduledRecord = { ...record, id: 'another-occurrence', status: 'completed', finishedAt: 5 };
+      assert.doesNotMatch(renderDetail(scheduledWork), /aria-label="编排会话"/);
+      scheduledRecord = { ...record, status: 'completed', finishedAt: 5 };
       scheduledRecord = { ...scheduledRecord, error: { code: 'SCHEDULED_OUTCOMES_VERIFIED_WITH_WARNINGS', action: 'warn', message: '必要成果已核验，辅助操作未执行。' } };
       const warning = renderDetail(scheduledWork);
       assert.match(warning, /已完成（有警告）/);

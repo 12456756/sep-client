@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { access, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -95,7 +95,7 @@ test('macOS checks both formats and architectures, mounted/extracted apps only, 
   for (const call of appChecks) {
     assert.deepEqual(call.args.slice(0, 3), ['--verify', '--deep', '--strict'])
     assert.equal(basename(call.args.at(-1)), `${PRODUCT}.app`)
-    assert.ok([...f.temporaries].some(temp => call.args.at(-1).startsWith(`${temp}/`)))
+    assert.ok([...f.temporaries].some(temp => call.args.at(-1).startsWith(`${temp}${sep}`)))
   }
   assert.equal(f.calls.filter(c => c.command.endsWith('spctl') && c.args.slice(0, 3).join(' ') === '--assess --type execute').length, 4)
   const tickets = f.calls.filter(c => c.command.endsWith('xcrun'))
@@ -301,7 +301,7 @@ test('post-extraction bundle containment rejects an escaping internal symlink', 
     if (call.command.endsWith('ditto')) {
       const app = join(call.args.at(-1), `${PRODUCT}.app`)
       await mkdir(join(app, 'Contents'), { recursive: true })
-      await symlink(f.directory, join(app, 'Contents', 'escape'))
+      await symlink(f.directory, join(app, 'Contents', 'escape'), 'junction')
       return ok()
     }
   }
@@ -331,7 +331,7 @@ test('ZIP rejects app-root symlink after extraction', async t => {
   await mkdir(sibling)
   f.state.intercept = async call => {
     if (call.command.endsWith('ditto')) {
-      await symlink(sibling, join(call.args.at(-1), `${PRODUCT}.app`))
+      await symlink(sibling, join(call.args.at(-1), `${PRODUCT}.app`), 'junction')
       return ok()
     }
   }
@@ -343,7 +343,12 @@ test('ZIP rejects app-root symlink after extraction', async t => {
 test('artifact symlinks cannot substitute different build outputs', async t => {
   const f = await fixture(t)
   await rm(f.files[0])
-  await symlink(f.files[1], f.files[0])
+  try {
+    await symlink(f.files[1], f.files[0])
+  } catch (error) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) return t.skip('Windows file symlink privilege is unavailable')
+    throw error
+  }
   await assert.rejects(f.verify(), /unsafe/)
   assert.equal(f.calls.length, 0)
 })

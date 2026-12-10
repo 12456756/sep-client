@@ -83,20 +83,24 @@ export function mergeTaskUpdate(current: readonly ClientTask[], incoming: Client
   }
   const index = current.findIndex(task => task.id === incoming.id)
   if (index === -1) return [incoming, ...current]
-  if (isStaleActiveUpdate(current[index]!, incoming)) return [...current]
   const next = [...current]
-  next[index] = { ...incoming, executionGroup: incoming.executionGroup ?? current[index].executionGroup, workType: mergeWorkType(current[index].workType, incoming.workType) }
+  next[index] = mergeTaskSnapshot(current[index], incoming)
   return next
 }
 
 export function mergeTaskList(current: readonly ClientTask[], incoming: readonly ClientTask[], deletedIds?: ReadonlySet<string>): ClientTask[] {
   const byId = new Map(current.map(task => [task.id, task]))
   return incoming.filter(task => !deletedIds?.has(task.id))
-    .map(task => {
-      const existing = byId.get(task.id)
-      if (existing && isStaleActiveUpdate(existing, task)) return existing
-      return { ...task, executionGroup: task.executionGroup ?? existing?.executionGroup, workType: mergeWorkType(existing?.workType, task.workType) }
-    })
+    .map(task => mergeTaskSnapshot(byId.get(task.id), task))
+}
+
+function mergeTaskSnapshot(current: ClientTask | undefined, incoming: ClientTask): ClientTask {
+  if (!current) return incoming
+  const merged = isStaleActiveUpdate(current, incoming) ? current : {
+    ...incoming, executionGroup: incoming.executionGroup ?? current.executionGroup, workType: mergeWorkType(current.workType, incoming.workType),
+  }
+  const discussionAt = Math.max(current.lastArrangementDiscussionAt ?? 0, incoming.lastArrangementDiscussionAt ?? 0)
+  return discussionAt > (merged.lastArrangementDiscussionAt ?? 0) ? { ...merged, lastArrangementDiscussionAt: discussionAt } : merged
 }
 
 function isStaleActiveUpdate(current: ClientTask, incoming: ClientTask): boolean {
@@ -144,7 +148,7 @@ export function mergeInitialTaskQuery(current: readonly ClientTask[], queried: r
     if (pushedIds.has(task.id) || isStaleActiveUpdate(live, task)) {
       return { ...live, workType: mergeWorkType(live.workType, task.workType) }
     }
-    return { ...task, executionGroup: task.executionGroup ?? live.executionGroup, workType: mergeWorkType(live.workType, task.workType) }
+    return mergeTaskSnapshot(live, task)
   }),
     ...liveWithTypes.filter(task => !queriedById.has(task.id))]
 }

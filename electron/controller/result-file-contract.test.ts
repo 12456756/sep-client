@@ -22,7 +22,7 @@ test('result file routes only accept trusted main-frame identities and never ren
   }
   compileFunction(compiled, ['require', 'exports', 'module'])((id: string) => { assert.ok(Object.hasOwn(dependencies, id), id); return dependencies[id] }, module.exports, module)
   const routes = module.exports.resultFileRoutes
-  assert.equal(routes.length, 5)
+  assert.equal(routes.length, 6)
   const calls: string[] = []
   const failed = { state: 'failed', message: '原文件已生成。保存位置空间不足，请释放空间或换个文件夹后重试。' }
   const draft = { sessionId: 'session', attachmentId: 'att', sha256: 'a'.repeat(64) }
@@ -34,6 +34,13 @@ test('result file routes only accept trusted main-frame identities and never ren
     async retryArchive(_file: unknown, confirmation?: string) { calls.push(confirmation ?? 'retry') } } }
   for (const route of routes) {
     assert.deepEqual(route.options, { trustedMainFrame: true })
+    if (route.channel === INVOKE_CHANNELS.RESULT_FILE_CAD_TOOL) {
+      const request = { url: `sep-result://preview/${'a'.repeat(64)}`, name: 'cad_sync', arguments: {} }
+      assert.equal(route.schema.safeParse(request).success, true)
+      assert.equal(route.schema.safeParse({ ...request, name: 'cad_show' }).success, false)
+      assert.equal(route.schema.safeParse({ ...request, url: 'http://127.0.0.1:3245/' }).success, false)
+      continue
+    }
     if (route.channel === INVOKE_CHANNELS.RESULT_FILE_ACTION) {
       const file = { taskId: 'task', attachmentId: 'att', sha256: 'a'.repeat(64) }
       for (const action of ['open', 'open-with', 'copy-path', 'save-as']) {
@@ -61,6 +68,7 @@ test('result file routes only accept trusted main-frame identities and never ren
     assert.equal(route.schema.safeParse({ ...draft, path: '/private/secret' }).success, false)
     assert.equal(route.schema.safeParse(input).success, true)
     assert.equal(route.schema.safeParse({ ...input, path: '/private/secret' }).success, false)
+    assert.equal(route.schema.safeParse({ taskId: 'task', fileId: 'task-file-0', inlineCad: true }).success, route.channel === INVOKE_CHANNELS.RESULT_FILE_PREVIEW)
     if (!release) {
       assert.equal(route.schema.safeParse({ taskId: '../escape', fileId: 'file' }).success, false)
       assert.equal(route.schema.safeParse({ taskId: 'task', fileId: 'task-file-0' }).success, true)

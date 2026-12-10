@@ -31,7 +31,11 @@ export interface ToolPolicy {
   fileAccess?: 'workspace' | 'local'
   unattended?: boolean
   scheduledPublicationDirectory?: string
+  /** Interactive chat can request a one-time write without changing its read-only sandbox. */
+  confirmFileWrites?: boolean
   allowExternalSaveAs?: boolean
+  /** Desktop chat can approve a fixed script output overwrite without selecting it again. */
+  allowFixedTargetScriptReplacement?: boolean
   applicationDataRoot?: string
   /** Host-owned default for conversation outputs; this grants no additional access. */
   conversationOutput?: ConversationArtifactDirectory
@@ -139,11 +143,11 @@ function normalizedManagedPath(candidate: string, policy: ToolPolicy): string | 
   if (process.platform === 'win32' && (/^(?:[\\/]{1,2}|[A-Za-z]:(?![\\/]))/.test(candidate) || /:/.test(candidate.replace(/^[A-Za-z]:/, '')))) return null
   const target = resolve(policy.workspaceDir, candidate)
   const parts = target.slice(parse(target).root.length).split(sep)
-  if (parts.some(part => /^(?:\.git|\.ssh|\.aws|\.azure|\.gnupg|\.codex|\.agents|\.pi-runs|\.pi-sessions|\.npmrc|\.netrc|\.env(?:\..*)?)$/i.test(part) ||
+  if (parts.some(part => /^\.csep-python-/i.test(part) || /^(?:\.git|\.ssh|\.aws|\.azure|\.gnupg|\.codex|\.agents|\.pi-runs|\.pi-sessions|\.npmrc|\.netrc|\.env(?:\..*)?)$/i.test(part) ||
     process.platform === 'win32' && (/[. ]$/.test(part) || /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(part)))) return null
   if (policy.deniedPaths.some(path => containsNativePath(resolve(policy.workspaceDir, path), target))) return null
   if (policy.allowedPaths.length && !policy.allowedPaths.some(path => containsNativePath(resolve(policy.workspaceDir, path), target))) return null
-  if (policy.applicationDataRoot && containsNativePath(policy.applicationDataRoot, target)) {
+  if (policy.unattended && policy.applicationDataRoot && containsNativePath(policy.applicationDataRoot, target)) {
     const workspaces = join(policy.applicationDataRoot, 'task-workspaces', 'v1')
     const workspace = resolve(policy.workspaceDir)
     if (workspace === workspaces || !containsNativePath(workspaces, workspace) || !containsNativePath(workspace, target)) return null
@@ -151,8 +155,12 @@ function normalizedManagedPath(candidate: string, policy: ToolPolicy): string | 
   return target
 }
 
+export function canRequestManagedFileWrite(policy: ToolPolicy | undefined): boolean {
+  return !!policy?.fileAccess && (policy.preset !== 'read-only' || (policy.confirmFileWrites === true && !policy.unattended))
+}
+
 export function externalEditCandidate(input: string, policy: ToolPolicy): string | null {
-  return policy.preset === 'read-only' ? null : externalFileCandidate(input, policy)
+  return canRequestManagedFileWrite(policy) ? externalFileCandidate(input, policy) : null
 }
 
 export function managedWriteTarget(input: string, policy: ToolPolicy): string | null {
@@ -162,7 +170,7 @@ export function managedWriteTarget(input: string, policy: ToolPolicy): string | 
 }
 
 export function boundOriginal(input: string, policy: ToolPolicy) {
-  const original = !policy.unattended && policy.preset !== 'read-only' ? policy.originalFiles?.get(input) : undefined
+  const original = !policy.unattended && canRequestManagedFileWrite(policy) ? policy.originalFiles?.get(input) : undefined
   if (!original || !managedFilePath(original.path, { ...policy, fileAccess: 'local' }, true)) return undefined
   return original
 }
@@ -185,15 +193,22 @@ export function managedFilePath(candidate: string, policy: ToolPolicy, writing =
 export function managedFileWriteAccess(candidate: string, policy: ToolPolicy,
   options?: { tool?: 'write' | 'edit'; allowSinglePathApproval?: boolean; confirmWorkspaceWrite?: boolean },
 ): { path: string; requiresApproval: boolean } | null {
-  if (!policy.fileAccess || policy.preset === 'read-only' || !policy.allowedTools.includes(options?.tool ?? 'write') ||
+  if (!canRequestManagedFileWrite(policy) || !policy.allowedTools.includes(options?.tool ?? 'write') ||
       isManagedReadException(candidate, policy)) return null
   const path = managedFilePath(candidate, policy, true)
   if (path && policy.scheduledPublicationDirectory && containsNativePath(policy.scheduledPublicationDirectory, path) &&
       !containsNativePath(policy.workspaceDir, path)) return null
-  if (path) return { path, requiresApproval: !policy.unattended && policy.fileAccess === 'workspace' && options?.confirmWorkspaceWrite === true }
+  if (path) return { path, requiresApproval: !policy.unattended && (policy.confirmFileWrites === true || policy.fileAccess === 'workspace' && options?.confirmWorkspaceWrite === true) }
   if (!options?.allowSinglePathApproval || !externalEditCandidate(candidate, policy)) return null
   const external = managedFilePath(candidate, { ...policy, fileAccess: 'local' }, true)
   return external ? { path: external, requiresApproval: true } : null
+}
+
+/** Export admission only. The publisher separately verifies each directory and file identity. */
+export function managedPythonOutputPath(candidate: string, policy: ToolPolicy): string | null {
+  if (!canRequestManagedFileWrite(policy)) return null
+  const path = normalizedManagedPath(candidate, policy)
+  return path && (policy.fileAccess === 'local' && !policy.unattended || containsNativePath(policy.workspaceDir, path)) ? path : null
 }
 
 // Distinguish a missing workspace file from denial without granting access to any file.

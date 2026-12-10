@@ -253,6 +253,20 @@ const electronAPI = {
   retryPersonalSkillUpload: (input: { capabilityId: string; idempotencyKey: string }) => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_LIBRARY_RETRY, input),
   deleteLocalSkillCopy: (input: { capabilityId: string; idempotencyKey: string }) => ipcRenderer.invoke(INVOKE_CHANNELS.SKILL_LIBRARY_DELETE_LOCAL, input),
   beginAttachmentImport: input => ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_BEGIN, input),
+  getWechatShareState: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_STATE, input),
+  onWechatShareAvailable: callback => {
+    const handler = () => callback();
+    ipcRenderer.on(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE, handler);
+    return () => ipcRenderer.removeListener(EVENT_CHANNELS.WECHAT_SHARE_AVAILABLE, handler);
+  },
+  openWechatShare: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_OPEN, input),
+  dismissWechatShare: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_DISMISS, input),
+  finishWechatShare: input => ipcRenderer.invoke(INVOKE_CHANNELS.WECHAT_SHARE_FINISH, input),
+  getWindowsWechatShareStatus: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS),
+  enableWindowsWechatShare: finishLocalSigning => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, finishLocalSigning),
+  disableWindowsWechatShare: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE),
+  openWindowsWechatShareCertificate: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE),
+  cancelWindowsWechatShareSigning: () => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_CANCEL_SIGNING),
   selectAttachments: input => ipcRenderer.invoke(INVOKE_CHANNELS.ATTACHMENT_SELECT, input),
   previewAttachmentFolder: ({ sessionId, composerId, pasteId }) => {
     const target = pasteTargets.get(composerId);
@@ -304,6 +318,8 @@ const electronAPI = {
   getTaskMessages: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET_MESSAGES, taskId),
   retryTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_RETRY, input),
   rerunTask: input => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_RERUN, input),
+  getArrangementDiscussion: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.ARRANGEMENT_DISCUSSION_GET, taskId),
+  sendArrangementDiscussion: input => ipcRenderer.invoke(INVOKE_CHANNELS.ARRANGEMENT_DISCUSSION_SEND, input),
   getTask: taskId => ipcRenderer.invoke(INVOKE_CHANNELS.TASK_GET, taskId),
   getTaskMedia: (taskId, options) => ipcRenderer.invoke(INVOKE_CHANNELS.MEDIA_GET_TASK, options ? { taskId, ...options } : taskId),
   setMediaReferenceSelection: input => ipcRenderer.invoke(INVOKE_CHANNELS.MEDIA_SET_REFERENCE_SELECTION, input),
@@ -387,6 +403,7 @@ const electronAPI = {
   previewArrangementDocument: input => ipcRenderer.invoke(INVOKE_CHANNELS.ARRANGE_PREVIEW_DOCUMENT, input),
   saveWordCopy: input => ipcRenderer.invoke(INVOKE_CHANNELS.WORK_SAVE_WORD_COPY, input),
   previewResultFile: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_PREVIEW, input),
+  requestCadPreviewTool: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_CAD_TOOL, input),
   releaseResultFilePreview: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_RELEASE, input),
   revealResultFile: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_REVEAL, input),
   getResultFileSaveStatus: input => ipcRenderer.invoke(INVOKE_CHANNELS.RESULT_FILE_SAVE_STATUS, input),

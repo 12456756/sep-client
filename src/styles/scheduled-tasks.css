@@ -183,8 +183,17 @@
 .ent-sch-repeat .ent-sch-time-row select { min-width: 112px; padding-inline: 12px; text-align: left; cursor: pointer; }
 .ent-sch-repeat .ent-sch-time-row :is(select, input[type=date], input[type=time], input[type=datetime-local], input[type=number]) { border: 1px solid var(--ent-line); background: var(--ent-panel); color: var(--ent-ink); min-height: 32px; }
 .ent-sch-data-range .ent-sch-time-row > label { flex-shrink: 1; }
+.ent-sch-data-range .ent-sch-time-row > .ent-sch-range-summary { flex-shrink: 1; min-width: 0; overflow-wrap: anywhere; }
+.ent-sch-data-range .ent-sch-time-row > .ent-btn { flex-shrink: 0; }
+.ent-sch-data-range #scheduled-range-fields:not([hidden]) { border-top: 1px solid var(--ent-line-soft); }
+.ent-sch-range-review { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
 .ent-sch-data-range .feedback-field { margin: 0; }
-.ent-sch-modal .ent-sch-data-range .feedback-field:focus-visible { outline: 2px solid var(--ent-brand) !important; outline-offset: -2px; box-shadow: none !important; }
+.ent-sch-modal .ent-sch-data-range .feedback-field:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--ent-brand-ink) 55%, var(--ent-line-strong)) !important;
+  outline-offset: -1px;
+  box-shadow: none !important;
+  background-color: color-mix(in srgb, var(--ent-brand) 3%, var(--ent-panel));
+}
 .ent-shell.dark .ent-sch-repeat { color-scheme: dark; }
 .ent-sch-time-row input[type=number] { width: 70px; }
 .ent-sch-time-value { display: inline-flex; align-items: center; gap: 4px; color: var(--ent-ink-3); }

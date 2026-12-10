@@ -42,6 +42,8 @@ export interface PiAgentSessionConfig {
   /** Host-owned, conversation-scoped browser; never supplied through IPC. */
   browserOwner?: import('./pi-browser-owner').SharedBrowserOwner
   connectorBinding?: import('../../domain/connectors').ConnectorBinding
+  scheduledConnectorCatalog?: import('../../../src/shared/scheduled-tasks').ScheduledConnectorCatalog
+  resolveConnectorBindingFor?: (id: import('../../../src/shared/connectors').ConnectorId, signal?: AbortSignal) => Promise<import('../../domain/connectors').ConnectorBinding | undefined>
   modelTrace?: import('../../domain/model-trace').ModelTraceRecorder
   taskTitle?: string
   tracePhase?: string
@@ -49,6 +51,8 @@ export interface PiAgentSessionConfig {
   runId: string
   modelId: string
   vision?: boolean | null
+  /** This tool-free prompt expects a JSON object; the adapter still requires verified gateway/model support. */
+  jsonObjectResponse?: boolean
   gatewayUrl: string
   workspaceDir: string
   agentDir: string
@@ -95,6 +99,15 @@ export interface PiAgentSessionConfig {
   scheduledTextDeliverables?: readonly import('../../domain/arrangement-delivery').ScheduledTextDeliverable[]
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
   registerCloudDocument?: (document: import('../../../src/shared/cloud-document-result').CloudDocumentResult, signal?: AbortSignal) => Promise<void>
+  /** Host publisher only. Never expose either callback as a model tool. */
+  beginNativeDelivery?: (callId: string) => Promise<(installedPath: string) => Promise<void>>
+  /** Test harness only; not populated by production bootstrap. */
+  nativeExecutionFixture?: import('../../domain/native-execution-fixture').NativeExecutionFixture
+  /** A host-bound backend for this chat turn; never deserialized from tool input. */
+  executePython?: typeof import('../../runtime/python-runtime').runPython
+  executePowerShell?: PiAgentSessionConfig['executePython']
+  scriptLifetime?: { signal: AbortSignal; assertCurrent: () => void }
+  pythonExportStateDir?: string
   /** Host-only: no local resource discovery, tools, attachments or disk session recovery. */
   isolatedTextOnly?: boolean
   isolatedImageInput?: boolean

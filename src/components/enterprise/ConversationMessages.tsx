@@ -13,6 +13,7 @@ import { imageCopyHandlers, useContentCopy, type CopyMenuHandler } from '../Cont
 import { AttachmentMediaPreview, formatAttachmentBytes } from './attachments/AttachmentMediaPreview'
 import { attachmentPreviewKind } from '../../shared/attachment-media-formats'
 import { attachmentDocumentFormat } from '../../shared/document-preview'
+import { isStepFile } from '../../shared/result-files'
 import { ResultFileCard } from '../workspace/ResultFileCard'
 import { DocumentPreviewButton } from '../workspace/DocumentPreviewButton'
 import { SaveWordCopyButton } from '../workspace/SaveWordCopyButton'
@@ -94,7 +95,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
     const run = item.runId ? byRun.get(item.runId) : undefined
     const entries = run?.entries ?? []
     const hasContent = item.messages.some(message => message.content.trim())
-    const replyResults = results.get(item.id)
+    const replyResults = item.active ? undefined : results.get(item.id)
     const processError = item.id === lastReply?.id ? error : null
     const latestFailure = work.status === 'failed' && work.lastRunId && item.runId === work.lastRunId &&
       work.stopReason === RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE ? work.stopReason : undefined
@@ -113,7 +114,7 @@ export function ConversationMessagesView({ work, employees, preparing, runs, loa
       </div> : null}
       {item.messages.filter(message => message.content.trim()).map(message => work.fromWechat
         ? <p key={message.id} className="ent-wechat-message">{message.content}</p>
-        : <MessageContent key={message.id} content={message.content} />)}
+        : <MessageContent key={message.id} content={message.content} hideCadViewerLinks />)}
       <ConversationResultCards taskId={work.id} results={replyResults} />
       {!item.active && item.runId && run?.diagnosticAvailable && onExportDiagnostic ?
         <DiagnosticExport input={{ taskId: work.id, runId: item.runId }} onExport={onExportDiagnostic} /> : null}
@@ -132,11 +133,13 @@ function ScheduleReceipt({ receipt, active, onOpen, onAction, disabled, isCurren
   isCurrent: (draft: ConversationScheduleDraft) => boolean; canChoose: (draft: ConversationScheduleDraft) => boolean
 }) {
   const pending = receipt.status === 'pending' && active
+  const pendingLabel = receipt.status === 'pending' && (receipt.correctionAttempt ? `正在修正${receipt.phase === 'interpreting' ? '定时任务描述' : '执行计划'}（${receipt.correctionAttempt}/2）…`
+    : receipt.phase === 'interpreting' ? '正在解析定时任务…' : receipt.phase === 'planning' ? '正在生成执行计划…' : '正在准备定时任务…')
   return <div className="ent-conversation-schedule-receipt">
     <div className="ent-conversation-schedule-copy" role="status">
       {pending ? <LoaderCircle size={16} className="ent-spin" aria-hidden /> : <CalendarClock size={16} aria-hidden />}
       <span>{receipt.status === 'created' ? <><strong>已启用「{receipt.title}」</strong><small>下次执行：{formatScheduleReceiptTime(receipt.nextRunAt, receipt.timezone)}</small></>
-        : receipt.status === 'pending' ? pending ? '正在准备定时任务…' : '创建结果未确认，请前往「定时任务」查看。' : receipt.message}</span>
+        : receipt.status === 'pending' ? pending ? pendingLabel : '创建结果未确认，请前往「定时任务」查看。' : receipt.message}</span>
     </div>
     {receipt.status === 'created' && onOpen ? <button type="button" className="ent-btn sm ghost" onClick={() => onOpen(receipt.id)}>查看任务<ArrowRight size={14} aria-hidden /></button> : null}
     {onAction && !active && (receipt.status === 'needs_confirmation' || receipt.status === 'needs_input') && receipt.draft && isCurrent(receipt.draft)
@@ -167,10 +170,15 @@ function ScheduleDraftControls({ draft, onAction, review, editTime, disabled }: 
   </div>
 }
 
+function isCadResult({ file, request }: ConversationResult) {
+  return !request && isStepFile(file.name)
+}
+
 function ConversationResultCards({ taskId, results }: { taskId: string; results?: ConversationResult[] }) {
   if (!results?.length) return null
   return <div className="result-file-list ent-conversation-results" aria-label="生成的文件">
-    {results.map(result => <ResultFileCard key={result.file.id} taskId={taskId} file={result.file} mediaRequest={result.request} />)}
+    {results.map(result => <ResultFileCard key={result.file.id} taskId={taskId} file={result.file} mediaRequest={result.request}
+      previewInConversation={isCadResult(result)} />)}
   </div>
 }
 

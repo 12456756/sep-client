@@ -53,6 +53,7 @@ function setup(options: {
   arch?: string
   version?: string
   packageMetadata?: string
+  disabled?: boolean
   channel?: 'beta' | 'stable'
   failure?: Failure
   installFailure?: 'cleanup' | 'install'
@@ -159,7 +160,7 @@ function setup(options: {
   )
   const factory = module.exports as typeof import('./create-app-updater')
   return {
-    create: () => factory.createAppUpdater(backend, bridge), driver, createRequire, nativeRequire,
+    create: () => factory.createAppUpdater(backend, bridge, { disabled: options.disabled }), driver, createRequire, nativeRequire,
     getSdkUpdater, records, stats, stopAll, states, version, resumeClientMonitor, loginRefresh,
     notificationUpdated, withTimeout, recoveryOrder, openExternal,
   }
@@ -177,6 +178,16 @@ async function assertDisabled(updater: AppUpdater, version: string): Promise<voi
 }
 
 describe('createAppUpdater behavior', () => {
+  it('disables both SDK checks and external download for a packaged Windows candidate', async t => {
+    const harness = setup({ platform: 'win32', arch: 'x64', disabled: true, packageMetadata: '{"sepUpdateMode":"external"}' })
+    const updater = harness.create()
+    t.after(() => updater.dispose())
+    await assertDisabled(updater, harness.version)
+    await assert.rejects(updater.download())
+    assert.equal(harness.createRequire.mock.callCount(), 0)
+    assert.equal(harness.openExternal.mock.callCount(), 0)
+  })
+
   for (const packageMetadata of ['{}', '{"sepUpdateMode":"external"}', '{"sepUpdateMode":"unknown"}', '{broken']) {
     it('uses browser downloads without a formal signed-release marker: ' + packageMetadata, async t => {
       const harness = setup({ packageMetadata, channel: 'beta', platform: 'darwin', arch: 'arm64' })

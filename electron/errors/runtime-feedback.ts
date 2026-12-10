@@ -79,6 +79,8 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
       ['The selected employee is no longer available.', 'Selected employee is unavailable.'].includes(error.message)) return failure('EMPLOYEE_UNAVAILABLE')
     if (error instanceof AppError && error.code === 'MODEL_NOT_ALLOWED') return failure('MODEL_NOT_ALLOWED')
     if (unrecoverableSessionMessages.has(error.message)) return failure('SESSION_UNRECOVERABLE')
+    if (error.message === RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED) return failure('TOOL_LOOP_STOPPED')
+    if (error.message === RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED) return failure('SIDE_EFFECT_UNCONFIRMED')
     if (error.message === '中断时有工具操作未保存执行结果，请先核实该操作，避免重试时重复写入或提交。') return failure('SIDE_EFFECT_UNCONFIRMED')
     if (error.message === '编排媒体资产流转和最终交付尚未接通，当前节点暂不可执行。请保留已保存的媒体资产，待接入后继续，不要重新提交生成请求。') return failure('MEDIA_UNAVAILABLE')
   }

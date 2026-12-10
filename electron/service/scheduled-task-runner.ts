@@ -1,8 +1,11 @@
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduledOccurrence, ScheduledIssue } from '../../src/shared/scheduled-tasks'
 import { hasScheduledFullFileAccess, retiredScheduledExecutionMessage } from '../../src/shared/scheduled-tasks'
 import { scheduledOutcomeHasBlocker, scheduledOutcomesVerified, scheduledVerifiedWithWarnings } from '../../src/shared/scheduled-assessment'
+import { missingScheduledConnectors } from '../domain/scheduled-connector-intent'
+import { ScheduledConnectorError } from '../domain/connectors'
 import { scheduledWechatSubmittedCode } from '../../src/shared/scheduled-wechat-delivery'
 import type { TaskManager } from '../runtime/task-manager'
+import type { ScheduledNativeAdmission } from '../runtime/run-types'
 import type { WorkPlanStore } from '../data/work-plan-store'
 import type { TaskMetadataStore } from '../data/task-metadata-store'
 import type { ArrangementCheckpointStore } from '../data/arrangement-checkpoint-store'
@@ -38,7 +41,7 @@ export interface ScheduledRunnerOptions {
   authorizeModel?(modelId: string): Promise<{ subscriptionId: string }>
   now?(): number
   resourcesConflict?(left: string, right: string): Promise<boolean>
-  execution(): Promise<{ executeTask(taskId: string, options?: { beforeAdmission?: () => void }): Promise<void>; cancelTask(taskId: string, reason?: string): Promise<void> }>
+  execution(): Promise<{ executeTask(taskId: string, options?: { beforeAdmission?: () => void; scheduledNativeAdmission?: ScheduledNativeAdmission }): Promise<void>; cancelTask(taskId: string, reason?: string): Promise<void> }>
 }
 export class ScheduledTaskRunner implements ScheduledRunnerPort {
   constructor(private readonly options: ScheduledRunnerOptions) {}
@@ -63,7 +66,7 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       if (workspaceIdentity) assertWechatWorkspace({ path: run.input.workDir, identity: workspaceIdentity })
     }
     guard()
-    const fullFileAccess = !workspaceIdentity && hasScheduledFullFileAccess(run.input.permissions)
+    const fullFileAccess = hasScheduledFullFileAccess(run.input.permissions)
     if (run.input.permissions.preset === 'full-local' && !fullFileAccess) throw new ScheduledPathDeniedError()
     if (run.input.mode === 'empty-text') throw new AppError('INVALID_STATE', { message: retiredScheduledExecutionMessage })
     if (run.input.actions?.length) throw new AppError('INVALID_STATE', { message: '旧版附加发送已停用，请把收件人和正文写入工作目标后重新启用。' })
@@ -74,6 +77,9 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     if (localIdentity && (arrangement || (run.plan as EmployeeWorkPlan).mediaRequirements?.length ||
         (run.plan as EmployeeWorkPlan).deliverables.some(file => file.artifact != null))) throw new AppError('INVALID_STATE')
     const goal = scheduledWorkspaceGoal(run.input)
+    if (!localIdentity && missingScheduledConnectors(run.input.goal, run.plan, run.connectorCatalog).length) {
+      throw new ScheduledConnectorError('authorization-changed')
+    }
     if (!arrangement?.source && requestsRestrictedWindowsSchedulePath(run.input.permissions, goal)) {
       throw new ScheduledPathDeniedError()
     }
@@ -139,15 +145,18 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       { id: run.taskId, origin: { definitionId: run.definitionId, occurrenceId: run.id } })
     guard()
     if (task.scheduledAdmission || task.activeRunId || task.status !== 'pending') throw new AppError('INVALID_STATE')
-    const inputSnapshot = template ? await this.options.source!.copyInputs(scope, template, task.id) : undefined
+    const useCurrentInputs = run.manualRetry?.kind === 'rerun' && run.manualRetry.inputStrategy === 'current'
+    const inputSnapshot = template && !useCurrentInputs ? await this.options.source!.copyInputs(scope, template, task.id) : undefined
     guard()
-    const plan: WorkPlan = { ...(template ? structuredClone(template) : {}), id: task.id, schemaVersion: template?.schemaVersion ?? 1, sourceDraftId: run.definitionId, sourceDraftRevision: run.revision,
+    const templateForRun = template && useCurrentInputs ? (({ inputSnapshot: _snapshot, ...rest }) => rest)(structuredClone(template)) : template ? structuredClone(template) : undefined
+    const plan: WorkPlan = { ...(templateForRun ?? {}), id: task.id, schemaVersion: template?.schemaVersion ?? 1, sourceDraftId: run.definitionId, sourceDraftRevision: run.revision,
       owner: scope, mode: template?.mode ?? (arrangement ? 'auto' : 'manual'), title: run.input.name, goal, conversation: null,
       nodes: workNodes,
       workspace: { mode: 'shared', path: directory }, permissions: template ? structuredClone(template.permissions) : effectivePermissionPolicy(run.input.permissions), confirmedInputs: template?.confirmedInputs ?? [],
       ...(inputSnapshot ? { inputSnapshot } : {}),
       planHash: `${run.id}:${run.revision}`, createdAt: Date.now(), scheduledOrigin: { definitionId: run.definitionId, occurrenceId: run.id,
         requestedGoal: run.input.goal, connectorRevision: run.connectorRevision ?? null,
+        ...(run.connectorCatalog ? { connectorCatalog: structuredClone(run.connectorCatalog) } : {}),
         ...(run.wechatIntent ? { wechatIntent: run.wechatIntent } : {}),
         ...(localIdentity ? { localOnly: true as const } : {}),
         ...(fullFileAccess && !template ? { fullFileAccess: true as const } : {}),
@@ -176,7 +185,10 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME START ==========', {
         ...runLogFields(run),
       })
-      await runtime.executeTask(run.taskId, { beforeAdmission: guard })
+      const nativePermissionEligible = run.input.permissions.preset === 'workspace-edit' || hasScheduledFullFileAccess(run.input.permissions)
+      const scheduledNativeAdmission = run.nativeScriptPolicy === 'windows-v1' && nativePermissionEligible && !run.input.localWorkspaceIdentity
+        ? { owner: scope, taskId: run.taskId, planHash: `${run.id}:${run.revision}` } : undefined
+      await runtime.executeTask(run.taskId, { beforeAdmission: guard, scheduledNativeAdmission })
       log.info('========== [SCHEDULED TASK] EXISTING RUNTIME ACCEPTED ==========', {
         ...runLogFields(run),
       })
@@ -219,8 +231,15 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
     const actionFailure = actionIssue && actionIssue.action !== 'warn' && showActionIssue ? { state: actionIssue.outcomeUncertain ? 'interrupted' as const : 'failed' as const, error: actionIssue } : undefined
     const records = await this.options.runs.list(scope, task.id)
     let outcomeBlocked = false
+    const connectorFailures = new Map<string, string>()
     for (const record of records) {
       const events = await this.options.runs.events.getTimeline(scope, task.id, record.id)
+      for (const event of events) {
+        if (event.type !== 'scheduled_connector_outcome' || !event.data || typeof event.data !== 'object') continue
+        const { operation, outcome } = event.data as { operation?: string; outcome?: string }
+        if (operation && outcome === 'succeeded') connectorFailures.delete(operation)
+        else if (operation && (outcome === 'unavailable' || outcome === 'authorization-changed')) connectorFailures.set(operation, outcome)
+      }
       if (events.some(event => event.type === 'SIDE_EFFECT_UNKNOWN')) return { state: 'interrupted', ...(actionIssue?.outcomeUncertain ? { error: actionIssue } : {}) }
       if (outcomeBlocked) continue
       try {
@@ -228,6 +247,11 @@ export class ScheduledTaskRunner implements ScheduledRunnerPort {
       } catch { outcomeBlocked = true /* Optional evidence unavailable; keep ordinary settlement. */ }
     }
     this.guard(scope)
+    const connectorOutcome = [...connectorFailures.values()]
+    const connectorFailure = connectorOutcome.includes('authorization-changed') ? 'authorization-changed' : connectorOutcome.includes('unavailable') ? 'unavailable' : undefined
+    if (['failed', 'completed'].includes(task.status) && !actionIssue?.outcomeUncertain && connectorFailure) {
+      return { state: 'failed', error: classifyScheduledError(new ScheduledConnectorError(connectorFailure)) }
+    }
     if (!actionFailure && task.status === 'paused' && !task.activeRunId && checkpoint?.planHash === `${run.id}:${run.revision}` && checkpoint.state.status === 'waiting-user') {
       const recovery = checkpoint.state.nodes.find(node => node.status === 'failed' && !node.delivery?.correctionStopped &&
         node.delivery?.executionBlocker)?.delivery?.executionBlocker

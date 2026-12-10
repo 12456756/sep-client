@@ -8,6 +8,7 @@
  * bootstrap/renderer-bridge.ts，IPC 注册归 controller/router.ts。
  */
 import './common/undici-polyfill'; // Pi SDK 使用的网络兼容层，必须是第一个副作用 import。
+import { isIsolatedNativeCandidate } from './bootstrap/native-candidate-startup';
 import { app, BrowserWindow, dialog, powerMonitor, safeStorage } from 'electron';
 import { createBackend } from './bootstrap/build-backend';
 import { createAppUpdater } from './bootstrap/create-app-updater';
@@ -27,6 +28,8 @@ import { join } from 'node:path';
 import { installFileLogging } from './common/file-log';
 import { createRequestContext } from './controller/request-context';
 import { registerRoutes } from './controller/router';
+import { cleanExpiredMacWechatShares, discardMacWechatShare, receiveMacWechatShare } from './runtime/mac-wechat-share';
+import { receiveWindowsWechatShare } from './runtime/windows-wechat-share';
 import { listeners, routes } from './controller/routes';
 import {
   installProcessHandlers,
@@ -46,9 +49,12 @@ function focusMainWindow(): void {
   window?.focus();
 }
 const deepLinks = installSkillImportDeepLinks(app, {
+  acceptLinks: !isIsolatedNativeCandidate,
   argv: process.argv,
   trustedInstances: new Set(resolveSkillImportInstances(process.env['SEP_SKILL_IMPORT_INSTANCES']).map(instance => instance.instanceId)),
   focus: focusMainWindow,
+  windowsShare: process.platform === 'win32',
+  macShare: process.platform === 'darwin' && app.isPackaged,
 });
 
 /**
@@ -75,7 +81,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
   // 组装必须先成功再开窗。失败就弹中文错误框并退出——留一个"能打开但坏掉"的窗口
   // 比直接退出更糟：用户会以为应用还能用（第 4.3 节、C3）。
   try {
-    if (app.isPackaged) app.setAsDefaultProtocolClient('sep-import');
+    if (app.isPackaged && !isIsolatedNativeCandidate) app.setAsDefaultProtocolClient('sep-import');
     let importVisible = false;
     const skillImport = await createSkillImport({ userDataDir: app.getPath('userData'), clientVersion: app.getVersion(),
       publish: state => {
@@ -96,7 +102,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
       skillImport,
     });
 
-    const updater = createAppUpdater(backend, bridge);
+    const updater = createAppUpdater(backend, bridge, { disabled: isIsolatedNativeCandidate });
     const closeSettings = new WindowCloseSettings(app.getPath('userData'));
     const windowClose = new WindowCloseController({
       settings: closeSettings,
@@ -108,6 +114,7 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     function openMainWindow(speech: SpeechPermissionGate, skillImport: SkillImportService, showOnReady = true): void {
       const window = createMainWindow({ speech, showOnReady, onClosed: () => {
         bridge.attach(null);
+        backend.attachments.wechatShares.clear();
         void skillImport.cancelActive();
       } });
       bridge.attach(window);
@@ -132,6 +139,26 @@ if (deepLinks.primary) app.whenReady().then(async () => {
     });
     if (deepLinks.hasPendingLinks()) openMainWindow(backend.speech, skillImport, false);
     else openMainWindow(backend.speech, skillImport);
+    function showWechatShare(): void {
+      if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport);
+      focusMainWindow();
+      bridge.wechatShareAvailable();
+    }
+    deepLinks.attachWindowsShare((id, cold) => {
+      void backend.attachments.wechatShares.receive(cold, consume => receiveWindowsWechatShare(id, consume)).then(accepted => {
+        if (accepted) showWechatShare();
+      });
+    });
+    if (process.platform === 'darwin' && app.isPackaged && !isIsolatedNativeCandidate) {
+      const inbox = join(app.getPath('appData'), 'YuanjiAI', 'WechatShare', 'Inbox');
+      void cleanExpiredMacWechatShares(inbox);
+      deepLinks.attachMacShare((id, cold) => {
+        void backend.attachments.wechatShares.receive(cold, consume => receiveMacWechatShare(id, inbox, consume)).then(async accepted => {
+          if (accepted) showWechatShare();
+          else await discardMacWechatShare(id, inbox);
+        });
+      });
+    }
     deepLinks.attach(async link => {
       if (!bridge.currentWindow()) openMainWindow(backend.speech, skillImport, false);
       await skillImport.open(link);

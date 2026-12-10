@@ -1,11 +1,11 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { EmployeeWorkPlan, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
-import { previewScheduledWechatIntent } from '../../src/shared/scheduled-wechat-delivery'
+import { previewScheduledWechatIntent, scheduledWechatDeliveryPreview } from '../../src/shared/scheduled-wechat-delivery'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import { ScheduledOperations, scheduledOperationIssue } from '../service/scheduled-operations'
 import { WechatOutboundUncertainError, WechatOutboundUnavailableError } from '../errors/wechat-outbound-error'
-import { bindScheduledWechatFilePort, bindWechatSend, wechatSendInputSchema, type WechatOutboundPort } from './wechat-outbound'
+import { bindDesktopWechatTools, bindScheduledWechatFilePort, bindWechatSend, wechatSendInputSchema, type WechatOutboundPort } from './wechat-outbound'
 
 const deliverables = ['report', 'appendix'].map(id => ({ id, path: `${id}.txt`, name: id, format: 'txt', contentOutline: [], acceptanceCriteria: [] }))
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Produce report', instruction: 'Write files', expectedOutput: 'Report and appendix', deliverables }
@@ -42,6 +42,27 @@ test('ordinary sends are serialized, not repeated in the same turn, and stop aft
   assert.deepEqual(sent, ['hello', 'uncertain'])
 })
 
+test('desktop turns share the same live-message requirement for bound WeChat sends', async () => {
+  const sent: string[] = []
+  const controller = new AbortController()
+  const port: WechatOutboundPort = {
+    async sendText(text) { sent.push(text); return true },
+    async send() { return assert.fail('no media expected') },
+  }
+  const bind = (prompt: string) => bindDesktopWechatTools({ port, prompt, assertActive: () => controller.signal.throwIfAborted() })
+  for (const prompt of ['刚才微信发送成功了吗？这个功能怎么发送？', '示例：“把日报发到我的微信”', '请修改定时任务，以后把日报发送到微信']) {
+    const tool = bind(prompt)
+    assert.equal(tool.maySend, false)
+    await assert.rejects(tool.sendWechat({ text: 'report' }), { code: 'INVALID_STATE' })
+  }
+  const tool = bind('现在把日报正文发到我绑定的微信。')
+  assert.equal(tool.maySend, true)
+  assert.deepEqual(await tool.sendWechat({ text: 'report' }), { sent: true })
+  controller.abort()
+  await assert.rejects(tool.sendWechat({ text: 'another report' }), { name: 'AbortError' })
+  assert.deepEqual(sent, ['report'])
+})
+
 test('scheduled WeChat delivery understands direct requests without treating quoted, negative or informational goals as permission', () => {
   for (const goal of [
     '每周五汇总工作，完成后把周报发到我绑定的微信。', '通过微信把日报发给我。', '给我的微信发送提醒。', '完成后微信发我一份。',
@@ -61,6 +82,14 @@ test('scheduled WeChat delivery understands direct requests without treating quo
   assert.deepEqual(previewScheduledWechatIntent('Generate a report. Send "Report ready" to my WeChat.'), { intent: { text: { literal: 'Report ready' } } })
   assert.deepEqual(previewScheduledWechatIntent('Send report.pdf to my WeChat.'), { intent: { file: { name: 'report.pdf', single: true } } })
   assert.deepEqual(previewScheduledWechatIntent('请把 xlsx 文件发到当前绑定微信。'), { intent: { file: { extensions: ['xlsx'] } } })
+})
+
+test('schedule review only shows a WeChat delivery preview for a direct request', () => {
+  for (const goal of ['生成并保存日报。', '生成 Markdown 文件，并将该文件发送到邮箱 report@example.com。', '生成日报，不要发到微信。']) {
+    assert.equal(scheduledWechatDeliveryPreview(goal), undefined, goal)
+  }
+  assert.equal(scheduledWechatDeliveryPreview('将该文件发送到绑定微信。'), '发送到绑定微信：一份成果文件')
+  assert.equal(scheduledWechatDeliveryPreview('发送到我的微信账号。'), '微信投递待明确：请补充要发送的正文或文件。')
 })
 
 test('scheduled file delivery recognizes the bound recipient without sending the quoted file contents', () => {

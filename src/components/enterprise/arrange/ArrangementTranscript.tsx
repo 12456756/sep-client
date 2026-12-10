@@ -127,6 +127,7 @@ function Entry({ entry, active }: { entry: TranscriptEntry; active: boolean }) {
   return <div className={`ent-transcript-operation ${state ?? ''}`}>
     {state === 'failed' ? <XCircle size={14} aria-hidden /> : state === 'completed' ? <CheckCircle2 size={14} aria-hidden /> : <Wrench size={14} aria-hidden />}
     <span>{entry.text}{entry.toolName ? <code>{entry.toolName}</code> : null}</span>
-    <small>{state === 'running' ? '进行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : state === 'interrupted' ? '已中断' : ''}</small>
+    <small>{state === 'running' ? '进行中' : state === 'completed' ? '已完成' : state === 'failed' ? '失败' : state === 'interrupted' ? '已中断'
+      : state === 'unconfirmed' ? '待核实' : ''}</small>
   </div>
 }

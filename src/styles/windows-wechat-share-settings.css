@@ -1,0 +1,12 @@
+.windows-wechat-share-settings { display: grid; gap: 12px; padding: 20px 0; font-size: var(--ent-fs-body); line-height: 1.6; }
+.windows-wechat-share-heading { display: flex; gap: 10px; align-items: flex-start; }
+.windows-wechat-share-heading svg { flex: 0 0 auto; color: var(--ent-brand-ink); margin-top: 2px; }
+.windows-wechat-share-message { color: var(--ent-ink-3); overflow-wrap: anywhere; margin: 0; }
+.windows-wechat-share-guide { min-width: 0; border-inline-start: 3px solid var(--ent-line-strong); padding-inline-start: 14px; color: var(--ent-ink-2); overflow-wrap: anywhere; }
+.windows-wechat-share-guide ol { display: grid; gap: 4px; list-style: decimal outside; margin: 0; padding-inline-start: 1.3em; }
+.windows-wechat-share-guide strong { color: var(--ent-ink); }
+.windows-wechat-share-guide p { margin: 8px 0 0; color: var(--ent-ink-3); font-size: var(--ent-fs-note); }
+.windows-wechat-share-status { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+.windows-wechat-share-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ent-ink-3); }
+.windows-wechat-share-dot.enabled { background: #2f8f61; }.windows-wechat-share-dot.error { background: #c34444; }.windows-wechat-share-dot.unavailable { background: #b08a35; }
+.windows-wechat-share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

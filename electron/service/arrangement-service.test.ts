@@ -215,7 +215,7 @@ describe('arrangement media stage projection', () => {
           lastQueriedAt: 42, providerWaitMs: 30, downloadMs: 10,
         }
         const service = new ArrangementService(serviceDeps({
-          arrangementCheckpoints: { async get() { return { activeRunId: 'run', updatedAt: 50,
+          arrangementCheckpoints: { async get() { return { activeRunId: 'run', updatedAt: 50, planHash: 'current-plan',
             state: { status: 'running', nodes: [{ nodeId: 'node', status: nodeStatus, delivery: {
               mediaPhase: delivered ? 'delivered' : 'waiting-media', finalFiles: [], materializeMs: 3, deliveryMs: 2,
             } }] } } } },
@@ -239,6 +239,13 @@ describe('arrangement media stage projection', () => {
         assert.equal(media.materializeMs, 3)
         assert.equal(media.deliveryMs, 2)
         assert.equal(media.outputs.length, saved ? 1 : 0, 'Verified live assets must appear before links refresh')
+        assert.equal(Object.hasOwn(media, 'generationStatus'), false, 'Keep the renderer contract unchanged')
+        const discussion = await service.getDiscussionExecution('task', 'current-plan')
+        assert.equal(discussion?.nodes[0]?.status, nodeStatus)
+        assert.equal(discussion?.media[0]?.generationStatus, generationStatus)
+        assert.equal(discussion?.media[0]?.saveStatus, job.saveStatus)
+        const stale = await service.getDiscussionExecution('task', 'stale-plan')
+        assert.deepEqual(stale, { status: null, nodes: [], media: [], outputFiles: [] })
       })
     }
   }

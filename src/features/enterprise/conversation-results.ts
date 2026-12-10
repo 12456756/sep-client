@@ -10,6 +10,12 @@ export interface ConversationResult {
   createdAt?: number
 }
 
+function readableResultText(text: string): string {
+  return text.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+    try { return decodeURIComponent(encoded) } catch { return encoded }
+  }).replace(/\\/g, '/')
+}
+
 export function savedConversationVideos(taskId: string, view: VideoTaskView): ConversationResult[] {
   const seen = new Set<string>()
   return view.jobs.filter(job => job.taskId === taskId).flatMap(job => job.outputs.flatMap((output, index) => {
@@ -55,7 +61,12 @@ export function groupConversationResults(work: WorkItem, items: ConversationRepl
       for (const reply of visible) append(reply.id, { file, runId: reply.runId })
       continue
     }
-    const mentions = legacy.filter(reply => reply.messages.some(message => message.content.includes(file.path || file.name) || message.content.includes(file.name)))
+    const path = readableResultText(file.path || file.name)
+    const name = readableResultText(file.name)
+    const mentions = legacy.filter(reply => reply.messages.some(message => {
+      const content = readableResultText(message.content)
+      return content.includes(path) || content.includes(name)
+    }))
     const owner = mentions.at(-1) ?? (strictRuns.size ? undefined : legacy.find(reply => reply.runId === work.lastRunId)
       ?? legacy.filter(reply => !reply.active).at(-1) ?? legacy.at(-1))
     append(owner?.id, { file })

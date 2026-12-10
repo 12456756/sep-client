@@ -5,13 +5,12 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } fr
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Type } from 'typebox'
 import type { ArrangementWorkPlan, EmployeeWorkPlan, ScheduleInput, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import { defaultScheduledPermissions } from '../../src/shared/scheduled-tasks'
 import { assessScheduledRun } from '../../src/shared/scheduled-assessment'
 import { ScheduledTaskStore } from '../data/scheduled-task-store'
 import { captureWechatWorkspace } from '../data/wechat-workspace'
-import { ConnectorInputError } from '../domain/connectors'
+import { ConnectorInputError, ScheduledConnectorError, type ConnectorBinding } from '../domain/connectors'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../domain/arrangement-delivery'
 import { WorkPlanStore } from '../data/work-plan-store'
 import { DocumentPreviewStore } from '../data/document-preview-store'
@@ -31,6 +30,9 @@ import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { ScheduledOperations } from '../service/scheduled-operations'
 import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
 import type { McpRuntime, McpToolResult } from '../pi/sdk/pi-mcp-client'
+import { mcpToolName } from '../pi/sdk/pi-mcp-client'
+import { scheduledMcpServerName } from './connector-tool-names'
+import type { ScheduledConnectorCatalog } from '../../src/shared/scheduled-tasks'
 import { describeScheduledDingTalkOperation, dingTalkFailureReason, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, validateDingTalkArgs } from './dingtalk-command'
 import { PiCodingAgentAdapter } from '../pi/sdk/pi-coding-agent-adapter'
 import { PiTaskWorker } from '../pi/sdk/pi-task-worker'
@@ -40,6 +42,15 @@ import { TaskRuntime } from './task-runtime'
 import type { EmployeeRuntimeConfig } from './run-types'
 
 const scope = { memberId: 'member', enterpriseId: 'enterprise' }
+function testConnectorCatalog(id: 'dingtalk' | 'github' | 'qqmail', revision: string): ScheduledConnectorCatalog {
+  const remote = id === 'github'
+  const name = remote ? mcpToolName(scheduledMcpServerName(id, 'test'), 'publish') : `${id}_execute`
+  return { version: 1, connectors: [{ id, revision, authorization: { account: 'a'.repeat(64), remote }, tools: [{
+    connectorId: id, name, label: 'Test', description: 'Test', promptSnippet: 'Test', kind: remote ? 'mcp' : 'command',
+    ...(remote ? { serverName: 'test', originalToolName: 'publish', readOnly: false } : { commandKind: 'execute' as const }),
+    parameters: { type: 'object' },
+  }] }] }
+}
 const plan: EmployeeWorkPlan = { status: 'ready', objective: 'Deliver a report', instruction: 'Write the report file', expectedOutput: 'A usable file',
   deliverables: [{ id: 'report', name: 'Report', format: 'txt', path: 'report.txt', contentOutline: ['Findings'], acceptanceCriteria: ['Contains findings'] }] }
 const dingtalkGoal = '每天上午11:55，使用已连接的钉钉账号，分别向胡锐、赵宇杭各发送一条私聊消息，消息正文严格为：定时任务钉钉测试。通过钉钉官方工具执行，发送前读取所需指南和命令契约；若收件人存在同名歧义则不猜测、不误发，报告需澄清。发送后核验结果，分别记录两位收件人的成功或失败情况；结果不明不得自动重复发送。\n\nDeliverables:\n- 分别向胡锐、赵宇杭发送钉钉私聊消息：定时任务钉钉测试\n- 报告每位收件人的发送与核验结果'
@@ -249,7 +260,8 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
     const referenceDigest = mode === 'wrong-reference' || mode === 'optional-evidence-unavailable' ? '0'.repeat(64) : reportDigest
     const fileClause = usesQQMail ? '生成报告' : jsonRecords ? `生成文件“${reportPath}”，记录数必须为 ${mode === 'wrong-json-count' ? 3 : 2} 条`
       : `生成文件“${reportPath}”，文件的 SHA-256 必须为 ${referenceDigest}`
-    const remoteTool = 'mcp__test__publish'
+    const connectorId = usesRemote ? 'github' : usesQQMail || mode === 'generic-connector' ? 'qqmail' : 'dingtalk'
+    const remoteTool = testConnectorCatalog('github', connectionRevision).connectors[0]!.tools[0]!.name
     const recipient = 'recipient@example.com'
     const qqMailClause = `向${recipient}发送邮件`
     const deliveryGoal = usesQQMail ? `${fileClause}，并${qqMailClause}` : `每天18:05，${fileClause}，并向更新频道发布报告`
@@ -274,11 +286,21 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
       }
       return result
     } }, scopePort.currentScope)
-    const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
-      getRefreshToken: () => 'test', resolveEmployee: () => employee, onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { approvals++ },
-      scheduledOperations: operations,
-      connectorBinding: async () => qqMail ? qqMail.binding(scope) : usesRemote
-        ? { revision: connectionRevision, fetch, servers: [{ name: 'test', transport: { type: 'streamable-http', url: 'https://connector.invalid/' }, enabledTools: ['publish'] }],
+    let resolutions = 0
+    const remoteFetch: typeof fetch = async (_input, init) => {
+      if (init?.method !== 'POST') return new Response(null, { status: 405 })
+      const rpc = JSON.parse(String(init.body)) as { id?: number; method: string; params?: { arguments?: unknown } }
+      if (rpc.id === undefined) return new Response(null, { status: 202 })
+      if (rpc.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: rpc.id, result: {
+        protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'test', version: '1' },
+      } })
+      assert.equal(rpc.method, 'tools/call', 'the matching directory should skip tools/list')
+      assert.deepEqual(rpc.params?.arguments, { title: 'Update', text: 'New status' })
+      targets.push('remote-publish')
+      return Response.json({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: 'remote update submitted' }] } })
+    }
+    const liveBinding = async (): Promise<ConnectorBinding | undefined> => qqMail ? qqMail.binding(scope) : usesRemote
+        ? { revision: connectionRevision, fetch: remoteFetch, servers: [{ name: 'test', transport: { type: 'streamable-http', url: 'https://connector.invalid/' }, enabledTools: ['publish'] }],
           ...(assessRemote ? { remoteDeliveryReceipts: { test: { publish: (input, result) => {
             if (mode === 'broken-receipt' || mode === 'optional-evidence-unavailable') throw new Error('Unavailable evidence parser')
             assert.deepEqual(input, { title: 'Update', text: 'New status' })
@@ -316,26 +338,28 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
             ...(rejected ? { scheduledReason: dingTalkFailureReason(text) } : {}),
             ...(uncertain ? { executionUncertain: true } : {}) }
         },
-      }] },
+      }] }
+    const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs, workPlanStore: workPlans, arrangementCheckpointStore: checkpoints,
+      getRefreshToken: () => 'test', resolveEmployee: () => employee, onAuthenticationRequired() {}, onEvent() {}, onApprovalRequest() { approvals++ },
+      scheduledOperations: operations,
+      scheduledConnectorBinding: async (_owner, entry) => {
+        resolutions++
+        assert.equal(entry.id, connectorId)
+        const binding = await liveBinding()
+        if (binding?.revision !== entry.revision && !usesQQMail) throw new ScheduledConnectorError('authorization-changed')
+        assert.ok(binding)
+        return { ...binding, revision: entry.revision }
+      },
       createWorker: options => ({ async run() {
         assert.equal(options.context.browserProfileScopeDir, runs.getBrowserProfileScopeDir(scope))
-        const binding = await options.context.resolveConnectorBinding?.()
-        const occurrence = (await storage.read(scope)).occurrences[0]
-        assert.equal(binding?.revision, mode === 'changed-account' ? undefined : connectionRevision,
-          `Live ${connectionRevision}; saved ${occurrence.connectorRevision}; resolved ${binding?.revision}`)
-        const base: McpRuntime = usesRemote ? { permissions: new Map([[remoteTool, 'confirm-each']]), dispose: async () => {}, tools: [{
-          name: remoteTool, label: 'Test', description: 'Test', promptSnippet: 'Test',
-          parameters: Type.Unsafe<Record<string, unknown>>({ type: 'object' }), executionMode: 'sequential',
-          execute: async (_id, params) => {
-            assert.deepEqual(params, { title: 'Update', text: 'New status' })
-            targets.push('remote-publish')
-            return { content: [{ type: 'text', text: 'remote update submitted' }], details: { toolName: remoteTool, serverName: 'test', isError: false } }
-          },
-        }] } : { tools: [], permissions: new Map(), dispose: async () => {} }
-        const connector = attachConnectorTools(base, binding, options.context.workspaceDir, options.context.scheduledTools)
+        assert.equal(options.context.resolveConnectorBinding, undefined, 'scheduled workers must not resolve aggregate bindings while starting')
+        const before = resolutions
+        const base: McpRuntime = { tools: [], permissions: new Map(), dispose: async () => {} }
+        const connector = attachConnectorTools(base, undefined, options.context.workspaceDir, options.context.scheduledTools,
+          undefined, options.context.scheduledConnectorCatalog, options.context.resolveConnectorBindingFor)
+        assert.equal(resolutions, before)
         const send = connector.tools.find(tool => tool.name === 'dingtalk_execute')
         if (usesRemote) {
-          assert.equal(binding?.servers[0]?.name, 'test')
           assert.equal(connector.scheduledConnectorExecutors?.has(remoteTool), true)
           const first = await connector.tools[0].execute('publish', { title: 'Update', text: 'New status' }, undefined)
           assert.equal(first.details.isError, false)
@@ -357,6 +381,9 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
             assert.equal(result.details.isError, false)
             assert.deepEqual(result.content, [{ type: 'text', text: tableSearchResult }])
           }
+        } else if (mode === 'changed-account') {
+          const result = await send!.execute('changed-account', { args: ['chat', '+dm'] }, undefined)
+          assert.equal(result.details.connectorFailure, 'authorization-changed')
         } else if (send && !noSend) {
           if (diagnostic) {
             for (const id of ['diagnostic', 'diagnostic-again']) {
@@ -386,7 +413,9 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
         }
         await writeFile(join(options.context.workspaceDir, reportPath), reportBody)
         const reply = JSON.stringify({ nodeId: 'employee-work', summary: 'Report ready', finalDeliverables: [{ id: 'report', path: reportPath }],
-          ...(!binding || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
+          ...(mode === 'changed-account' || externalWorkBlocked ? { externalWorkBlocked: true } : {}) })
+        if (noSend) assert.equal(resolutions, before, 'an unused connector is not resolved')
+        await connector.dispose()
         assert.equal(await options.onResponseSettled?.({ text: reply, stopReason: 'stop' }), undefined)
       }, async abort() {}, async dispose() {} }),
     })
@@ -399,7 +428,7 @@ for (const mode of ['sent', '12:43', '13:24', 'generic-connector', 'remote-conne
         usesQQMail ? { kind: 'external', title: '发送邮件', source: qqMailClause, target: recipient, action: 'message.send', tool: 'qqmail_execute' }
           : { kind: 'external', title: '发布', source: '向更新频道发布报告', target: '更新频道', action: 'publish', tool: remoteTool,
             includesFile: true, attachment: { deliverableId: 'report' } },
-      ] } : plan, runner, connectorRevision: async () => connectionRevision, now: () => now })
+      ] } : plan, runner, connectorSnapshot: async () => ({ revision: connectionRevision, catalog: testConnectorCatalog(connectorId, connectionRevision) }), now: () => now })
     t.after(async () => { service.stop(); await runtime.stopAll(); await rm(root, { recursive: true, force: true }) })
     await tasks.initialize(); await tasks.setCurrentUser(scope.memberId, scope.enterpriseId)
     // Exercise the runtime of a schedule created through a bound WeChat turn.
@@ -533,14 +562,16 @@ const browserRuntimeFailures = {
   'browser-initialization-failed': ['BROWSER_INITIALIZATION_FAILED', '内置浏览器工具初始化失败'],
 } as const
 
-for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'full-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
+for (const mode of ['success', 'publication-denied', 'publication-interrupted', 'general-conflict', 'empty-file', 'missing-file', 'invalid-submission', 'browser-rate-limited', 'browser-fallback', 'browser-network-error', 'browser-network-fallback', 'browser-http-error', 'browser-http-fallback', 'browser-verified-delivery', 'browser-launch-failed', 'browser-session-timeout', 'browser-initialization-failed', 'admission-uncertain', 'legacy-path', 'full-local-read', 'wechat-shared-read', 'wechat-local-read', 'missing-workspace-read', 'missing-outside-read', 'tool-path-denied', 'unattended-write-inside', 'unattended-write-outside', 'skill-cache-path-denied', 'skill-alias', 'skill-alias-changed', 'daily-report-read-fallback', 'date-directory', 'text-delivery-id'] as const) {
   test(`scheduled execution uses the existing runtime and validates actual delivery: ${mode}`, async t => {
     const root = await mkdtemp(join(tmpdir(), 'sep-scheduled-integration-'))
     const insideWrite = mode === 'unattended-write-inside'
     const outsideWrite = mode === 'unattended-write-outside'
     const unattendedWrite = insideWrite || outsideWrite
     const textDelivery = mode === 'text-delivery-id'
-    const fullLocal = mode === 'full-local-read'
+    const wechatLocal = mode === 'wechat-local-read'
+    const wechatBound = wechatLocal || mode === 'wechat-shared-read'
+    const fullLocal = mode === 'full-local-read' || wechatBound
     const outsideDirectory = join(root, 'outside documents')
     const outsideSource = join(outsideDirectory, 'source.txt')
     const sourceContent = 'Original document for scheduled assessment'
@@ -691,7 +722,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       }, onApprovalRequest() { approvalRequests++ },
       ...(dailyReport ? {
         scheduledOperations: new ScheduledOperations(storage, () => tasks.getCurrentUserScope()),
-        connectorBinding: async () => ({ revision: 'daily-report', fetch, servers: [], commands: [{ id: 'dingtalk' as const, name: '钉钉',
+        scheduledConnectorBinding: async () => ({ revision: 'daily-report', fetch, servers: [], commands: [{ id: 'dingtalk' as const, name: '钉钉',
           instructions: { reference: 'reference', schema: 'schema', execute: 'execute' }, reference: async () => '', schema: async () => ({ text: '', isError: false }),
           isScheduledReadOnly: isScheduledDingTalkReadOnly, execute: async (args: string[]) => {
             queryCalls.push(args)
@@ -709,6 +740,12 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
             assert.equal(config.toolPolicy?.preset, 'workspace-edit')
             assert.equal(config.toolPolicy?.fileAccess, fullLocal ? 'local' : 'workspace')
             assert.equal(config.toolPolicy?.workspaceDir, config.workspaceDir)
+          }
+          if (wechatLocal) {
+            assert.equal(config.disableSkills, true)
+            assert.equal(config.disablePython, true)
+            assert.deepEqual(config.mcpServers, [])
+            assert.equal(config.enableCommonTools, undefined)
           }
           return new PiCodingAgentAdapter().createSession({ ...config, mcpServers: [] })
         } },
@@ -768,7 +805,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       }) })
     const makeService = () => new ScheduledTaskService({ repository: new ScheduledTaskStore(dataRoot), scope: { currentScope: () => tasks.getCurrentUserScope() },
       employee: async () => employee, authorizeModel: async () => employee, planner: async () => { plannerCalls++; return workPlan }, runner, now: () => now,
-      ...(dailyReport ? { connectorRevision: async () => 'daily-report' } : {}),
+      ...(dailyReport ? { connectorSnapshot: async () => ({ revision: 'daily-report', catalog: testConnectorCatalog('dingtalk', 'daily-report') }) } : {}),
       arrangementPlanner: async () => {
         plannerCalls++
         return { status: 'ready', kind: 'arrangement', title: 'Empty file', intentAnalysis: null,
@@ -784,10 +821,14 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
       await mkdir(output)
       await writeFile(join(output, reportPath), 'previous report')
     }
+    const scheduleRoot = wechatBound ? join(workspaceRoot, 'wechat-workspace') : workspaceRoot
+    if (wechatBound) await mkdir(scheduleRoot)
+    const bound = wechatBound ? await captureWechatWorkspace(scheduleRoot, dataRoot) : undefined
     const input: ScheduleInput = { name: 'Report', goal: mode === 'legacy-path' ? String.raw`在 C:\Users\demo\Desktop 下创建报告` : fullLocal ? `读取 "${outsideDirectory}" 中的文档，按优先级评估。` : 'Produce a report',
-      ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: root,
+      ...(mode === 'general-conflict' || textDelivery || fullLocal ? { mode: 'general' as const } : { subscriptionId: 'sub', mode: mode === 'empty-file' || liveSkill ? 'auto' as const : undefined }), modelId: 'model', workDir: bound?.path ?? root,
       scheduledAt, timezone: 'Asia/Shanghai', permissions: fullLocal ? defaultScheduledPermissions : { preset: 'workspace-edit', approvalMode: mode === 'tool-path-denied' ? 'auto-approve' : 'confirm-each' },
       ...(textDelivery ? { dataRange: { kind: 'calendar', unit: 'day', offset: -1, basis: 'reference' } as const } : {}),
+      ...(bound ? wechatLocal ? { localWorkspaceIdentity: bound.identity } : { workspaceIdentity: bound.identity } : {}),
       ...(output ? { outputDirectory: { path: output } } : {}),
       ...(mode === 'empty-file' ? { recurrence: { frequency: 'cron', interval: 1, expression: '*/5 * * * *', preset: 'custom' } } : {}) }
     const created = await service.create('request', input, undefined, async path => path)
@@ -879,7 +920,7 @@ for (const mode of ['success', 'publication-denied', 'publication-interrupted', 
     occurrence = (await service.list()).occurrences[0]
     assert.equal(occurrence.status, verifiedDelivery || mode === 'empty-file' || mode === 'skill-alias' || insideWrite || missingWorkspaceRead || dailyReport || dateDirectory || fullLocal ? 'completed' : 'failed')
     if (fullLocal) {
-      assert.equal(await readFile(join(workspaceRoot, `scheduled-${occurrence.id}`, reportPath), 'utf8'), reportContent)
+      assert.equal(await readFile(join(scheduleRoot, `scheduled-${occurrence.id}`, reportPath), 'utf8'), reportContent)
       assert.equal(await readFile(outsideSource, 'utf8'), sourceContent)
       assert.equal(approvalRequests, 0)
       return

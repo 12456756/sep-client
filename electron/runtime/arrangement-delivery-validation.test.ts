@@ -83,14 +83,15 @@ test('submission errors include real diagnostics and file errors retain their or
   assert.equal(f.checked[1]?.validationKind, 'files')
 })
 
-test('document and mixed nodes keep correcting beyond two and five attempts', async () => {
+test('document and mixed nodes stop after the same JSON syntax rejection', async () => {
   for (const media of [undefined, {}]) {
     const f = await fixture(media)
-    for (let attempt = 1; attempt <= 8; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       const result = await f.validation.settle({ text: '', stopReason: 'stop' })
-      assert.equal(result.status, 'correction')
+      assert.equal(result.status, attempt === 1 ? 'correction' : 'failed')
       assert.equal(f.progress().validationAttempts, attempt)
     }
+    assert.equal(f.progress().correctionStopped, true)
   }
 })
 

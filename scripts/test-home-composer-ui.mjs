@@ -27,6 +27,7 @@ try {
     window.homeCalls = { begins: [], selects: [], cancels: [], submits: [], removes: [], failSelect: false };
     const items = new Map();
     window.electronAPI = {
+      getConnectorState: async id => ({ success: true, data: { id, status: id === 'cad-toolbox' ? 'connected' : 'disconnected' } }),
       beginAttachmentImport: async ({ target }) => { const id = 'session-' + (window.homeCalls.begins.length + 1); window.homeCalls.begins.push(id); items.set(id, []); return { success: true, data: { sessionId: id, status: 'open', target, attachments: [] } } },
       selectAttachments: async ({ sessionId }) => { window.homeCalls.selects.push(sessionId); if (window.homeCalls.failSelect) return { success: false, error: { message: '测试选择附件失败' } }; items.set(sessionId, [attachment]); return { success: true, data: [attachment] } },
       listAttachments: async ({ sessionId }) => ({ success: true, data: items.get(sessionId) || [] }),
@@ -49,6 +50,11 @@ try {
   await page.goto(origin)
   const input = page.getByRole('textbox', { name: '工作需求' })
   await input.waitFor({ timeout: 10000 }).catch(error => { throw new Error(`${error.message}; renderer errors: ${pageErrors.join('; ')}`) })
+  await page.getByRole('button', { name: '添加文件或连接器', exact: true }).click()
+  await page.getByRole('menuitem', { name: '连接器', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'CAD 建模工具箱，已连接', exact: true })
+    .locator('svg.lucide-box').waitFor({ state: 'visible' })
+  await page.keyboard.press('Escape')
   await input.fill('整理本季度经营数据')
   await page.getByRole('button', { name: '添加文件或连接器', exact: true }).click()
   await page.getByRole('menuitem', { name: '添加文件', exact: true }).click()
@@ -97,7 +103,7 @@ try {
   assert.deepEqual(first.options.attachmentRefs, [{ attachmentId: 'file-1', sha256: 'a'.repeat(64) }])
   assert.equal(first.options.attachmentSessionId, selected[0])
   await page.evaluate(() => window.resolveHomeSubmit(false))
-  await page.getByRole('alert').waitFor()
+  await page.locator('button[aria-label="发送需求"]:enabled').waitFor()
   assert.equal((await page.evaluate(() => window.homeSnapshot())).text.trim(), '请整理本季度经营数据')
   await page.getByRole('button', { name: '发送需求' }).evaluate(button => { button.click(); button.click() })
   await page.waitForFunction(() => window.homeCalls.submits.length === 2)

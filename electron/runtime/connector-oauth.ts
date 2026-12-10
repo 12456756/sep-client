@@ -12,6 +12,7 @@ import type { TaskOwnerScope } from '../data/scope-path'
 import { connectorStorageMessage } from '../errors/connector-storage-error'
 import type { ConnectorBinding, ConnectorRuntimePort } from '../domain/connectors'
 import { WriteChain } from '../data/write-chain'
+import { ConnectorRecovery } from './connector-recovery'
 import { connectorOAuthSuccessPage, connectorOAuthSuccessPolicy } from './connector-oauth-page'
 
 const ENDPOINT = 'https://mcp-gw.dingtalk.com/oauth/server/doc'
@@ -44,11 +45,13 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
   private readonly attempts = new Map<string, Attempt>()
   private readonly writes = new WriteChain()
   private readonly refreshes = new WriteChain()
+  private readonly recovery = new ConnectorRecovery()
   private readonly revisions = new Map<string, string>()
   private readonly leases = new Map<string, AbortController>()
   private readonly starting = new Map<string, Promise<void>>()
   private epoch = 0
-  constructor(private readonly options: { store: ConnectorStore; currentScope(): TaskOwnerScope | null; open(url: string): Promise<void>; fetch?: typeof fetch }) {}
+  constructor(private readonly options: { store: ConnectorStore; currentScope(): TaskOwnerScope | null; open(url: string): Promise<void>;
+    fetch?: typeof fetch; onConnected?(scope: TaskOwnerScope): void }) {}
   private readonly request: typeof fetch = (input, init) => (this.options.fetch ?? dingtalkFetch)(input, init)
   private current(scope: TaskOwnerScope): boolean { const owner = this.options.currentScope(); return !!owner && key(owner) === key(scope) }
   private invalidate(scope: TaskOwnerScope): void {
@@ -164,6 +167,7 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
           if (controller.signal.aborted) throw new Error('Authorization cancelled.')
           await this.save(scope, { revision, connectedAt: Date.now(), redirectUrl, client, tokens, expiresAt: tokens.expires_in ? Date.now() + tokens.expires_in * 1000 : undefined }, controller.signal)
           if (this.attempts.get(key(scope)) === attempt) this.attempts.delete(key(scope))
+          this.options.onConnected?.(scope)
           response.setHeader('Content-Security-Policy', connectorOAuthSuccessPolicy)
           response.end(connectorOAuthSuccessPage)
           await new Promise<void>(resolve => response.writableFinished ? resolve() : response.once('finish', resolve))
@@ -195,6 +199,13 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
     for (const lease of this.leases.values()) lease.abort()
     this.leases.clear()
   }
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.read(scope)
+    return record && this.current(scope) ? { revision: record.revision, remote: true } : undefined
+  }
+  authorizationInvalid(scope: TaskOwnerScope): boolean { return this.attempts.get(key(scope))?.state.status === 'error' }
+  pendingRecovery(scope: TaskOwnerScope): Promise<unknown> | undefined { return this.recovery.pending(key(scope)) }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     let record: RecordData | undefined
     try { record = await this.read(scope) } catch { return undefined }
@@ -211,7 +222,7 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
         const token = await this.refreshes.run(key(scope), async () => {
           const latest = await this.read(scope)
           if (!latest || latest.revision !== record.revision) throw new Error('DingTalk connection no longer available.')
-          if (latest.expiresAt && latest.expiresAt < Date.now() + 60000) {
+          if (latest.expiresAt && latest.expiresAt < Date.now() + 60000) await this.recovery.track(key(scope), async () => {
             const provider: OAuthClientProvider = {
               redirectUrl: latest.redirectUrl,
               clientMetadata: { redirect_uris: [latest.redirectUrl], token_endpoint_auth_method: 'client_secret_post' },
@@ -229,7 +240,7 @@ export class ConnectorOAuthRuntime implements ConnectorRuntimePort {
               }
               throw new Error('钉钉令牌刷新未完成，请检查网络或重新连接。')
             }
-          }
+          })
           return latest.tokens.access_token
         })
         if (controller.signal.aborted || !this.current(scope) || this.revisions.get(key(scope)) !== record.revision) throw new Error('DingTalk connection no longer available.')

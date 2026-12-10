@@ -12,6 +12,11 @@ import { logger } from '../common/logger'
 import { runDingTalk, validateDingTalkArgs, evaluateDingTalkCommand, isScheduledDingTalkReadOnly, describeScheduledDingTalkOperation, dingTalkFailureReason, dingTalkSchemaArgs, DINGTALK_PRODUCTS, type DingTalkRunner } from './dingtalk-command'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+const commandDefinition = { id: 'dingtalk', name: '钉钉', instructions: {
+  reference: 'Read official DingTalk DWS instructions. Start with SKILL.md, then relevant references/*.md. Use dingtalk_execute instead of bash. Do not guess commands or IDs; follow business confirmation rules.',
+  schema: 'Read the official compact DWS schema for a product or exact leaf command path, e.g. calendar or calendar event create. This returns command contracts, not business data or account status. The client supplies the bound account; do not call profile or auth commands.',
+  execute: 'Execute a DingTalk business command as the connected user. args is argv without dws. Read relevant reference and leaf schema first. Client manages identity, format and yes flags. Execute ordinary work within the connected account without asking again in chat. For a simple message to a unique person or group, call chat +dm --to NAME --content TEXT or chat +send-to-group --group NAME --content TEXT directly. Clarify ambiguous recipients before sending. Never automatically retry uncertain writes. Obtain explicit approval for batch/permanent PAT grants including scope, grant type and expiry. Preserve pagination and partial failures; verify writes with one read.',
+  } } as const
 const log = logger.child('dingtalk-workspace')
 const authorizationErrors = {
   prepare: '无法准备钉钉授权，请检查客户端本地数据目录和系统安全存储。',
@@ -241,6 +246,18 @@ export class DingTalkWorkspaceRuntime implements ConnectorRuntimePort {
     this.attempts.clear(); this.leases.clear(); this.versions.clear()
     this.options.legacy.cancel()
   }
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.options.store.read(scope)
+    if (!record) return this.options.legacy.localAuthorization?.(scope)
+    return this.current(scope) ? { revision: record.revision, command: commandDefinition } : undefined
+  }
+  authorizationInvalid(scope: TaskOwnerScope, revision: string, remote?: boolean): boolean {
+    return remote ? this.options.legacy.authorizationInvalid?.(scope, revision) === true : this.needsReconnect.has(key(scope))
+  }
+  pendingRecovery(scope: TaskOwnerScope, remote?: boolean): Promise<unknown> | undefined {
+    return remote ? this.options.legacy.pendingRecovery?.(scope) : undefined
+  }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     if (!this.current(scope) || this.attempts.has(key(scope)) || this.needsReconnect.has(key(scope))) return undefined
     let record
@@ -270,11 +287,7 @@ export class DingTalkWorkspaceRuntime implements ConnectorRuntimePort {
       }
     }
     const commands: ConnectorCommandBinding = {
-        id: 'dingtalk', name: '钉钉', instructions: {
-          reference: 'Read official DingTalk DWS instructions. Start with SKILL.md, then relevant references/*.md. Use dingtalk_execute instead of bash. Do not guess commands or IDs; follow business confirmation rules.',
-          schema: 'Read the official compact DWS schema for a product or exact leaf command path, e.g. calendar or calendar event create. This returns command contracts, not business data or account status. The client supplies the bound account; do not call profile or auth commands.',
-          execute: 'Execute a DingTalk business command as the connected user. args is argv without dws. Read relevant reference and leaf schema first. Client manages identity, format and yes flags. Execute ordinary work within the connected account without asking again in chat. For a simple message to a unique person or group, call chat +dm --to NAME --content TEXT or chat +send-to-group --group NAME --content TEXT directly. Clarify ambiguous recipients before sending. Never automatically retry uncertain writes. Obtain explicit approval for batch/permanent PAT grants including scope, grant type and expiry. Preserve pagination and partial failures; verify writes with one read.',
-        },
+        ...commandDefinition,
         reference: async path => {
           if (!valid()) throw new Error('DingTalk connection changed.')
           if (!/^(?:SKILL\.md|references\/[\w/.-]+\.md)$/.test(path) || path.split('/').some(part => part === '..')) throw new Error('Invalid DingTalk reference.')

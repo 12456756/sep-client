@@ -614,12 +614,12 @@ test('cancellation after source handle validation rejects safely and removes the
   const originalStat = prototype.stat
   await handle.close()
   let cancelledDuringValidation = false
-  let cancelledHandle: FileHandle | undefined
+  let cancelledHandleFd = () => -1
   const mocked = t.mock.method(prototype, 'stat', async function (this: FileHandle, ...args: Parameters<FileHandle['stat']>) {
     const info = await Reflect.apply(originalStat, this, args)
     if (!controller.signal.aborted && (await readdir(f.temp).catch(() => [])).some(name => name.endsWith('.zip'))) {
       cancelledDuringValidation = true
-      cancelledHandle = this
+      cancelledHandleFd = () => this.fd
       controller.abort(reason)
     }
     return info
@@ -627,7 +627,7 @@ test('cancellation after source handle validation rejects safely and removes the
   try {
     await assert.rejects(f.files.packageSelected({ candidateId: candidate.candidateId, snapshotId: preview.snapshotId, operationId: 'op-cancel-validated' }, controller.signal), error => error === reason || error instanceof Error && error.name === 'AbortError' && error.cause === reason)
     assert.equal(cancelledDuringValidation, true)
-    assert.equal(cancelledHandle?.fd, -1, 'the source handle must close before cancellation settles')
+    assert.equal(cancelledHandleFd(), -1, 'the source handle must close before cancellation settles')
     assert.deepEqual((await readdir(f.temp)).filter(name => name.endsWith('.zip')), [])
   } finally {
     mocked.mock.restore()

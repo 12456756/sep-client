@@ -8,7 +8,7 @@ export interface TranscriptEntry {
   kind: 'thinking' | 'text' | 'tool' | 'status'
   text: string
   toolName?: string
-  state?: 'running' | 'completed' | 'failed' | 'waiting-user'
+  state?: 'running' | 'completed' | 'failed' | 'waiting-user' | 'unconfirmed'
   at: number
 }
 
@@ -75,16 +75,17 @@ export function selectTranscriptEvent(event: TaskExecutionEvent): TaskExecutionE
   }
   if (event.type === 'run_failed') {
     const diagnosticAvailable = data.diagnosticAvailable === true
-    const message = RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE
-    const knownError = data.error === message
+    const knownError = [RUNTIME_FAILURE_MESSAGES.MODEL_REQUEST_TOO_LARGE, RUNTIME_FAILURE_MESSAGES.TOOL_LOOP_STOPPED,
+      RUNTIME_FAILURE_MESSAGES.SIDE_EFFECT_UNCONFIRMED].find(message => message === data.error)
     return diagnosticAvailable || knownError ? { ...event, data: {
       ...(diagnosticAvailable ? { diagnosticAvailable: true } : {}),
-      ...(knownError ? { error: message } : {}),
+      ...(knownError ? { error: knownError } : {}),
     } } : null
   }
   const type = event.type === 'arrangement_node_progress' ? data.eventType : event.type
   if (typeof type !== 'string' || (!PROGRESS_TYPES.has(type) && !['message_end', 'arrangement_node_started', 'arrangement_node_completed', 'arrangement_node_failed'].includes(type))) return null
   const safe: Record<string, unknown> = {}
+  if (type === 'tool_execution_end' && data.failureReason === 'execution-uncertain') safe.failureReason = data.failureReason
   for (const key of ['nodeId', 'nodeRunId', 'eventType', 'text', 'toolId', 'toolName', 'requestId', 'success', 'approved', 'stopReason']) {
     const value = data[key]
     if (typeof value === 'string' || typeof value === 'boolean') safe[key] = value
@@ -169,7 +170,8 @@ export function buildArrangementTranscript(steps: readonly WorkStep[], source: r
         entry.text = '执行工具操作'
         entry.toolName = toolName
       }
-      if (type === 'tool_execution_end') entry.state = data.success === false ? 'failed' : 'completed'
+      if (type === 'tool_execution_end') entry.state = data.failureReason === 'execution-uncertain' ? 'unconfirmed'
+        : data.success === false ? 'failed' : 'completed'
     } else if (type === 'auto_retry_start' || type === 'approval_requested') {
       node.entries.push({ id: `${runId}:${event.sequence}:status`, kind: 'status',
         text: type === 'auto_retry_start' ? '连接暂时中断，正在重试' : '等待你的操作确认', at })

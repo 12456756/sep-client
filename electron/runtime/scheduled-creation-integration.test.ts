@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { CONVERSATION_SCHEDULE_EVENT, REVISE_CONVERSATION_SCHEDULE_TIME, conversationScheduleReceiptSchema,
@@ -22,6 +22,7 @@ import { ScheduledTaskRunner } from '../service/scheduled-task-runner'
 import { PiEmployeePlanner } from './pi-employee-planner'
 import { TaskManager } from './task-manager'
 import { TaskRuntime } from './task-runtime'
+import { bindConversationPythonBackend } from './conversation-script-runtime'
 import type { EmployeeRuntimeConfig } from './run-types'
 import { AppError } from '../errors/app-error'
 import type { ScheduleInput } from '../../src/shared/scheduled-tasks'
@@ -220,7 +221,7 @@ const catalog = [
 
 for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-reply', 'contextual-retry', 'contextual-elapsed', 'contextual-ambiguous', 'contextual-timeout', 'contextual-restart', 'contextual-restart-semantic', 'contextual-no-draft'] as const) {
   test(`conversation schedule continuation (${scenario}) preserves task requirements and requires approval`, { timeout: 15000 }, async t => {
-    const root = await mkdtemp(join(tmpdir(), 'csep-conversation-schedule-'))
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'csep-conversation-schedule-')))
     const contextual = scenario.startsWith('contextual-')
     const noDraft = scenario === 'contextual-no-draft'
     const restart = noDraft || scenario.startsWith('contextual-restart')
@@ -280,6 +281,8 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
     let sourceRunId: string | undefined
     const workerPrompts: string[] = [], submissions: ScheduledCreationRequest[] = [], approvals: import('../../src/shared/types').ToolAuthorizationRequest[] = []
     const mutations: ScheduleManagementReceipt[] = []
+    let contextScriptCalls = 0
+    let finishedContextScript: (() => Promise<unknown>) | undefined
     const employee = { subscriptionId: 'analyst', modelId, gatewayUrl: 'http://gateway.invalid' }
     const runtime = new TaskRuntime({ taskManager: tasks, taskRunStore: runs,
       resolveEmployee: id => id === employee.subscriptionId ? employee : null, authorizeEmployee: authorize,
@@ -291,6 +294,14 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       },
       hasConversationScheduleDrafts: scenario === 'contextual-timeout' ? (taskId, legacySources) => creations.hasConversationDrafts(taskId, legacySources) : undefined,
       scheduledTaskManagement: schedules,
+      conversationPythonBackend: noDraft ? bindConversationPythonBackend(tasks, async (engine, code, _layout, assertCurrent, _signal, access) => {
+        assertCurrent()
+        assert.equal(engine, 'python')
+        assert.equal(code, 'pass')
+        assert.equal(access, 'staged')
+        contextScriptCalls++
+        return { state: 'reaped', execution: { status: 'finished', exitCode: 0, stdout: '', stderr: '', truncated: false } }
+      }) : undefined,
       createWorker: options => ({ async run(prompt) {
         workerPrompts.push(prompt)
         const userText = prompt.split('\n', 1)[0]
@@ -313,6 +324,13 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
           } else if (noDraft && ['重启这个草稿，并把时间改为18:00', '按最初要求创建'].includes(userText)) {
             assert.ok(sourceRunId)
             assert.ok(prompt.includes(original) && prompt.includes(sourceRunId), 'Model receives original user text and its source ID')
+            if (userText.startsWith('重启')) {
+              const { executePython, executePowerShell, scriptLifetime } = options.context
+              assert.ok(executePython && scriptLifetime)
+              assert.equal(executePowerShell, undefined)
+              assert.equal((await executePython('', 'pass')).exitCode, 0)
+              finishedContextScript = () => executePython('', 'pass')
+            }
             await tool.execute('resume', { action: 'resume', sourceTurns: [sourceRunId], candidate: { status: 'ready', task: contextualTask, questions: [], reasons: [] } }, undefined, undefined, {} as never)
           } else if (scenario === 'contextual-restart-semantic' && userText === '刚刚那份还是照原样做吧') {
             await tool.execute('restart', { action: 'restart' }, undefined, undefined, {} as never)
@@ -375,6 +393,9 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       assert.equal(runtime.respondToApproval({ requestId: second.requestId, approved: true }), true)
       await idle()
       assert.equal((await receipt()).status, 'created')
+      assert.equal(contextScriptCalls, 1)
+      assert.ok(finishedContextScript)
+      await assert.rejects(finishedContextScript(), /not recovering schedule context/)
       const created = await storage.read(scope)
       assert.equal(created.definitions.length, 1)
       assert.equal(created.definitions[0]!.enabled, true)
@@ -532,7 +553,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       await wait(() => approvals.length === 1, 'the assembled task should reach approval')
       const firstRunAt = Date.parse('2026-11-25T06:40:00Z')
       assert.deepEqual(approvals[0]!.input, { title, goal: `${contextualTask.goal}\n\nDeliverables:\n- ${contextualTask.deliverables[0]}`,
-        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', delivery: '仅在 CSEP 交付，不发送到微信。', fullFileAccess: true })
+        timezone: 'Asia/Shanghai', firstRunAt, recurrence: null, executor: '通用助手', fullFileAccess: true })
       const pending = await storage.read(scope)
       assert.equal(pending.creations?.length, 1)
       assert.equal(pending.creations?.[0]?.id, awaiting.draft.id)
@@ -567,7 +588,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
     assert.equal(submissions[1]!.requestId, awaiting.draft.id)
     assert.equal(submissions[1]!.expectedRevision, awaiting.draft.revision)
     assert.deepEqual(approvals.at(-1)!.input, { title, goal: `${original}\n\nDeliverables:\n- ${taskSpec.deliverables[0]}`,
-      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', delivery: '仅在 CSEP 交付，不发送到微信。', fullFileAccess: true })
+      timezone: 'Asia/Shanghai', recurrence: '0 10 * * *', firstRunAt: now + 7200000, executor: '指定员工：analyst', fullFileAccess: true })
     assert.deepEqual((await storage.read(scope)).definitions, [])
     assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: scenario !== 'deny' }), true)
     await idle()
@@ -608,7 +629,7 @@ for (const scenario of ['confirm', 'clarify', 'deny', 'interrupt', 'contextual-r
       await wait(() => approvals.length === approvalCount + 2, 'content change should request approval')
       const goal = original.input.goal.replaceAll('report.txt', 'report.md')
       assert.deepEqual(approvals.at(-1)!.input, { id: original.id, title: '黄金日报', newGoal: goal, timezone: 'Asia/Shanghai', enabled: true,
-        nextRunAt: original.nextRunAt, delivery: '仅在 CSEP 交付，不发送到微信。' })
+        nextRunAt: original.nextRunAt })
       assert.deepEqual((await storage.read(scope)).definitions, [updated])
       assert.equal(runtime.respondToApproval({ requestId: approvals.at(-1)!.requestId, approved: true }), true)
       await idle()

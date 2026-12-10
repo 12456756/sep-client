@@ -297,7 +297,13 @@ export function useAttachmentComposer({ target, bindingKey = '', disabled = fals
     if (!retention.current && current?.status === 'open') void api.cancelAttachmentImport({ sessionId: current.sessionId })
   }, [api])
 
-  return { session, attachments, busy, select, remove, composerId, addFile, folderPaste: !!folderPaste, folderPreview,
+  const applyWechatShareAttachment = (updated: AttachmentImportSession) => {
+    if (session?.sessionId !== updated.sessionId || identityRef.current !== identityKey) return
+    setSession(updated)
+    setAttachments(updated.attachments)
+  }
+
+  return { session, attachments, busy, select, remove, composerId, addFile, applyWechatShareAttachment, folderPaste: !!folderPaste, folderPreview,
     viewFolder, importFolder, closeFolder: () => setFolderPreview(null) }
 }
 

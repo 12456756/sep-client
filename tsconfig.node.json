@@ -5,6 +5,7 @@
     "moduleResolution": "node",
     "target": "ES2022",
     "lib": ["ES2022"],
+    "types": ["node"],
     "outDir": "out/main",
     "rootDir": ".",
     "strict": true,
@@ -16,5 +17,5 @@
       "@shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["electron/**/*", "pi-extension/**/*", "scripts/**/*", "poc/**/*", "src/shared/**/*", "src/shared/fixtures/*.json", "resources/office/manifest.json"]
+  "include": ["electron/**/*", "electron/bootstrap/native-candidate-identity.json", "pi-extension/**/*", "scripts/**/*", "poc/**/*", "src/shared/**/*", "src/shared/fixtures/*.json", "resources/office/manifest.json"]
 }

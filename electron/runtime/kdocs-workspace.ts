@@ -15,6 +15,11 @@ import { ConnectorSuccessPage } from './connector-success-page'
 const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), identity: kdocsIdentitySchema })
 const log = logger.child('kdocs-workspace')
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
+const commandDefinition = { id: 'kdocs', name: '金山文档', instructions: {
+  reference: 'Read kdocs/SKILL.md before using Kdocs cloud documents.',
+  schema: 'Inspect bounded Kdocs adapter contracts: kdocs, drive, otl, sheet or service.action. Actions use hyphens. Not the full official CLI.',
+  execute: 'Execute as the connected WPS personal account. args: [service, action, --json, JSON object]. Read reference/schema first. Preserve pagination and pending task IDs. Verify writes and show created links. Never retry uncertain writes or bypass permissions.',
+  } } as const
 interface Attempt { controller: AbortController; done: Promise<void>; state: ConnectorState }
 const reference = `Kdocs connector: CSEP bounded HTTP adapter of official kdocs-cli 2.9.0.
 Use the connected WPS personal account. Enterprise accounts use the separate WPS365 product.
@@ -137,6 +142,11 @@ export class KdocsWorkspaceRuntime implements ConnectorRuntimePort {
     for (const page of this.pages.values()) page.close()
     this.attempts.clear(); this.leases.clear(); this.versions.clear(); this.pages.clear()
   }
+  async localAuthorization(scope: TaskOwnerScope): Promise<import('../domain/connectors').LocalConnectorAuthorization | undefined> {
+    if (!this.current(scope)) return undefined
+    const record = await this.read(scope)
+    return record && this.current(scope) ? { revision: record.revision,  command: commandDefinition, } : undefined
+  }
   async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
     const epoch = this.epoch
     if ((await this.state(scope)).status !== 'connected') return undefined
@@ -149,11 +159,7 @@ export class KdocsWorkspaceRuntime implements ConnectorRuntimePort {
     const signal = lease.signal
     const valid = (): boolean => !signal.aborted && epoch === this.epoch && this.current(scope) && this.versions.get(key(scope)) === record.revision && !this.attempts.has(key(scope))
     const command: ConnectorCommandBinding = {
-      id: 'kdocs', name: '金山文档', instructions: {
-        reference: 'Read kdocs/SKILL.md before using Kdocs cloud documents.',
-        schema: 'Inspect bounded Kdocs adapter contracts: kdocs, drive, otl, sheet or service.action. Actions use hyphens. Not the full official CLI.',
-        execute: 'Execute as the connected WPS personal account. args: [service, action, --json, JSON object]. Read reference/schema first. Preserve pagination and pending task IDs. Verify writes and show created links. Never retry uncertain writes or bypass permissions.',
-      },
+      ...commandDefinition,
       reference: async path => { if (path !== 'kdocs/SKILL.md') throw new ConnectorInputError('请读取 kdocs/SKILL.md。'); return reference },
       schema: async path => ({ text: kdocsSchema(path), isError: false }),
       execute: async (args, _workspace, source): Promise<ConnectorCommandResult> => {

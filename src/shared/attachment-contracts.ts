@@ -4,6 +4,22 @@ const safeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/)
 
 export const ATTACHMENT_MAX_FILE_MIB = 90
+export const WECHAT_TRANSCRIPT_TEXT_LIMIT = 100_000
+export const WECHAT_SHARE_FILE_LIMIT = 32
+export const wechatTranscriptPreviewSchema = z.object({
+  previewId: safeId,
+  displayName: z.string().min(1).max(255),
+  text: z.string().max(WECHAT_TRANSCRIPT_TEXT_LIMIT),
+  truncated: z.boolean(),
+  files: z.array(z.object({ displayName: z.string().min(1).max(255), byteLength: z.number().int().positive() }).strict()).max(WECHAT_SHARE_FILE_LIMIT),
+}).strict().refine(value => value.text.length > 0 || value.files.length > 0)
+export type WechatTranscriptPreview = z.infer<typeof wechatTranscriptPreviewSchema>
+export const wechatShareOwnerSchema = z.object({ enterpriseId: z.string().min(1).max(256), memberId: z.string().min(1).max(256) }).strict()
+export const wechatShareActionSchema = wechatShareOwnerSchema.extend({ shareId: z.uuid() })
+export const wechatSharePreviewInputSchema = wechatShareActionSchema.extend({ sessionId: safeId, composerId: safeId })
+export const wechatShareFinishInputSchema = wechatShareOwnerSchema.extend({ sessionId: safeId, composerId: safeId, previewId: safeId, add: z.boolean() })
+export type WechatShareOwner = z.infer<typeof wechatShareOwnerSchema>
+export type WechatShareState = { shareId: string; requiresOpen: boolean; expiresAt: number }
 export const attachmentImportLimits = Object.freeze({ maxFiles: 128, maxImportFiles: 10, maxFileBytes: ATTACHMENT_MAX_FILE_MIB * 1024 * 1024, maxTotalBytes: 100 * 1024 * 1024 })
 
 export interface AttachmentFolderPreview {

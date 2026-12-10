@@ -10,7 +10,7 @@
  */
 
 import { Command, LayoutGrid, LoaderCircle, Moon, Network, RotateCw, ShieldCheck, Sun } from 'lucide-react';
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MediaPreferenceScopeContext } from '../components/workspace/media-preference-scope';
 import { ModelPreferenceProvider, useModelPreference } from '../components/workspace/model-preference-scope';
 import { AppSideNav } from '../components/enterprise/AppSideNav';
@@ -74,7 +74,7 @@ interface Props {
 }
 
 export function ClientAppPage(props: Props) {
-  const scope = { enterpriseId: props.enterpriseId, memberId: props.userId };
+  const scope = useMemo(() => ({ enterpriseId: props.enterpriseId, memberId: props.userId }), [props.enterpriseId, props.userId]);
   return <MediaPreferenceScopeContext.Provider key={JSON.stringify([props.enterpriseId, props.userId])} value={scope}>
     <ModelPreferenceProvider scope={scope}>
       <ConversationPermissionProvider scope={scope}>
@@ -162,6 +162,21 @@ function ClientAppContent({ update, userId, userName, enterpriseId, enterpriseNa
     setSettingsOpen(false);
     workspace.navigate(next);
   };
+
+  const navigate = workspace.navigate;
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.onWechatShareAvailable || !api.getWechatShareState) return;
+    let active = true;
+    const off = api.onWechatShareAvailable(() => {
+      void api.getWechatShareState({ enterpriseId, memberId: userId }).then(result => {
+        if (!active || !result.data) return;
+        setSettingsOpen(false);
+        if (route.name !== 'home') navigate({ name: 'home' });
+      }).catch(() => undefined);
+    });
+    return () => { active = false; off(); };
+  }, [enterpriseId, navigate, route.name, userId]);
 
   const topBar = (
     <AppTopBar

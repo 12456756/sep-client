@@ -3,54 +3,213 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { PDFDocument } from 'pdf-lib'
+import { strToU8, zipSync } from 'fflate'
 import { AttachmentStore } from '../data/attachment-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { AttachmentService } from './attachment-service'
+import { WechatShareInbox } from './wechat-share-inbox'
 import { AppError } from '../errors/app-error'
 import { runtimeFileToolPolicy, runtimeOriginalFiles } from '../runtime/file-tool-policy'
 import { prepareConversationAttachments } from '../runtime/conversation-attachments'
+import { extractAttachment } from '../runtime/attachment-extractor'
 
 const ownerA: TaskOwnerScope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
 const ownerB: TaskOwnerScope = { memberId: 'member-b', enterpriseId: 'enterprise-a' }
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64')
+const jpeg = Buffer.from('ffd8ffc0000b080001000101011100ffda0008010100003f0000ffd9', 'hex')
 
-test('PDF page viewing is limited to authorized attachments and vision models', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'csep-attachment-pdf-page-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const pdf = await PDFDocument.create()
-  pdf.addPage()
-  const original = await pdf.save()
-  const source = join(root, 'report.pdf')
-  await writeFile(source, original)
-  let owner = ownerA
-  let canRead = true
-  let afterRender: () => void = () => undefined
-  const service = new AttachmentService(new AttachmentStore(root), () => owner, undefined, async (bytes, page) => {
-    assert.deepEqual(new Uint8Array(bytes), original)
-    afterRender()
-    return { page, pageCount: 1, width: 300, height: 400, text: '', textTruncated: false, bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }
+function mp4Box(type: string, payload: Buffer): Buffer {
+  const box = Buffer.alloc(8 + payload.length)
+  box.writeUInt32BE(box.length, 0)
+  box.write(type, 4, 'ascii')
+  payload.copy(box, 8)
+  return box
+}
+
+const motionPhoto = Buffer.concat([
+  jpeg,
+  mp4Box('ftyp', Buffer.from('mp42\0\0\0\0isommp42', 'ascii')),
+  mp4Box('mdat', Buffer.from([1])),
+  mp4Box('moov', Buffer.concat([mp4Box('mvhd', Buffer.alloc(0)), mp4Box('trak', Buffer.alloc(0))])),
+])
+
+test('only a cold activation can survive first login, and later workspace transitions invalidate in-flight shares', async () => {
+  let active: TaskOwnerScope | null = null
+  const inbox = new WechatShareInbox(() => active)
+  const zip = Buffer.from(zipSync({ '聊天记录.txt': strToU8('synthetic chat') }))
+  const signal = new AbortController().signal
+  const transfer = (consume: (bytes: Buffer, signal: AbortSignal) => Promise<boolean>) => consume(zip, signal)
+  assert.equal(await inbox.receive(false, transfer), false)
+  assert.equal(await inbox.receive(true, transfer), true)
+  assert.equal(inbox.state(ownerA), undefined)
+  inbox.changingWorkspace(true)
+  active = ownerA
+  assert.equal(inbox.state(ownerA), undefined)
+  inbox.workspaceReady()
+  const state = inbox.state(ownerA)!
+  assert.deepEqual(Object.keys(state).sort(), ['expiresAt', 'requiresOpen', 'shareId'])
+  assert.equal(state.requiresOpen, true)
+  assert.equal(inbox.take(ownerB, state.shareId), undefined)
+  assert.equal(inbox.take(ownerA, state.shareId)?.text, 'synthetic chat')
+  assert.equal(inbox.take(ownerA, state.shareId), undefined)
+  const delivered = inbox.receive(false, async consume => {
+    inbox.changingWorkspace(true)
+    active = { ...ownerA, enterpriseId: 'new-enterprise' }
+    inbox.workspaceReady()
+    return transfer(consume)
   })
-  const taskId = 'pdf-page-task'
-  const { sessionId } = await service.beginSession({ kind: 'conversation', taskId })
-  const [{ item: { attachmentId, sha256 } }] = await service.importFiles(sessionId, 'pdf-pick', [source])
-  const ref = { attachmentId, sha256 }
-  await service.claimTask(sessionId, taskId, [ref])
-  await writeFile(source, 'changed original')
-  const input = { store: service, scope: ownerA, taskId, messages: [], canRead: () => canRead,
-    current: await service.describeTaskInputs(ownerA, taskId, [ref]), assertActive: (signal?: AbortSignal) => signal?.throwIfAborted() }
-  const textOnly = (await prepareConversationAttachments({ ...input, allowsImages: false })).reader!
-  assert.equal(textOnly.pdfPage, undefined)
-  assert.equal(textOnly.list(0).files[0].pdfVisual, undefined)
-  const vision = (await prepareConversationAttachments({ ...input, allowsImages: true })).reader!
-  assert.equal(vision.list(0).files[0].pdfVisual, true)
-  await assert.rejects(vision.pdfPage!('unlisted', 1), /not available/)
-  canRead = false
-  await assert.rejects(vision.pdfPage!(attachmentId, 1), /not available/)
-  canRead = true
-  assert.equal((await vision.pdfPage!(attachmentId, 1)).page, 1)
-  afterRender = () => { owner = ownerB }
-  await assert.rejects(vision.pdfPage!(attachmentId, 1), { code: 'AUTH_REQUIRED' })
+  assert.equal(await delivered, false)
+  assert.equal(inbox.state(active!), undefined)
+  inbox.changingWorkspace(false)
+  active = null
+  assert.equal(await inbox.receive(true, transfer), false)
+})
+
+test('WeChat preview stays uncommitted until confirmed, is scope-bound, and adds the exact reviewed text once', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-wechat-transcript-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const path = join(root, '项目群.zip')
+  const text = '2026-12-07 10:00 甲\n请周四前发报价'
+  await writeFile(path, zipSync({ '聊天记录.txt': strToU8(text), 'image.png': png }))
+  let owner = ownerA
+  const store = new AttachmentStore(root, undefined, extractAttachment)
+  const service = new AttachmentService(store, () => owner)
+  const composerId = 'home-current'
+  const { sessionId } = await service.beginSession({ kind: 'compose', composerId })
+  const draft = { ...ownerA, sessionId, composerId }
+  const ordinary = await service.beginSession({ kind: 'compose', composerId: 'ordinary-picker' })
+  await service.importSelectedFiles(ordinary.sessionId, 'pick-zip', [path])
+  const [zip] = (await service.listSession(ordinary.sessionId))!.attachments
+  assert.equal(zip.displayName, '项目群.zip')
+  assert.deepEqual(await store.read(ownerA, ordinary.sessionId, zip.attachmentId), await readFile(path))
+  const receive = (bytes: Buffer) => service.wechatShares.receive(false, consume => consume(bytes, new AbortController().signal))
+  const original = await readFile(path)
+  assert.equal(await receive(Buffer.from('not a ZIP')), false)
+  assert.equal(service.wechatShares.state(ownerA), undefined)
+  const open = async (bytes: Buffer) => {
+    assert.equal(await receive(bytes), true)
+    const share = service.wechatShares.state(ownerA)!
+    assert.equal(await receive(bytes), true)
+    assert.equal(service.wechatShares.state(ownerA)?.shareId, share.shareId)
+    assert.equal(service.wechatShares.state({ ...ownerA, enterpriseId: 'other' }), undefined)
+    await assert.rejects(service.openWechatShare({ ...draft, composerId: 'home-other', shareId: share.shareId }))
+    return service.openWechatShare({ ...draft, shareId: share.shareId })
+  }
+  const discarded = await open(original)
+  assert.equal(discarded.text, text)
+  assert.deepEqual(discarded.files, [{ displayName: 'image.png', byteLength: png.length }])
+  assert.deepEqual((await service.listSession(sessionId))?.attachments, [])
+  service.cancelWechatSharePreview(ownerA, sessionId, discarded.previewId)
+  await assert.rejects(service.confirmWechatShare({ ...draft, previewId: discarded.previewId }), /WECHAT_TRANSCRIPT_EXPIRED/)
+  const archive = (variant: string) => Buffer.from(zipSync({ '聊天记录.txt': strToU8(text), 'ignored.txt': strToU8(variant) }))
+  const preview = await open(archive('second'))
+  const otherSession = await service.beginSession({ kind: 'compose', composerId: 'home-other' })
+  await assert.rejects(service.confirmWechatShare({ ...draft, sessionId: otherSession.sessionId, composerId: 'home-other', previewId: preview.previewId }), /WECHAT_TRANSCRIPT_EXPIRED/)
+  owner = ownerB
+  await assert.rejects(service.confirmWechatShare({ ...draft, previewId: preview.previewId }))
+  owner = ownerA
+  await service.stop()
+  await assert.rejects(service.confirmWechatShare({ ...draft, previewId: preview.previewId }), /WECHAT_TRANSCRIPT_EXPIRED/)
+  const doc = Buffer.from('文档内容')
+  const approved = await open(Buffer.from(zipSync({ '聊天记录.txt': strToU8(text), 'media/image.jpg': png, 'files/说明.txt': doc })))
+  assert.deepEqual(approved.files, [
+    { displayName: 'image.png', byteLength: png.length },
+    { displayName: '说明.txt', byteLength: doc.length },
+  ])
+  const results = await Promise.allSettled([service.confirmWechatShare({ ...draft, previewId: approved.previewId }), service.confirmWechatShare({ ...draft, previewId: approved.previewId })])
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
+  const session = (await service.listSession(sessionId))!
+  assert.equal(session.attachments.length, 3)
+  const [item, image, file] = session.attachments
+  assert.equal(item.displayName, '微信聊天记录.txt')
+  assert.equal(item.extractionStatus, 'ready')
+  assert.equal((await store.read(ownerA, sessionId, item.attachmentId)).toString('utf8'), text)
+  assert.equal(image.displayName, 'image.png')
+  assert.equal(image.mediaType, 'image/png')
+  assert.equal(image.extractionStatus, 'not-required')
+  assert.equal(file.extractionStatus, 'ready')
+  assert.deepEqual(await store.read(ownerA, sessionId, image.attachmentId), png)
+  assert.deepEqual(await store.read(ownerA, sessionId, file.attachmentId), doc)
+  const refs = session.attachments.map(({ attachmentId, sha256 }) => ({ attachmentId, sha256 }))
+  await service.claimTask(sessionId, 'wechat-transcript-test', refs)
+  const input = await service.resolveTaskInputs(ownerA, 'wechat-transcript-test', refs)
+  assert.equal(input.attachments[0]?.originalFile, undefined)
+  assert.equal((await store.readTask(ownerA, 'wechat-transcript-test', item.attachmentId)).toString('utf8'), text)
+  assert.equal(input.images.length, 1)
+  assert.deepEqual(await store.readTask(ownerA, 'wechat-transcript-test', file.attachmentId), doc)
+})
+
+test('WeChat share imports the validated still from a JPEG followed by a bounded MP4 motion-photo payload', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-wechat-motion-photo-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const owner = ownerA
+  const store = new AttachmentStore(root)
+  const service = new AttachmentService(store, () => owner)
+  const { sessionId } = await service.beginSession({ kind: 'compose', composerId: 'home-motion-photo' })
+  const draft = { ...ownerA, sessionId, composerId: 'home-motion-photo' }
+  const archive = (image: Buffer) => Buffer.from(zipSync({ '聊天记录.txt': strToU8('测试归档'), 'image.jpg': image }))
+  const receive = (bytes: Buffer) => service.wechatShares.receive(false, consume => consume(bytes, new AbortController().signal))
+
+  assert.equal(await receive(archive(motionPhoto)), true)
+  const preview = await service.openWechatShare({ ...draft, shareId: service.wechatShares.state(ownerA)!.shareId })
+  assert.deepEqual(preview.files, [{ displayName: 'image.jpg', byteLength: jpeg.length }])
+  const committed = await service.confirmWechatShare({ ...draft, previewId: preview.previewId })
+  assert.equal(committed?.attachments.length, 2)
+  const image = committed!.attachments.find(item => item.displayName === 'image.jpg')!
+  assert.deepEqual(await store.read(ownerA, sessionId, image.attachmentId), jpeg)
+
+  const malformed = Buffer.concat([jpeg, Buffer.from('00000018667479706d703432', 'hex')])
+  assert.equal(await receive(archive(malformed)), true)
+  await assert.rejects(service.openWechatShare({ ...draft, shareId: service.wechatShares.state(ownerA)!.shareId }), /ATTACHMENT_IMAGE_SIGNATURE_INVALID/)
+  assert.equal((await service.listSession(sessionId))?.attachments.length, 2)
+})
+
+test('WeChat attachment normalization uses validated image bytes even when the extension is unknown', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-wechat-image-sniff-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const owner = ownerA
+  const store = new AttachmentStore(root)
+  const service = new AttachmentService(store, () => owner)
+  const composerId = 'home-image-sniff'
+  const { sessionId } = await service.beginSession({ kind: 'compose', composerId })
+  const archive = Buffer.from(zipSync({ '聊天记录.txt': strToU8('测试归档'), 'first/image.dat': png, 'second/image.jpg': png }))
+  assert.equal(await service.wechatShares.receive(false, consume => consume(archive, new AbortController().signal)), true)
+  const preview = await service.openWechatShare({ ...owner, sessionId, composerId, shareId: service.wechatShares.state(owner)!.shareId })
+  assert.deepEqual(preview.files, [
+    { displayName: 'image.png', byteLength: png.length },
+    { displayName: 'image (2).png', byteLength: png.length },
+  ])
+  const committed = await service.confirmWechatShare({ ...owner, sessionId, composerId, previewId: preview.previewId })
+  const image = committed!.attachments.find(item => item.displayName === 'image.png')!
+  const duplicate = committed!.attachments.find(item => item.displayName === 'image (2).png')!
+  assert.equal(image.mediaType, 'image/png')
+  assert.deepEqual(await store.read(owner, sessionId, image.attachmentId), png)
+  assert.deepEqual(await store.read(owner, sessionId, duplicate.attachmentId), png)
+})
+
+test('a recoverable save failure keeps the WeChat preview available for retry', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'csep-wechat-retry-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let failOnce = true
+  class RetryStore extends AttachmentStore {
+    override async importFileBatch(...args: Parameters<AttachmentStore['importFileBatch']>) {
+      if (failOnce) { failOnce = false; throw new Error('ATTACHMENT_DISK_FULL') }
+      return super.importFileBatch(...args)
+    }
+  }
+  const owner = ownerA
+  const store = new RetryStore(root)
+  const service = new AttachmentService(store, () => owner)
+  const composerId = 'home-retry'
+  const { sessionId } = await service.beginSession({ kind: 'compose', composerId })
+  const archive = Buffer.from(zipSync({ '聊天记录.txt': strToU8('可重试的分享') }))
+  assert.equal(await service.wechatShares.receive(false, consume => consume(archive, new AbortController().signal)), true)
+  const preview = await service.openWechatShare({ ...owner, sessionId, composerId, shareId: service.wechatShares.state(owner)!.shareId })
+  const input = { ...owner, sessionId, composerId, previewId: preview.previewId }
+  await assert.rejects(service.confirmWechatShare(input), /ATTACHMENT_DISK_FULL/)
+  assert.equal((await service.listSession(sessionId))?.attachments.length, 0)
+  const committed = await service.confirmWechatShare(input)
+  assert.equal(committed?.attachments.length, 1)
 })
 
 test('a native drop binds the exact original for authorized runs while sending only a frozen snapshot', async t => {

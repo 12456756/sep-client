@@ -23,6 +23,27 @@ export interface WorkListPagination {
   onPageChange: (page: number) => void
 }
 
+interface PaginationContext {
+  pageSize: number
+  filterKey: string
+  selection: string | null
+  listOpen: boolean
+  discussionAt: number
+}
+
+export function resolveWorkListPage(previous: PaginationContext & { page: number }, current: PaginationContext, selectedIndex: number, pageCount: number): number {
+  let page = previous.page
+  if (previous.filterKey !== current.filterKey) page = 1
+  else if (current.selection !== null && (previous.selection !== current.selection || (!previous.listOpen && current.listOpen)
+    || current.discussionAt > previous.discussionAt)) page = Math.floor(selectedIndex / current.pageSize) + 1
+  else if (previous.pageSize !== current.pageSize) {
+    const start = (previous.page - 1) * previous.pageSize
+    const anchor = selectedIndex >= start && selectedIndex < start + previous.pageSize ? selectedIndex : start
+    page = Math.floor(anchor / current.pageSize) + 1
+  }
+  return Math.max(1, Math.min(page, pageCount))
+}
+
 export function useWorkListPagination(records: WorkItem[], filters: WorkRecordFilterState, selectedWorkId: string | null, listOpen: boolean): WorkListPagination & { records: WorkItem[] } {
   const listRef = useRef<HTMLDivElement>(null)
   const [autoPageSize, setAutoPageSize] = useState(5)
@@ -31,19 +52,13 @@ export function useWorkListPagination(records: WorkItem[], filters: WorkRecordFi
   const filterKey = JSON.stringify([filters.bucket, filters.workType, filters.search])
   const selectedIndex = records.findIndex(work => work.id === selectedWorkId)
   const selection = selectedIndex < 0 ? null : selectedWorkId
-  const [state, setState] = useState({ page: Math.floor(Math.max(0, selectedIndex) / pageSize) + 1, pageSize, filterKey, selection, listOpen })
+  const discussionAt = records[selectedIndex]?.lastArrangementDiscussionAt ?? 0
+  const context = { pageSize, filterKey, selection, listOpen, discussionAt }
+  const [state, setState] = useState({ ...context, page: Math.floor(Math.max(0, selectedIndex) / pageSize) + 1 })
   const pageCount = Math.max(1, Math.ceil(records.length / pageSize))
-  let page = state.page
-  if (state.filterKey !== filterKey) page = 1
-  else if (selection !== null && (state.selection !== selection || (!state.listOpen && listOpen))) page = Math.floor(selectedIndex / pageSize) + 1
-  else if (state.pageSize !== pageSize) {
-    const start = (state.page - 1) * state.pageSize
-    const anchor = selectedIndex >= start && selectedIndex < start + state.pageSize ? selectedIndex : start
-    page = Math.floor(anchor / pageSize) + 1
-  }
-  page = Math.max(1, Math.min(page, pageCount))
-  if (page !== state.page || state.pageSize !== pageSize || state.filterKey !== filterKey || state.selection !== selection || state.listOpen !== listOpen) {
-    setState({ page, pageSize, filterKey, selection, listOpen })
+  const page = resolveWorkListPage(state, context, selectedIndex, pageCount)
+  if (page !== state.page || state.pageSize !== pageSize || state.filterKey !== filterKey || state.selection !== selection || state.listOpen !== listOpen || state.discussionAt !== discussionAt) {
+    setState({ ...context, page })
   }
   const visibleRecords = records.slice((page - 1) * pageSize, page * pageSize)
   const firstKey = visibleRecords[0]?.recordKey ?? visibleRecords[0]?.id

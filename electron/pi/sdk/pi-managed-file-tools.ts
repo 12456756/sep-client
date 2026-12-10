@@ -5,12 +5,14 @@ import { basename, dirname, extname, join } from 'node:path'
 import { createEditToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { z } from 'zod'
-import { boundOriginal, externalEditCandidate, managedFilePath, managedFileWriteAccess, managedWriteTarget } from '../../../pi-extension/guard'
+import { boundOriginal, canRequestManagedFileWrite, externalEditCandidate, managedFilePath, managedFileWriteAccess, managedWriteTarget } from '../../../pi-extension/guard'
 import { isManagedTextPath, managedTextMaxBytes as maxBytes } from '../../common/managed-text-files'
 import { SCHEDULED_TEXT_DELIVERY_TOOL } from '../../domain/arrangement-delivery'
 import { isSafeDeliveryPath } from '../../domain/arrangement-plan'
 import type { PiAgentSessionConfig } from './pi-agent-runtime'
 
+const unsupportedFormat = 'Write and edit only support UTF-8 text formats. Use run_python to save binary files.'
+const unsupportedNul = 'Text patches do not support NUL characters. Use write to replace the full text.'
 const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
 const committing = new Set<string>()
 const scheduledTextInput = z.object({ deliverableId: z.string().min(1).max(128), content: z.string().max(maxBytes) }).strict()
@@ -25,7 +27,7 @@ export function scheduledTextDeliveryEnabled(config: PiAgentSessionConfig): bool
   const policy = config.toolPolicy
   return !config.disableTools && policy?.unattended === true && !!policy.fileAccess &&
     policy.workspaceDir === config.workspaceDir && policy.allowedTools.includes('write') &&
-    policy.preset !== 'read-only' && !!config.scheduledTextDeliverables?.length
+    canRequestManagedFileWrite(policy) && !!config.scheduledTextDeliverables?.length
 }
 
 export function managedFileTools(config: PiAgentSessionConfig,
@@ -45,7 +47,8 @@ export function managedFileTools(config: PiAgentSessionConfig,
   const safe = (input: string, selected = false, tool: 'write' | 'edit' = 'write') => access(input, selected, tool).path
   const inspect = async (path: string) => {
     const before = await lstat(path, { bigint: true })
-    if (!before.isFile() || before.nlink !== 1n || before.ino === 0n || before.size > maxBytes) throw new Error('Unsupported text file.')
+    if (!before.isFile() || before.nlink !== 1n || before.ino === 0n) throw new Error('Unsupported text file.')
+    if (before.size > maxBytes) throw new Error('Existing text exceeds the 128 KiB limit.')
     const handle = await open(path, constants.O_RDONLY | noFollow)
     try {
       const info = await handle.stat({ bigint: true })
@@ -58,9 +61,9 @@ export function managedFileTools(config: PiAgentSessionConfig,
     } finally { await handle.close() }
   }
   const read = async (path: string) => {
-    if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be changed.')
+    if (!isManagedTextPath(path)) throw new Error(unsupportedFormat)
     const result = await inspect(path)
-    if (text.decode(result.bytes).includes('\0')) throw new Error('Only supported UTF-8 text files can be changed.')
+    try { text.decode(result.bytes) } catch { throw new Error('The existing file is not valid UTF-8 text.') }
     return result
   }
   const register = async (path: string, bytes: Buffer, info: { dev: bigint; ino: bigint; birthtimeNs: bigint }) => {
@@ -95,7 +98,7 @@ export function managedFileTools(config: PiAgentSessionConfig,
   }
   const textBytes = (value: string) => {
     const bytes = Buffer.from(value, 'utf8')
-    if (bytes.length > maxBytes || value.includes('\0')) throw new Error('Text output exceeds the supported limit.')
+    if (bytes.length > maxBytes) throw new Error('Text output exceeds the 128 KiB limit. If run_python can save files in this task, use it to save the complete text to an authorized new path. Do not split the file into multiple write calls.')
     return bytes
   }
   const write = async (input: string, value: string, signal: AbortSignal | undefined, selected: boolean, expected?: Awaited<ReturnType<typeof read>>, approvedExternalEdit = false, tool: 'write' | 'edit' = 'write') => {
@@ -124,7 +127,6 @@ export function managedFileTools(config: PiAgentSessionConfig,
     // Exclusive creation also catches files appearing after admission.
     if (createOnly && !created.has(path)) {
       if (expected) return conflict()
-      if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be changed.')
       // Publish the in-flight creation before either tool can begin filesystem work.
       const result = Promise.resolve().then(() => create(path, bytes, signal)).catch(error => {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') return conflict()
@@ -152,7 +154,7 @@ export function managedFileTools(config: PiAgentSessionConfig,
     if (identical && (!selected || expected)) return path
     if (!approvedExternalEdit && requiresApproval) {
       const approved = await config.authorizeTool({ toolName: 'file_edit_once', input: { path, before: text.decode(existing.bytes), after: value },
-        ...(!selected ? { registeredTool: true as const } : {}) })
+        ...(!selected && !policy.confirmFileWrites ? { registeredTool: true as const } : {}) })
       if (!approved) throw new Error('File change was not approved.')
     }
     if (identical) {
@@ -202,7 +204,7 @@ export function managedFileTools(config: PiAgentSessionConfig,
     const path = safe(input, true)
     try { await lstat(path); return undefined }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-    if (!isManagedTextPath(path)) throw new Error('Only supported UTF-8 text files can be saved outside the workspace.')
+    if (!isManagedTextPath(path)) throw new Error(unsupportedFormat)
     const bytes = textBytes(value)
     if (await realpath(dirname(path)) !== dirname(path)) throw new Error('Output folder changed.')
     signal?.throwIfAborted()
@@ -294,6 +296,7 @@ export function managedFileTools(config: PiAgentSessionConfig,
   })
   return [defineTool({
     ...baseWrite,
+    description: 'Save or replace a complete UTF-8 text file up to 128 KiB when encoded. Supports NUL in text. For larger new text files, binary files, or unsupported formats, use run_python if available. Do not split a file across write calls.',
     async execute(_id, input, signal) {
       const requested = managedWriteTarget(input.path, policy)
       if (!requested) throw new Error('The default conversation output folder is unavailable.')
@@ -311,6 +314,9 @@ export function managedFileTools(config: PiAgentSessionConfig,
       const file = await target(input.path, signal)
       const path = safe(file.input, file.selected, 'edit')
       const existing = file.existing ?? await read(path)
+      if (text.decode(existing.bytes).includes('\0') || input.edits.some(edit => edit.oldText.includes('\0') || edit.newText.includes('\0'))) {
+        throw new Error(unsupportedNul)
+      }
       if (file.external) {
         // Approve the proposed replacements before matching them against a file the model cannot read directly.
         const preview = (key: 'oldText' | 'newText') => input.edits.length === 1 ? input.edits[0][key]

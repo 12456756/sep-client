@@ -3,3 +3,7 @@ resources/office/*.txt text eol=lf
 scripts/build-local-media-win.sh text eol=lf
 scripts/build-local-media-mac.sh text eol=lf
 scripts/build-local-media-lame.sh text eol=lf
+
+# These text stand-ins are hashed byte for byte by the fixture manifests.
+scripts/fixtures/update-feed/*/*.exe text eol=lf
+scripts/fixtures/update-feed/*/*.zip text eol=lf

@@ -22,14 +22,16 @@ const MAX_DISCOVERED_TOOLS = 512
 const MAX_TOOL_NAME_LENGTH = 64
 const MAX_TOOL_RESULT_CHARS = 128_000
 const PUBLIC_RUNTIME_ENV = new Map([['ELECTRON_RUN_AS_NODE', '1'], ['OFFICECLI_SKIP_UPDATE', '1'],
-  ['OFFICECLI_NO_AUTO_RESIDENT', '1'], ['OFFICECLI_RESIDENT_FLUSH', 'each']])
+  ['OFFICECLI_NO_AUTO_RESIDENT', '1'], ['OFFICECLI_RESIDENT_FLUSH', 'each'],
+  ['CADGEN_MCP_PRESENTATION', 'text'], ['CADGEN_TELEMETRY', '0'], ['CADGEN_UPDATE_CHECK', '0']])
 
 export type BrowserToolFailure = 'browser-launch-failed' | 'browser-session-timeout'
 
 export interface McpToolResult {
   content: Array<{ type: 'text'; text: string }>
-  details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
-    browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure }
+  details: { serverName: string; toolName: string; isError: boolean; executionUncertain?: true; notExecuted?: true; browserSessionClosed?: true; scheduledReadOnly?: true; scheduledAttachmentSha256?: string;
+    browserRateLimit?: { origin: string; trigger: 'http-429' | 'page-message' }; browserHttpStatus?: number; browserFailure?: BrowserToolFailure;
+    connectorFailure?: import('../../domain/connectors').ScheduledConnectorFailure }
 }
 
 function safeText(text: string, config: McpServerConfig, maxLength?: number): string {
@@ -79,9 +81,11 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool) {
       // The SDK retains its request listener. Keep it off the shared session signal.
       const controller = new AbortController()
       const onAbort = (): void => controller.abort(signal?.reason)
+      let dispatched = false
       try {
         if (signal?.aborted) throw new Error('MCP tool call cancelled.')
         signal?.addEventListener('abort', onAbort, { once: true })
+        dispatched = true
         const result = await client.callTool({ name: tool.name, arguments: params }, undefined, {
           signal: controller.signal, timeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           maxTotalTimeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -91,7 +95,8 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool) {
         const message = signal?.aborted ? 'MCP tool call cancelled.' : error instanceof Error ? error.message : 'Unknown MCP error'
         // Returned as a tool result, never retried here. The Pi extension sets isError.
         const result = resultFor(config, tool.name, { isError: true, content: [{ type: 'text', text: `MCP tool failed (${name}): ${message}` }] })
-        result.details.executionUncertain = true
+        if (dispatched) result.details.executionUncertain = true
+        else result.details.notExecuted = true
         if (config.name === 'playwright' && !controller.signal.aborted && error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
           result.details.browserFailure = 'browser-session-timeout'
         }
@@ -104,6 +109,10 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool) {
 }
 
 export interface McpRuntime {
+  publicBrowserRead?: true
+  readonly scheduledConnectorNames?: ReadonlySet<string>
+  readonly readOnlyConnectorTool?: (name: string, input: Record<string, unknown>) => boolean
+  readonly connectorWriteIdentity?: (name: string, input: Record<string, unknown>) => readonly unknown[] | undefined
   readonly evaluateConnectorCommand?: (toolName: string, input: unknown) => import('../../domain/connectors').ConnectorCommandDecision | undefined
   /** Executors with a host-side scheduled authorization boundary. Never sourced from MCP discovery. */
   readonly scheduledConnectorExecutors?: ReadonlySet<string>
@@ -157,7 +166,7 @@ function makeConnection(config: McpServerConfig, workspaceDir: string, fetch?: t
   return { config, client, transport }
 }
 
-async function discover(connection: Connection): Promise<Tool[]> {
+async function discover(connection: Connection, signal?: AbortSignal): Promise<Tool[]> {
   const { config, client } = connection
   const tools: Tool[] = []
   const seenCursors = new Set<string>()
@@ -166,7 +175,7 @@ async function discover(connection: Connection): Promise<Tool[]> {
   for (let page = 0; page < MAX_TOOL_PAGES; page++) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) throw new Error('MCP tools/list timed out.')
-    const result = await client.listTools(cursor ? { cursor } : undefined, { timeout: remaining })
+    const result = await client.listTools(cursor ? { cursor } : undefined, { timeout: remaining, signal })
     tools.push(...result.tools)
     if (tools.length > MAX_DISCOVERED_TOOLS) throw new Error('MCP tools/list exceeds the tool limit.')
     if (!result.nextCursor) return tools
@@ -195,22 +204,57 @@ async function closeConnection(connection: Connection): Promise<void> {
   }
 }
 
-export async function createMcpRuntime(servers: readonly McpServerConfig[], workspaceDir: string, fetches?: ReadonlyMap<string, typeof fetch>, localConnections?: ReadonlyMap<string, LocalMcpConnection>): Promise<McpRuntime> {
+export async function probeMcpServer(config: McpServerConfig, workspaceDir: string, expectedVersion: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  const connection = makeConnection(config, workspaceDir)
+  const timeout = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  let closing: Promise<void> | undefined
+  const close = (): Promise<void> => closing ??= closeConnection(connection)
+  const abort = () => { void close() }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    await withTimeout(connection.client.connect(connection.transport, { timeout }), timeout, 'MCP connect')
+    signal.throwIfAborted()
+    if (connection.client.getServerVersion()?.version !== expectedVersion) throw new Error('Unexpected MCP server version.')
+    const tools = await discover(connection)
+    if (config.enabledTools?.some(name => !tools.some(tool => tool.name === name))) throw new Error('Required MCP tools are unavailable.')
+    signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', abort)
+    await close()
+  }
+}
+
+export async function createMcpRuntime(servers: readonly McpServerConfig[], workspaceDir: string, fetches?: ReadonlyMap<string, typeof fetch>, localConnections?: ReadonlyMap<string, LocalMcpConnection>,
+  preparation?: { signal: AbortSignal; directory?: ReadonlyMap<string, Tool[]> }): Promise<McpRuntime> {
   const configs = parseMcpServers(servers)
   const connections: Connection[] = []
   const tools: McpRuntime['tools'] = []
   const permissions = new Map<string, 'confirm-each' | 'auto-approve'>()
+  let preparing = preparation !== undefined
+  const boundedFetch = (request: typeof fetch = fetch): typeof fetch => (input, init) => {
+    // Only initialization and tool discovery share the preparation deadline, not the
+    // transport's event stream, session cleanup, or any later business tool request.
+    if (!preparing || !preparation || init?.method !== 'POST') return request(input, init)
+    const source = init.signal ?? (input instanceof Request ? input.signal : undefined)
+    const signal = source ? AbortSignal.any([source, preparation.signal]) : preparation.signal
+    signal.throwIfAborted()
+    return request(input, { ...init, signal })
+  }
   let closing: Promise<void> | undefined
   const dispose = (): Promise<void> => closing ??= Promise.all(connections.map(closeConnection)).then(() => undefined)
   try {
     for (const config of configs) {
+      preparation?.signal.throwIfAborted()
       if (!config.enabledTools?.length) continue
       const local = localConnections?.get(config.name)
-      const connection: Connection = local ? { config, ...local } : makeConnection(config, workspaceDir, fetches?.get(config.name))
+      const request = fetches?.get(config.name)
+      const connection: Connection = local ? { config, ...local } : makeConnection(config, workspaceDir, preparation ? boundedFetch(request) : request)
       connections.push(connection)
       const timeout = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
-      await withTimeout(connection.client.connect(connection.transport, { timeout }), timeout, 'MCP connect')
-      const discovered = await discover(connection)
+      await withTimeout(connection.client.connect(connection.transport, { timeout, signal: preparation?.signal }), timeout, 'MCP connect')
+      preparation?.signal.throwIfAborted()
+      const discovered = preparation?.directory ? preparation.directory.get(config.name) ?? [] : await discover(connection, preparation?.signal)
       const missing = config.enabledTools.filter(name => !discovered.some(tool => tool.name === name))
       if (missing.length) throw new Error(`MCP ${config.name}: configured tools missing: ${missing.join(', ')}`)
       for (const tool of discovered.filter(item => config.enabledTools?.includes(item.name))) {
@@ -222,8 +266,9 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
     }
     return { tools, permissions, dispose }
   } catch (error) {
-    await dispose()
+    if (preparation?.signal.aborted) void dispose()
+    else await dispose()
     const message = configs.reduce((text, config) => safeText(text, config), String(error))
     throw new Error(`MCP initialization failed: ${message}`)
-  }
+  } finally { preparing = false }
 }

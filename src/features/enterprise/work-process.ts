@@ -8,6 +8,7 @@ const TOOL_LABELS: Readonly<Record<string, string>> = {
 const BROWSER_LABELS: Readonly<Record<string, string>> = {
   browser_navigate: '打开网页', browser_navigate_back: '返回上一页',
   browser_snapshot: '读取网页内容', browser_click: '点击网页元素',
+  browser_read_public_pages: '并行读取公开网页',
   browser_type: '输入网页内容', browser_fill_form: '填写网页表单',
   browser_select_option: '选择网页选项', browser_press_key: '执行网页按键操作',
   browser_tabs: '管理浏览器标签页', browser_wait_for: '等待网页响应',

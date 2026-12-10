@@ -68,14 +68,18 @@ describe('task detail update IPC', () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_RERUN)
     assert.equal(route.trustedMainFrame, true)
     for (const input of ['task-a', { taskId: 'task-a' }, { taskId: '../task', requestId: 'request' },
-      { taskId: 'task-a', requestId: '' }, { taskId: 'task-a', requestId: 'request', plan: {} }]) {
+      { taskId: 'task-a', requestId: '' }, { taskId: 'task-a', requestId: 'request', plan: {} },
+      { taskId: 'task-a', requestId: 'request', inputStrategy: 'unknown' }]) {
       assert.equal(route.schema.safeParse(input).success, false)
     }
     const calls: unknown[][] = []
-    const result = await route.handle({ tasks: { async rerun(...args: unknown[]) { calls.push(args); return { task: { id: 'task-b' } } } } },
-      route.schema.parse({ taskId: 'task-a', requestId: 'request' }))
-    assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['task-a', 'request']])
-    assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, task: { id: 'task-b' } })
+    const ctx = { tasks: { async rerun(...args: unknown[]) { calls.push(args); return { task: { id: 'task-b' } } } } }
+    for (const inputStrategy of [undefined, 'current', 'snapshot'] as const) {
+      const result = await route.handle(ctx, route.schema.parse({ taskId: 'task-a', requestId: 'request',
+        ...(inputStrategy ? { inputStrategy } : {}) }))
+      assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true, task: { id: 'task-b' } })
+    }
+    assert.deepEqual(calls, [['task-a', 'request', undefined], ['task-a', 'request', 'current'], ['task-a', 'request', 'snapshot']])
   })
   it('returns the scheduled retry entry without claiming that a work record was created', async () => {
     const route = updateRoute(INVOKE_CHANNELS.TASK_RERUN)

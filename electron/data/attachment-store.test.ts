@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -8,6 +8,27 @@ import type { TaskOwnerScope } from './scope-path'
 import { ScopePath } from './scope-path'
 
 const scope: TaskOwnerScope = { memberId: 'member-a', enterpriseId: 'enterprise-a' }
+
+test('a batch with an invalid image or an interrupted scope does not publish or retain staged bytes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'sep-attachment-batch-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let changedScope = false
+  const store = new AttachmentStore(root, undefined, async (_type, bytes) => {
+    if (Buffer.from(bytes).toString() === 'switch') changedScope = true
+    return { status: 'ready', text: 'fixture', warnings: [] }
+  })
+  const { sessionId } = await store.begin(scope, { kind: 'compose', composerId: 'composer-batch' })
+  const file = (displayName: string, text: string) => ({ displayName, bytes: Buffer.from(text) })
+  const original = await store.importBytes(scope, sessionId, Buffer.from('original'), 'original.txt', 'text/plain')
+  const before = await store.get(scope, sessionId)
+  const validate = () => { if (changedScope) throw new Error('AUTH_REQUIRED') }
+  await assert.rejects(store.importFileBatch(scope, sessionId, [file('first.txt', 'first'), file('broken.png', 'not a PNG')], validate), /ATTACHMENT_IMAGE_SIGNATURE_INVALID/)
+  await assert.rejects(store.importFileBatch(scope, sessionId, [file('first.txt', 'first'), file('second.txt', 'switch')], validate), /AUTH_REQUIRED/)
+  assert.deepEqual(await store.get(scope, sessionId), before)
+  const items = await readdir(join(new ScopePath(root).attachmentImportDir(scope, sessionId), 'items'), { recursive: true, withFileTypes: true })
+  assert.equal(items.filter(item => item.isFile()).length, 2)
+  assert.deepEqual(await store.read(scope, sessionId, original.attachmentId), Buffer.from('original'))
+})
 
 test('persists 128 attachments and rejects a 129th import', async t => {
   const root = await mkdtemp(join(tmpdir(), 'sep-attachment-limit-'))

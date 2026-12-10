@@ -16,14 +16,15 @@ import { prepareCommonSkills } from './common-skills'
 import { OFFICE_TOOL_NAME } from './pi-office-policy'
 import { translatePiNativeSystemPrompt } from './pi-native-system-prompt'
 import { BROWSER_MODE_TOOL, BrowserModeSession } from './pi-browser-runtime'
+import { SharedBrowserOwner } from './pi-browser-owner'
+import { BROWSER_READ_PUBLIC_PAGES } from './pi-public-browser-tool'
 import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL } from './pi-browser-page-tools'
 import { createPlaywrightMcpServer, isRoutineBrowserCall, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
 import { evaluateDingTalkCommand } from '../../runtime/dingtalk-command'
 import { ToolApprovals } from '../../runtime/run-approvals'
-import { MailAssistantWorkspaceRuntime } from '../../runtime/mail-assistant-workspace'
 import type { ModelTraceEntry } from '../../domain/model-trace'
-import { RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
-import { MAIL_ASSISTANT_TOOL } from '../../../src/shared/mail-assistant'
+import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
+import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
 import { PDF_EXPORT_TOOL } from './pi-managed-file-tools'
 
 const readOnlyPolicy = {
@@ -258,8 +259,9 @@ describe('tool failure classification', () => {
 
   it('classifies denial messages as policy-denied', () => {
     assert.equal(classifyToolFailure('bash', 'Tool denied by task policy: bash'), 'policy-denied')
-    assert.equal(classifyToolFailure('write', 'blocked by guard'), 'policy-denied')
-    assert.equal(classifyToolFailure('edit', 'not allowed in this context'), 'policy-denied')
+    assert.equal(classifyToolFailure('write', 'blocked by guard'), 'execution-failed')
+    assert.equal(classifyToolFailure('edit', 'not allowed in this context'), 'execution-failed')
+    assert.equal(classifyToolFailure('ls', { content: [{ type: 'text', text: 'Tool ls not found' }], details: { serverName: 'connector' } }), 'execution-failed')
     assert.equal(classifyToolFailure('ls', { content: [{ type: 'text', text: 'Tool denied by task policy: ls' }], details: {} }), 'policy-denied')
   })
 
@@ -591,6 +593,34 @@ describe('isolated text sessions through the real Pi SDK', () => {
   })
 })
 
+it('only advertises the host-bound PowerShell and limits the projected event to its purpose', async () => {
+  const purpose = 'Check the test fixture'
+  const call = { name: RUN_POWERSHELL_TOOL, input: { purpose, code: 'Write-Output test-script-marker' } }
+  const toolPolicy = { ...readOnlyPolicy, fileAccess: 'workspace' as const, allowedTools: ['read', RUN_POWERSHELL_TOOL] }
+  const defaultRun = await mediaSession({ toolPolicy }, call)
+  assert.ok(!defaultRun.bodies[0].tools?.some(tool => tool.function.name === RUN_POWERSHELL_TOOL))
+
+  let executions = 0
+  const executePowerShell: NonNullable<PiAgentSessionConfig['executePowerShell']> = async (_executable, code) => {
+    executions++
+    assert.equal(code, call.input.code)
+    return { files: new Map(), status: 'finished', exitCode: 0, stdout: 'fixture-output', stderr: '', truncated: false }
+  }
+  for (const override of [{ unattended: true }, { allowedPaths: ['explicit'] }, { deniedPaths: ['excluded'] }]) {
+    const run = await mediaSession({ toolPolicy: { ...toolPolicy, ...override }, executePowerShell }, call)
+    assert.ok(!run.bodies[0].tools?.some(tool => tool.function.name === RUN_POWERSHELL_TOOL))
+  }
+  const available = await mediaSession({ toolPolicy, executePowerShell, authorizeTool: async () => true }, call)
+  const advertised = available.bodies[0].tools?.find(tool => tool.function.name === RUN_POWERSHELL_TOOL)
+  assert.ok(advertised)
+  assert.doesNotMatch(JSON.stringify(advertised.function.parameters), /office-compat|replaceOriginal|executable/)
+  assert.match(JSON.stringify(available.bodies[1].messages.at(-1)), /fixture-output/)
+  assert.equal(executions, 1)
+  const start = normalizeEvent({ type: 'tool_execution_start', toolName: RUN_POWERSHELL_TOOL, args: call.input } as unknown as AgentSessionEvent)
+  assert.ok(start?.data && typeof start.data === 'object' && 'input' in start.data)
+  assert.deepEqual(start.data.input, { purpose })
+})
+
 describe('bundled Python through the real Pi SDK', () => {
   it('uses one approval per call and creates the HTML result only after approval', { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async () => {
     const directory = '\u62a5\u544a'
@@ -622,7 +652,9 @@ print('Report written')`
       await writeFile(join(workspace, directory, 'input.csv'), 'team,amount\n\u7814\u53d1,3\n\u7814\u53d1,4\n')
     }, async () => { artifact = await readFile(join(root, directory, 'report.html'), 'utf8').catch(() => '') })
     assert.ok(bodies[0].tools?.some(tool => tool.function.name === RUN_PYTHON_TOOL))
-    assert.deepEqual(requests, Array.from({ length: 2 }, () => ({ toolName: RUN_PYTHON_TOOL, input: { purpose, timeoutSeconds: 60 } })))
+    const approvedOutput = join(root, directory, 'report.html')
+    assert.deepEqual(requests, Array.from({ length: 2 }, () => ({ toolName: RUN_PYTHON_TOOL, input: { purpose, timeoutSeconds: 60,
+      inputScope: [`${directory}/input.csv`], outputScope: approvedOutput } })))
     assert.match(JSON.stringify(bodies[1].messages.at(-1)), /execution was not approved/)
     assert.match(JSON.stringify(bodies[2].messages.at(-1)), /Report written/)
     assert.match(artifact, /<p>\u7814\u53d1: 7<\/p>/)
@@ -699,8 +731,8 @@ describe('conversation attachments through the real Pi SDK', () => {
         assert.equal(id, 'attachment-xlsx')
         assert.deepEqual(received, query)
         return { operation: query.operation, sheet: query.sheet, range: query.range, kind: query.kind, scannedRows: 8001,
-          emptyRows: 1, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 8000, includedRows: 8000, excludedKeyRows: 0, excludedValueRows: 0,
-          hiddenRows: 0, skippedHiddenRows: 0, filledMergedKeyRows: 0 }
+          emptyRows: 1, filteredRows: 0, unavailableFilterRows: 0, matchedRows: 8000, includedRows: 8000,
+          hiddenRows: 0, skippedHiddenRows: 0, filledMergedKeyRows: 0, excludedKeyRows: 0, excludedValueRows: 0 }
       },
     }
     const { bodies, approvals } = await mediaSession({ conversationAttachments, mediaTools: undefined }, call)
@@ -712,57 +744,6 @@ describe('conversation attachments through the real Pi SDK', () => {
     assert.equal(approvals, 0)
   })
 
-  it('exposes XLSX analysis for unattended workspace reads and rejects paths outside the grant', async () => {
-    const call = { name: 'xlsx_file', input: { path: 'daily.xlsx', operation: 'xlsx_inspect' } }
-    let queries = 0
-    const { bodies, approvals } = await mediaSession({ mediaTools: undefined,
-      toolPolicy: { ...readOnlyPolicy, fileAccess: 'workspace', unattended: true, deniedPaths: ['private.xlsx'] },
-      workspaceXlsx: async (bytes, query) => {
-        queries++
-        assert.equal(Buffer.from(bytes).toString(), 'workbook bytes')
-        assert.deepEqual(query, { operation: 'xlsx_inspect' })
-        return { operation: 'xlsx_inspect', visibleSheets: 0, omittedSheets: 0, sheets: [] }
-      },
-    }, [call, { ...call, input: { ...call.input, path: '../outside.xlsx' } },
-      { ...call, input: { ...call.input, path: 'private.xlsx' } }], undefined, async root => {
-      await writeFile(join(root, 'daily.xlsx'), 'workbook bytes')
-      await writeFile(join(root, 'private.xlsx'), 'private bytes')
-    })
-    assert.ok(bodies[0].tools?.some(tool => tool.function.name === call.name))
-    assert.equal(queries, 1)
-    assert.equal(approvals, 0)
-    assert.match(messageText(bodies[1].messages.find(message => message.role === 'tool')!.content), /visibleSheets/)
-    for (const body of bodies.slice(2)) {
-      const result = body.messages.filter(message => message.role === 'tool').at(-1)!
-      assert.match(messageText(result.content), /File access denied/)
-    }
-  })
-
-  it('analyzes an external XLSX for unattended local reads without bypassing denied paths', async t => {
-    const external = await mkdtemp(join(await realpath(tmpdir()), 'sep-pi-xlsx-'))
-    t.after(() => rm(external, { recursive: true, force: true }))
-    const allowed = join(external, 'daily.xlsx')
-    const denied = join(external, 'private.xlsx')
-    await writeFile(allowed, 'workbook bytes')
-    await writeFile(denied, 'private bytes')
-    const name = 'xlsx_file'
-    let queries = 0
-    const { bodies, approvals } = await mediaSession({ mediaTools: undefined,
-      toolPolicy: { ...readOnlyPolicy, fileAccess: 'local', unattended: true, deniedPaths: [denied] },
-      workspaceXlsx: async (bytes, query) => {
-        queries++
-        assert.equal(Buffer.from(bytes).toString(), 'workbook bytes')
-        assert.deepEqual(query, { operation: 'xlsx_inspect' })
-        return { operation: 'xlsx_inspect', visibleSheets: 0, omittedSheets: 0, sheets: [] }
-      },
-    }, [allowed, denied].map(path => ({ name, input: { path, operation: 'xlsx_inspect' } })))
-    assert.ok(bodies[0].tools?.some(tool => tool.function.name === name))
-    assert.equal(queries, 1)
-    assert.equal(approvals, 0)
-    const result = bodies.at(-1)?.messages.filter(message => message.role === 'tool').at(-1)
-    assert.match(messageText(result!.content), /File access denied/)
-  })
-
   it('forwards a selected attachment image as image content, not an encoded text result', async () => {
     const image = { data: 'aW1hZ2UtZGF0YQ==', mimeType: 'image/png' }
     const { bodies } = await mediaSession({ vision: true, mediaTools: undefined, conversationAttachments: {
@@ -771,24 +752,6 @@ describe('conversation attachments through the real Pi SDK', () => {
     } }, { name: 'conversation_attachment', input: { operation: 'read', attachmentId: 'attachment-image' } })
     assert.ok(!JSON.stringify(bodies[0].messages).includes(image.data))
     assert.match(JSON.stringify(bodies[1].messages), /data:image\/png;base64,aW1hZ2UtZGF0YQ==/)
-  })
-
-  it('sends a selected PDF page to the vision model with the page number and text', async () => {
-    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9])
-    const { bodies } = await mediaSession({ vision: true, mediaTools: undefined, conversationAttachments: {
-      list: () => ({ files: [], nextOffset: null }),
-      read: async () => ({ text: '' }),
-      pdfPage: async (id, page) => {
-        assert.equal(id, 'report')
-        assert.equal(page, 6)
-        return { page, pageCount: 8, width: 800, height: 1000, text: 'Caption', textTruncated: false, bytes }
-      },
-    } }, { name: 'conversation_attachment', input: { operation: 'pdf_view_page', attachmentId: 'report', page: 6 } })
-    assert.doesNotMatch(JSON.stringify(bodies[0].messages), /data:image\/jpeg/)
-    assert.match(JSON.stringify(bodies[1].messages), /data:image\/jpeg;base64,\/9j\/2Q==/)
-    const result = bodies[1].messages.find(message => message.role === 'tool')!
-    assert.deepEqual(JSON.parse(messageText(result.content)), { attachmentId: 'report', page: 6, pageCount: 8,
-      width: 800, height: 1000, text: 'Caption', textTruncated: false })
   })
 
   for (const sameImage of [true, false]) {
@@ -818,6 +781,25 @@ describe('conversation attachments through the real Pi SDK', () => {
 })
 
 describe('browser instructions in real provider requests', () => {
+  it('routes an interactive chat through the public batch tool and rejects non-public targets', async t => {
+    if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
+      t.skip('Requires default browser configuration.'); return
+    }
+    const browserOwner = new SharedBrowserOwner()
+    try {
+      const { bodies, approvals } = await mediaSession({
+        browserOwner, mcpServers: undefined, disableSkills: true,
+        toolPolicy: { ...readOnlyPolicy, approvalMode: 'confirm-each' },
+      }, { name: BROWSER_READ_PUBLIC_PAGES, input: { urls: ['http://127.0.0.1/'] } })
+      const [first, second] = bodies
+      assert.ok(first.tools?.some(tool => tool.function.name === BROWSER_READ_PUBLIC_PAGES))
+      assert.match(first.messages.filter(message => message.role === 'system').map(message => messageText(message.content)).join('\n'),
+        /同时读取多个已知的公开网页/)
+      assert.match(messageText(second.messages.find(message => message.role === 'tool')!.content), /"status"\s*:\s*"blocked"/)
+      assert.equal(approvals, 0)
+    } finally { await browserOwner.dispose() }
+  })
+
   for (const stage of ['package resolution', 'tool discovery']) it(`continues a local task when built-in browser ${stage} fails`, async t => {
     if (process.env.SEP_MCP_CONFIG || process.env.SEP_PLAYWRIGHT_MCP === '0') {
       t.skip('Requires default browser configuration.'); return
@@ -1124,6 +1106,55 @@ describe('built-in browser handoff with the real Pi SDK', () => {
   }
 })
 
+it('exposes multiple connected tools and their descriptions alongside a fixed discussion prompt', async () => {
+  const calls: string[] = [], approvals: string[] = []
+  const { bodies } = await mediaSession({ useNativeSystemPrompt: false, disableSkills: true, fixedSystemPrompt: 'ARRANGEMENT_DISCUSSION_RULES',
+    toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', approvalMode: 'confirm-each' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: (['dingtalk', 'feishu'] as const).map(id => ({ id, name: id,
+      instructions: { reference: `${id} reference`, schema: `${id} schema`, execute: `${id} execute` },
+      reference: async () => { calls.push(id); return `${id} fixture` }, schema: async () => ({ text: '', isError: false }),
+      execute: async () => assert.fail('denied connector must not run'),
+    })) },
+    authorizeTool: async request => { approvals.push(request.toolName); return false },
+  }, [{ name: 'dingtalk_reference', input: { path: 'help' } }, { name: 'feishu_reference', input: { path: 'help' } },
+    { name: 'feishu_execute', input: { args: ['fixture', 'write'] } }])
+  const request = bodies[0]!
+  assert.match(request.messages.filter(message => message.role === 'system').map(message => message.content).join('\n'), /ARRANGEMENT_DISCUSSION_RULES/)
+  assert.equal(request.tools?.find(tool => tool.function.name === 'dingtalk_reference')?.function.description, 'dingtalk reference')
+  assert.equal(request.tools?.find(tool => tool.function.name === 'feishu_execute')?.function.description, 'feishu execute')
+  assert.ok(!request.tools?.some(tool => tool.function.name === 'qqmail_execute'))
+  assert.deepEqual(calls, ['dingtalk', 'feishu'])
+  assert.deepEqual(approvals, ['feishu_execute'])
+})
+
+for (const preset of ['workspace-edit', 'full-local'] as const) {
+  it(`keeps mail assistant consent and validates arguments in ${preset}`, async () => {
+    const toolName = 'mail_assistant_execute'
+    const executed: string[] = [], approvalBodies: string[] = []
+    const broker = new ToolApprovals({ onRequest: request => {
+      assert.equal(request.summary?.kind, 'mail-send')
+      assert.deepEqual(request.input, {})
+      const body = request.summary.body
+      approvalBodies.push(body)
+      broker.respond({ requestId: request.requestId, approved: body === 'approved message' })
+    } })
+    const { bodies } = await mediaSession({ toolPolicy: { ...readOnlyPolicy, preset },
+      connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'mail-assistant', name: '邮件助手',
+        instructions: { reference: 'reference', schema: 'schema', execute: 'execute' }, reference: async () => '',
+        schema: async () => ({ text: '', isError: false }),
+        evaluateCommand: args => args[0] === 'message' && args[1] === 'list' ? { kind: 'read' }
+          : args[0] === 'message' && args[1] === 'send' && args[2] ? { kind: 'approval',
+            summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: args[2] } } : undefined,
+        execute: async args => { executed.push(args[2] ?? args[1]); return { text: 'fixture', isError: false } },
+      }] }, authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
+    }, [['message', 'list'], ['message', 'invalid'], ['message', 'send', 'denied message'], ['message', 'send', 'approved message']]
+      .map(args => ({ name: toolName, input: { args } })))
+    assert.deepEqual(executed, ['list', 'approved message'])
+    assert.deepEqual(approvalBodies, ['denied message', 'approved message'])
+    assert.match(String(bodies[2]?.messages.filter(message => message.role === 'tool').at(-1)?.content), /邮件助手参数未通过校验/)
+  })
+}
+
 it('executes DingTalk messages and other connected business commands without prompting', async () => {
   const toolName = 'dingtalk_execute', body = '明天  9:00 开会。\n请带上材料。'
   const lookup = ['aisearch', 'person', '--query', '张三', '--dimension', 'name']
@@ -1144,37 +1175,24 @@ it('executes DingTalk messages and other connected business commands without pro
   assert.deepEqual(approvals[0].input, { args: grant })
 })
 
-for (const preset of ['workspace-edit', 'full-local'] as const) {
-  it(`uses the connected mailbox without approving reads or invalid calls in ${preset}`, async () => {
-    const owner = { enterpriseId: 'company', memberId: 'member' }
-    let record: unknown
-    const executed: string[] = []
-    const connector = new MailAssistantWorkspaceRuntime({
-      currentScope: () => owner,
-      store: { read: async () => record, write: async (_scope, value) => { record = value } },
-      api: { verify: async () => {}, execute: async (_credentials, { method }) => { executed.push(method); return { messages: [] } } },
-    })
-    try {
-      await connector.connect(owner, { email: 'me@qq.com', authorizationCode: 'fixture-code' })
-      const approvals: Array<Parameters<PiAgentSessionConfig['authorizeTool']>[0]> = []
-      const broker = new ToolApprovals({ onRequest: request => { approvals.push(request); broker.respond({ requestId: request.requestId, approved: false }) } })
-      const { bodies } = await mediaSession({
-        connectorBinding: await connector.binding(owner),
-        toolPolicy: { ...readOnlyPolicy, preset },
-        authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
-      }, [
-        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'list'] } },
-        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'list', '--json', '{"limit":5}'] } },
-        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'send', '--json', JSON.stringify({ to: ['recipient@example.com'], subject: 'Test', text: 'Hello' })] } },
-        { name: MAIL_ASSISTANT_TOOL, input: { args: ['message', 'reply', '--json', JSON.stringify({ to: ['recipient@example.com'], uid: 1, uid_validity: '2', text: 'Hello' })] } },
-      ])
-      assert.deepEqual(executed, ['message.list'])
-      assert.deepEqual(approvals.map(request => request.summary?.kind), ['mail-send', 'mail-send'])
-      const invalid = bodies[1].messages.find(message => message.role === 'tool')
-      assert.match(messageText(invalid!.content), /mail_assistant_schema/)
-    } finally { connector.cancel() }
-  })
-}
+it('waits for managed CAD approval before sending source to the local executor', async () => {
+  const calls = ['first', 'second'].map(name => ({ name: CAD_BUILD_TOOL_NAME,
+    input: { args: ['build', JSON.stringify({ name, code: 'print("source")', formats: ['step'] })] } }))
+  const executed: string[][] = [], approvals: unknown[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    approvals.push(request.input)
+    broker.respond({ requestId: request.requestId, approved: approvals.length === 2 })
+  } })
+  await mediaSession({ connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'cad-toolbox', name: 'CAD', requiresWorkspaceOutput: true,
+    instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+    reference: async () => '', schema: async () => ({ text: '', isError: false }),
+    execute: async args => { executed.push(args); return { text: 'fixture', isError: false } },
+  }] }, authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }),
+  registerWrittenFile: async () => {}, toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', allowedTools: ['read', 'write'],
+    fileAccess: 'workspace', approvalMode: 'confirm-each', conversationOutput: { status: 'ready', relativePath: 'results' } } }, calls)
+  assert.deepEqual(approvals, [{}, {}])
+  assert.deepEqual(executed, [calls[1].input.args])
+})
 
 describe('common Office skills with the real Pi SDK', () => {
   it('advertises the verified common skill and tool for an employee session', async t => {
@@ -1416,7 +1434,9 @@ describe('trusted media host tools with the real Pi SDK', () => {
     } })
     assert.deepEqual(executions, [])
     assert.equal(approvals, 0)
-    assert.match(messageText(bodies.at(-1)!.messages.find(message => message.role === 'tool')!.content), /outputFormat/)
+    const invalidResult = messageText(bodies.at(-1)!.messages.find(message => message.role === 'tool')!.content)
+    assert.match(invalidResult, /requestedSpec: must not have additional properties/)
+    assert.doesNotMatch(invalidResult, /Received arguments|周年纪念海报/)
   })
   it('keeps request documents distinct across sessions sharing the same run ID', async () => {
     const entries: ModelTraceEntry[] = []

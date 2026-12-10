@@ -1,4 +1,5 @@
 import type { KnowledgeSelection } from './knowledge-selection'
+import type { ArrangementDiscussionView } from './arrangement-discussion'
 import type { NotificationPage, NotificationQuery, NotificationCategoryQuery, NotificationUpdate } from './notification-contracts'
 import type { AutoPlanningInput, PlanningRecordChange, PlanningRecordSnapshot, PlanningRecordSummary } from './auto-planning'
 import type {
@@ -6,7 +7,7 @@ import type {
 } from './account-settings-contracts'
 import type { KnowledgeRequestInput, KnowledgeResult } from './knowledge-contracts'
 import type { DocumentPreview, DocumentPreviewRequest, ReadableDocumentPreviewRequest } from './document-preview'
-import type { ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
+import type { CadPreviewToolRequest, CadPreviewToolResult, ResultArchiveSettings, ResultArchiveStatus, ResultFileAction, ResultFileRequest, ResultFilePreview, ResultMediaPreviewRequest } from './result-files'
 import type { LocalMediaSettings, LocalMediaSettingsAction } from './local-media-settings'
 import type { WindowCloseBehavior, WindowCloseCommand } from './window-close'
 import type { SpeechAudio, SpeechPermission, SpeechResult, SpeechStart } from './speech-contracts'
@@ -18,6 +19,8 @@ import type { WechatConnectorState, WechatMediaInfo, WechatMediaKind, WechatPerm
 import type { MultimediaSettings } from './multimedia-settings'
 import type { MediaQuotePreferenceAction } from './media-quote-confirmation'
 import type { AttachmentFolderPreview, AttachmentImportSession, AttachmentImportTarget, AttachmentPreview, AttachmentPreviewRequest, AttachmentView } from './attachment-contracts'
+import type { WechatShareOwner, WechatShareState, WechatTranscriptPreview } from './attachment-contracts'
+import type { WindowsWechatShareStatus } from './windows-wechat-share-contracts'
 import type {
   ComputeAllowance,
   PersonalWallet,
@@ -429,6 +432,16 @@ export interface ElectronAPI {
   retryPersonalSkillUpload: (input: { capabilityId: string; idempotencyKey: string }) => Promise<IpcCommandResult & { data?: SaveSkillResult }>
   deleteLocalSkillCopy: (input: { capabilityId: string; idempotencyKey: string }) => Promise<IpcCommandResult & { data?: SkillLibraryItem }>
   beginAttachmentImport: (input: { target: AttachmentImportTarget; idempotencyKey?: string }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
+  getWechatShareState: (input: WechatShareOwner) => Promise<IpcCommandResult & { data?: WechatShareState }>
+  onWechatShareAvailable: (handler: () => void) => () => void
+  openWechatShare: (input: WechatShareOwner & { shareId: string; sessionId: string; composerId: string }) => Promise<IpcCommandResult & { data?: WechatTranscriptPreview & { expiresAt: number } }>
+  dismissWechatShare: (input: WechatShareOwner & { shareId: string }) => Promise<IpcCommandResult>
+  finishWechatShare: (input: WechatShareOwner & { sessionId: string; composerId: string; previewId: string; add: boolean }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
+  getWindowsWechatShareStatus: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  enableWindowsWechatShare: (finishLocalSigning?: boolean) => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  disableWindowsWechatShare: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
+  openWindowsWechatShareCertificate: () => Promise<IpcCommandResult & { data?: boolean }>
+  cancelWindowsWechatShareSigning: () => Promise<IpcCommandResult & { data?: WindowsWechatShareStatus }>
   selectAttachments: (input: { sessionId: string; operationId?: string; single?: boolean }) => Promise<IpcCommandResult & { cancelled?: boolean; data?: AttachmentImportSession | AttachmentView[] }>
   previewAttachmentFolder: (input: { sessionId: string; composerId: string; pasteId: string }) => Promise<IpcCommandResult & { data?: AttachmentFolderPreview }>
   importAttachmentFolder: (input: { sessionId: string; previewId: string; candidateIds: string[] }) => Promise<IpcCommandResult & { data?: AttachmentImportSession }>
@@ -479,7 +492,9 @@ export interface ElectronAPI {
   switchConversationModel: (input: SwitchConversationModelInput) => Promise<IpcCommandResult & { plan?: ArrangementPlanSnapshot }>
   getTaskMessages: (taskId: string) => Promise<TaskMessagesResult>
   retryTask: (input: string | RetryTaskInput) => Promise<IpcCommandResult>
-  rerunTask: (input: { taskId: string; requestId: string }) => Promise<({ success: true } & RerunTaskOutcome) | { success: false; error: IpcError }>
+  rerunTask: (input: { taskId: string; requestId: string; inputStrategy?: 'current' | 'snapshot' }) => Promise<({ success: true } & RerunTaskOutcome) | { success: false; error: IpcError }>
+  getArrangementDiscussion: (taskId: string) => Promise<IpcCommandResult & { discussion?: ArrangementDiscussionView }>
+  sendArrangementDiscussion: (input: { taskId: string; message: string; requestId: string }) => Promise<IpcCommandResult & { discussion?: ArrangementDiscussionView }>
   getTask: (taskId: string) => Promise<TaskResult>
   getAllTasks: () => Promise<TaskListResult>
   listTaskRuns: (taskId: string) => Promise<TaskRunListResult>
@@ -495,6 +510,7 @@ export interface ElectronAPI {
   previewArrangementDocument: (input: ReadableDocumentPreviewRequest) => Promise<IpcCommandResult & { data?: DocumentPreview }>
   saveWordCopy: (input: DocumentPreviewRequest) => Promise<IpcCommandResult & { cancelled?: boolean }>
   previewResultFile: (input: ResultMediaPreviewRequest) => Promise<IpcCommandResult & { data?: ResultFilePreview }>
+  requestCadPreviewTool: (input: CadPreviewToolRequest) => Promise<IpcCommandResult & { data?: CadPreviewToolResult }>
   releaseResultFilePreview: (input: { url: string }) => Promise<IpcCommandResult>
   revealResultFile: (input: ResultFileRequest) => Promise<IpcCommandResult & { archiveFailed?: boolean }>
   getResultFileSaveStatus: (input: ResultFileRequest) => Promise<IpcCommandResult & { data?: ResultArchiveStatus }>

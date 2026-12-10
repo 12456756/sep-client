@@ -34,6 +34,11 @@ const directorySelection = z.string().trim().max(32768).refine(path => !path || 
 const trusted = { trustedMainFrame: true } as const
 
 export const systemRoutes = [
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_STATUS, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.status() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_ENABLE, z.boolean().optional(), async (ctx, finishLocalSigning) => ({ success: true, data: await ctx.windowsWechatShare.enable(finishLocalSigning) }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_DISABLE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.disable() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_OPEN_CERTIFICATE, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.openCertificate() }), trusted),
+  route(INVOKE_CHANNELS.WINDOWS_WECHAT_SHARE_CANCEL_SIGNING, NO_INPUT, async ctx => ({ success: true, data: await ctx.windowsWechatShare.cancelSigning() }), trusted),
   route(INVOKE_CHANNELS.WINDOW_CLOSE, windowCloseCommand, async (ctx, input) => {
     const window = ctx.window()
     if (!window || !ctx.windowClose) throw appError('INVALID_STATE')
@@ -150,8 +155,10 @@ export const systemListeners = [
         try {
           const path = parsed.data.path
           if (request.toolName === 'file_save_as') {
-            const selected = await dialog.showSaveDialog(window, { title: '另存为', defaultPath: path })
-            approved = !selected.canceled && selected.filePath === path
+            // The runtime has already fixed and displayed the exact destination.
+            // Approval authorizes that path; opening another picker would turn a
+            // permission decision into an unrelated Save As operation.
+            approved = true
           } else {
             const selected = await dialog.showOpenDialog(window, { title: '选择要操作的原文件', defaultPath: path, properties: ['openFile'] })
             approved = !selected.canceled && selected.filePaths.length === 1 && selected.filePaths[0] === path

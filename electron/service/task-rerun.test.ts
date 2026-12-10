@@ -11,8 +11,12 @@ import { AttachmentService } from './attachment-service'
 import { TaskService, type TaskExecutionPort, type TaskServiceDependencies } from './task-service'
 import { AppError } from '../errors/app-error'
 import { scheduledRetryMessages } from '../../src/shared/scheduled-task-state'
+import type { ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
 import type { WorkPlan } from '../domain/arrangement-plan'
+import { ArrangementDiscussionStore } from '../data/arrangement-discussion-store'
+import { discussionToolAccess, type ArrangementDiscussionInterpreterInput } from '../domain/arrangement-discussion-context'
 
+type ScheduledDiscussionRun = Pick<ScheduledOccurrence, 'id' | 'definitionId' | 'taskId' | 'status' | 'operations'>
 const scope = { memberId: 'member', enterpriseId: 'enterprise' }
 const roots: string[] = []
 after(async () => { await Promise.all(roots.map(root => rm(root, { recursive: true, force: true }))) })
@@ -43,7 +47,7 @@ async function setup() {
   const employees = { async authorize() { return true } }
   const deps: TaskServiceDependencies = { scope: { currentScope: () => manager.getCurrentUserScope() }, taskManager: manager, taskRunStore: {} as never, taskMetadataStore: metadata, workPlans: plans,
     employees: employees as unknown as TaskServiceDependencies['employees'], attachments: new AttachmentService(attachments), execution: async () => execution }
-  return { manager, metadata, plans, attachments, employees, original, plan, executed, deps, service: new TaskService(deps) }
+  return { root, manager, metadata, plans, attachments, employees, original, plan, executed, deps, service: new TaskService(deps) }
 }
 
 async function rerunArrangement(service: TaskService, taskId: string, requestId: string) {
@@ -96,6 +100,199 @@ test('re-execution copies frozen attachments even when the import session no lon
   const next = await rerunArrangement(h.service, h.original.id, 'request-1')
   assert.deepEqual(await h.attachments.readTask(scope, next.id, item.attachmentId), bytes)
   assert.deepEqual((await h.plans.get(scope, next.id))?.inputSnapshot?.attachments, snapshot.attachments)
+})
+
+test('arrangement discussion classifies a request, persists the action, and never starts work before confirmation', async () => {
+  const h = await setup()
+  const store = new ArrangementDiscussionStore(h.root)
+  h.deps.taskRunStore = { list: async () => [] } as never
+  let interpreted = 0
+  const taskBefore = await h.service.get(h.original.id)
+  h.deps.arrangementDiscussion = { store, readExecution: async () => null,
+    interpret: async (_input, _signal, toolAccess) => {
+      interpreted++
+      assert.deepEqual(toolAccess, { workspaceDir: h.original.workDir, permissions: h.plan.permissions })
+      return { kind: 'rerun', input: 'current', response: '可按当前文件重跑本次日报。' }
+    } }
+  const result = await h.service.discussArrangement({ taskId: h.original.id, requestId: 'discussion-request', message: '文件夹更新了，重新更新今天的日报' })
+  assert.equal(result.messages[1]?.action?.kind, 'rerun')
+  assert.equal((result.messages[1]?.action as { input?: string }).input, 'current')
+  assert.deepEqual(h.executed, [])
+  assert.deepEqual(await store.get(scope, h.original.id), result)
+  const activityAt = result.messages[1]?.createdAt
+  const taskAfter = (await h.service.list()).find(task => task.id === h.original.id)
+  assert.equal(taskAfter?.lastArrangementDiscussionAt, activityAt)
+  assert.equal(taskAfter?.completedAt, taskBefore.completedAt)
+  assert.equal(taskAfter?.stateRevision, taskBefore.stateRevision)
+  assert.equal(taskAfter?.status, taskBefore.status)
+  const reloaded = new TaskManager(h.root)
+  await reloaded.setCurrentUser(scope.memberId, scope.enterpriseId, { enterpriseName: 'Acme', memberName: 'Alice' })
+  assert.equal((await reloaded.getTask(h.original.id))?.lastArrangementDiscussionAt, activityAt)
+  await h.service.discussArrangement({ taskId: h.original.id, requestId: 'discussion-request', message: '文件夹更新了，重新更新今天的日报' })
+  assert.equal(interpreted, 1)
+  assert.equal((await h.service.get(h.original.id)).lastArrangementDiscussionAt, activityAt)
+})
+
+test('discussion tool access reuses the saved permission policy and requires a known workspace', async () => {
+  const h = await setup()
+  assert.deepEqual(discussionToolAccess(h.plan, h.original.workDir), {
+    workspaceDir: h.original.workDir, permissions: h.plan.permissions,
+  })
+  assert.equal(discussionToolAccess(h.plan, null), null)
+})
+
+async function setupScheduledDiscussion(general: boolean) {
+  const h = await setup()
+  const origin = { definitionId: 'definition', occurrenceId: 'occurrence' }
+  const task = await h.manager.createTask('日报', '生成并发送日报', undefined, general ? null : 'sub-a', { id: 'scheduled-work', origin })
+  const plan = { ...h.plan, id: task.id, title: task.title, workspace: { ...h.plan.workspace, path: task.workDir },
+    scheduledOrigin: { ...origin, ...(general ? { execution: 'general' as const } : {}) } }
+  await h.plans.save(scope, plan)
+  await h.metadata.save(scope, { version: 1, taskId: task.id, kind: 'arrangement', participantSubscriptionIds: general ? [] : ['sub-a'],
+    currentSubscriptionId: task.subscriptionId ?? null, createdAt: 1 })
+  await h.manager.updateTaskStatus(task.id, 'running')
+  await h.manager.updateTaskStatus(task.id, 'completed')
+  const record: ScheduledDiscussionRun = {
+    id: origin.occurrenceId, definitionId: origin.definitionId, taskId: task.id, status: 'completed', operations: [
+      { key: 'a'.repeat(64), tool: 'mail_send', status: 'succeeded', receipt: 'raw-provider-id',
+        delivery: { action: '发送日报', target: 'ops@example.com', confirmation: 'submitted', attachmentSha256: 'a'.repeat(64) } },
+      { key: 'b'.repeat(64), tool: 'scheduled_file_publish', status: 'not-executed', target: 'report.md', reason: 'file-not-published' },
+    ],
+  }
+  h.deps.taskRunStore = { list: async () => [] } as never
+  h.employees.authorize = async () => assert.fail('ordinary employee authorization was used for scheduled work')
+  h.deps.rerunScheduledRun = async () => assert.fail('conversation must not enqueue scheduled work')
+  const store = new ArrangementDiscussionStore(h.root)
+  return { ...h, task, plan, origin, record, store }
+}
+
+for (const general of [true, false]) {
+  test(`a finished scheduled ${general ? 'general-assistant' : 'employee'} run can be discussed with its own evidence`, async () => {
+    const h = await setupScheduledDiscussion(general)
+    const authorized: string[][] = []
+    h.deps.employees.authorizeScheduledModel = async modelId => {
+      assert.equal(general, true)
+      authorized.push([modelId])
+      return { subscriptionId: 'current-grant', modelId, gatewayUrl: 'test' }
+    }
+    h.deps.employees.authorizeScheduled = async (subscriptionId, modelId) => {
+      assert.equal(general, false)
+      authorized.push([subscriptionId, modelId])
+      return { subscriptionId, modelId, gatewayUrl: 'test' }
+    }
+    h.deps.arrangementDiscussion = { store: h.store,
+      readScheduledRun: async occurrenceId => { assert.equal(occurrenceId, h.origin.occurrenceId); return { ...h.record, status: 'review' } },
+      readExecution: async () => ({ status: 'completed', nodes: [], outputFiles: [], media: [] }),
+      async interpret(input, _signal, toolAccess) {
+        assert.equal(input.taskId, h.task.id)
+        assert.equal(input.subscriptionId, general ? 'current-grant' : 'sub-a')
+        assert.equal(input.selectedExecution.status, 'review')
+        assert.deepEqual(JSON.parse(JSON.stringify(input.selectedExecution.scheduled?.operations)), [
+          { tool: 'mail_send', status: 'succeeded', target: 'ops@example.com', action: '发送日报', confirmation: 'submitted' },
+          { tool: 'scheduled_file_publish', status: 'not-executed', target: 'report.md', reason: 'file-not-published' },
+        ])
+        assert.deepEqual(toolAccess, { workspaceDir: h.task.workDir, permissions: h.plan.permissions })
+        return input.userMessage === '邮件送达了吗？'
+          ? { kind: 'answer', response: '邮件已提交，送达尚未确认。' }
+          : { kind: 'rerun', input: 'current', response: '可用更新后的文件重跑这次日报。' }
+      },
+    }
+    const reply = await h.service.discussArrangement({ taskId: h.task.id, message: '邮件送达了吗？', requestId: 'ask' })
+    assert.equal(reply.messages.at(-1)?.content, '邮件已提交，送达尚未确认。')
+    const rerun = await h.service.discussArrangement({ taskId: h.task.id, message: '文件夹更新了，重新更新今天的日报', requestId: 'rerun' })
+    assert.equal(rerun.messages.at(-1)?.action?.kind, 'rerun')
+    assert.deepEqual(await h.service.arrangementDiscussion(h.task.id), rerun)
+    assert.deepEqual(await h.plans.get(scope, h.task.id), h.plan)
+    assert.deepEqual(h.executed, [])
+    assert.equal((await h.service.get(h.task.id)).lastArrangementDiscussionAt, rerun.messages.at(-1)?.createdAt)
+    const expectedGrant = general ? ['model'] : ['sub-a', 'model']
+    assert.deepEqual(authorized, [expectedGrant, expectedGrant])
+  })
+}
+
+test('scheduled discussion rejects unsettled or mismatched occurrences before calling the model', async () => {
+  const h = await setupScheduledDiscussion(true)
+  h.deps.employees.authorizeScheduledModel = async () => assert.fail('authorization must not start for an invalid occurrence')
+  for (const record of [undefined, { ...h.record, status: 'running' }, { ...h.record, status: 'blocked' },
+    { ...h.record, taskId: h.original.id }, { ...h.record, id: 'another-occurrence' }, { ...h.record, definitionId: 'another-definition' }] satisfies
+    Array<ScheduledDiscussionRun | undefined>) {
+    h.deps.arrangementDiscussion = { store: h.store, readScheduledRun: async () => record,
+      readExecution: async () => assert.fail('invalid occurrence'), interpret: async () => assert.fail('invalid occurrence') }
+    await assert.rejects(h.service.discussArrangement({ taskId: h.task.id, message: '看结果', requestId: 'ask' }), { code: 'INVALID_STATE' })
+  }
+  assert.deepEqual((await h.store.get(scope, h.task.id)).messages, [])
+})
+
+test('discussion tools stay bound to the original authenticated turn, including same-member relogin and shutdown', async () => {
+  for (const invalidation of ['revision', 'shutdown'] as const) {
+    const h = await setup()
+    h.deps.taskRunStore = { list: async () => [] } as unknown as TaskServiceDependencies['taskRunStore']
+    const store = new ArrangementDiscussionStore(h.root)
+    const lifetime = new AbortController()
+    let revision = 1
+    h.deps.arrangementDiscussion = { store, readExecution: async () => null,
+      authorization: () => ({ revision, signal: lifetime.signal }),
+      async interpret(_input, signal, _access, owner, assertCurrent) {
+        assert.deepEqual(owner, scope)
+        assertCurrent()
+        if (invalidation === 'revision') revision++
+        else { lifetime.abort(); assert.equal(signal.aborted, true) }
+        assert.throws(assertCurrent, invalidation === 'revision' ? { code: 'AUTH_REQUIRED' } : { name: 'AbortError' })
+        return { kind: 'answer', response: 'Stale' }
+      },
+    }
+    await assert.rejects(h.service.discussArrangement({ taskId: h.original.id, message: 'Check', requestId: 'check' }),
+      invalidation === 'revision' ? { code: 'AUTH_REQUIRED' } : { name: 'AbortError' })
+    assert.deepEqual((await store.get(scope, h.original.id)).messages, [])
+    assert.equal((await h.service.get(h.original.id)).lastArrangementDiscussionAt, undefined)
+  }
+})
+
+test('discussion receives selected execution paths, independent node states and media evidence', async () => {
+  const h = await setup()
+  const next = await rerunArrangement(h.service, h.original.id, 'next-execution')
+  h.executed.length = 0
+  const report = { id: 'report', name: '日报', format: 'md', path: 'output/report.md', contentOutline: ['摘要'], acceptanceCriteria: ['包含进度'] }
+  const cover = { ...report, id: 'cover', name: '封面', path: 'output/cover.png', format: 'png' }
+  const first = { ...h.plan.nodes[0]!, deliverables: [report, cover] }
+  const second = { ...first, id: 'n2', dependsOn: ['n1'], deliverables: [{ ...cover, id: 'failed-cover', path: 'rejected.png' }] }
+  await h.plans.save(scope, { ...h.plan, nodes: [first, second, { ...first, id: 'n3', deliverables: [] }] })
+  const finalFile = (file: typeof report) => ({ id: file.id, format: file.format, path: file.path, size: 5,
+    sha256: 'a'.repeat(64), nodeRunId: 'run-a', validatedAt: 10 })
+  h.deps.taskRunStore = { list: async (_scope, id) => [{ taskId: id, startedAt: id === next.id ? 20 : 10,
+    endedAt: 30, outcome: 'completed', arrangementNodeId: 'n1' }] } as TaskServiceDependencies['taskRunStore']
+  let modelInput: ArrangementDiscussionInterpreterInput | undefined
+  h.deps.arrangementDiscussion = {
+    store: new ArrangementDiscussionStore(h.root),
+    async readExecution(id, hash) {
+      assert.equal(id, h.original.id)
+      assert.equal(hash, h.plan.planHash)
+      return { status: 'failed', nodes: [{ nodeId: 'n1', status: 'completed', finalFiles: [finalFile(report),
+        { ...finalFile(cover), sourceArtifact: { kind: 'image', artifactId: 'cover-asset', sha256: 'a'.repeat(64) } },
+        { ...finalFile(report), path: 'unregistered.md' }] }, { nodeId: 'n2', status: 'failed', finalFiles: [finalFile(second.deliverables[0]!)] }],
+      outputFiles: [{ id: 'duplicate', path: 'output/report.md', version: '1' }, { id: 'extra', path: 'extra/notes.md', version: '2' }],
+      media: [{ nodeId: 'n1', nodeRunId: 'run-a', kind: 'image', operation: 'generate', jobId: 'job', phase: 'ready', generationStatus: 'SUCCEEDED', saveStatus: 'SAVED',
+        inputs: [], outputs: [{ artifactId: 'cover-asset', status: 'saved' }], pendingActions: [] },
+      { nodeId: 'n2', nodeRunId: 'run-b', kind: 'image', operation: 'generate', jobId: 'other-job', phase: 'blocked', generationStatus: 'SUCCEEDED', saveStatus: 'SAVE_FAILED',
+        inputs: [], outputs: [{ artifactId: 'not-saved', status: 'save-failed' }], pendingActions: ['retry-save'] }] }
+    },
+    async interpret(input) { modelInput = input; return { kind: 'answer', response: '本轮执行结果。' } },
+  }
+  await h.service.discussArrangement({ taskId: h.original.id, requestId: 'ask', message: '文件保存在哪里，封面是否已生成并保存？' })
+  assert.ok(modelInput)
+  const execution = modelInput.selectedExecution
+  assert.equal(execution.workspace, h.original.workDir)
+  assert.equal(execution.taskId, h.original.id)
+  assert.equal(execution.status, 'failed')
+  assert.deepEqual(execution.nodes.map(({ state }) => state), ['completed', 'failed', null])
+  assert.deepEqual(execution.files, [
+    { relativePath: 'output/report.md', verification: 'accepted-delivery', nodeId: 'n1' },
+    { relativePath: 'output/cover.png', verification: 'accepted-delivery', nodeId: 'n1', artifactId: 'cover-asset' },
+    { relativePath: 'extra/notes.md', verification: 'workspace-output' },
+  ])
+  assert.deepEqual(execution.media.map(({ generationStatus, saveStatus }) => [generationStatus, saveStatus]), [['SUCCEEDED', 'SAVED'], ['SUCCEEDED', 'SAVE_FAILED']])
+  assert.deepEqual(modelInput.runs.map(run => [run.taskId, run.number]), [[h.original.id, 1], [next.id, 2]])
+  assert.deepEqual(h.executed, [])
 })
 
 test('unavailable employees, missing plans, conversations and other owners cannot create an execution', async () => {

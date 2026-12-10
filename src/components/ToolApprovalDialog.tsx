@@ -1,14 +1,14 @@
 import { useEffect, useRef } from 'react'
 import { z } from 'zod'
 import { useFeedback } from './feedback/FeedbackProvider'
-import { approvalBrowserOrigin, isBrowserHandoffRequest, isDetectedBrowserHandoff, OFFICE_TOOL_NAME, toolApprovalSummaryMessage, toolApprovalTimeoutMs } from '../shared/tool-approval'
+import { approvalBrowserOrigin, CAD_BUILD_TOOL_NAME, isBrowserHandoffRequest, isDetectedBrowserHandoff, isFileWriteApproval, NATIVE_FIXTURE_EXTERNAL_WRITE, nativeFixtureExternalWriteSchema, OFFICE_TOOL_NAME, toolApprovalSummaryMessage, toolApprovalTimeoutMs } from '../shared/tool-approval'
 import type { ToolAuthorizationRequest } from '../shared/types'
 import { conversationScheduleApprovalSchema, CREATE_SCHEDULED_TASK_TOOL, formatScheduleLocalTime } from '../shared/scheduled-creation'
 import type { FeedbackConfirmation } from '../shared/feedback-controller'
 import { SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_READ_TOOLS } from '../shared/scheduled-management'
 import { scheduleCronLabel, scheduleManagementApprovalMessage } from '../shared/schedule-approval-message'
 import { describeScheduledDataRange } from '../shared/scheduled-data-range'
-import { RUN_PYTHON_TOOL } from '../shared/python-tool'
+import { ORIGINAL_DOCUMENT_REPLACE_TOOL, RUN_PYTHON_TOOL } from '../shared/python-tool'
 import { CONVERSATION_VIDEO_SUBMIT, CONVERSATION_VIDEO_UPLOAD } from '../shared/conversation-video-approval'
 import { MEDIA_QUOTE_CONFIRMATION, mediaQuoteConfirmation, quotePrompt } from '../shared/media-quote-confirmation'
 
@@ -19,6 +19,38 @@ interface Props {
   onApprove: () => void
   onDeny: (reason?: string) => void
   onReviseScheduleTime?: () => void
+}
+
+const approvalPath = z.string().min(1).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u)
+const fileSize = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+const saveFileApproval = z.object({ path: approvalPath, before: z.null().optional(), newFileBytes: fileSize.optional() }).strict()
+const textFileApproval = z.object({ path: approvalPath, before: z.string().nullable(), after: z.string() }).strict()
+const newBinaryFileApproval = z.object({ path: approvalPath, before: z.null(), newFileBytes: fileSize }).strict()
+const replaceFileApproval = z.object({ path: approvalPath, backup: approvalPath, purpose: z.string().max(240), beforeBytes: fileSize, afterBytes: fileSize }).strict()
+const formatFileSize = new Intl.NumberFormat('zh-CN', { style: 'unit', unit: 'byte' })
+
+function fileWritePrompt(request: ToolApprovalRequest): Pick<FeedbackConfirmation, 'title' | 'message' | 'cancelLabel' | 'actionLabel' | 'review'> | undefined {
+  const buttons = { cancelLabel: '拒绝', actionLabel: '仅允许本次' }
+  if (request.toolName === 'file_save_as') {
+    const { data } = saveFileApproval.safeParse(request.input)
+    if (!data) return
+    return { ...buttons, title: '允许保存到指定位置？', actionLabel: '保存到此处',
+      message: `目标文件：\n${data.path}${data.newFileBytes === undefined ? '' : `\n\n文件大小：${formatFileSize.format(data.newFileBytes)}`}\n\n仅允许本次保存。` }
+  }
+  if (request.toolName === ORIGINAL_DOCUMENT_REPLACE_TOOL) {
+    const { data } = replaceFileApproval.safeParse(request.input)
+    if (!data) return
+    return { ...buttons, title: '允许替换本地原件？', actionLabel: '备份并替换',
+      message: `原件：\n${data.path}\n\n改动：${data.purpose}\n文件大小：${formatFileSize.format(data.beforeBytes)} → ${formatFileSize.format(data.afterBytes)}\n\n备份位置：\n${data.backup}\n\n仅批准本次替换。` }
+  }
+  const binary = newBinaryFileApproval.safeParse(request.input)
+  if (binary.success) return { ...buttons, title: '允许新建文件？',
+    message: `目标文件：\n${binary.data.path}\n\n文件大小：${formatFileSize.format(binary.data.newFileBytes)}\n\n仅允许本次写入。` }
+  const { data } = textFileApproval.safeParse(request.input)
+  if (!data) return
+  return { ...buttons, title: data.before === null ? '允许新建文件？' : '允许修改文件？', message: '仅允许本次写入，不改变本轮访问权限。',
+    review: { factsTitle: '文件位置', facts: [{ label: '目标文件', value: data.path }], detailsTitle: '查看改动',
+      sections: [{ title: '修改前', text: data.before ?? '文件尚不存在' }, { title: '修改后', text: data.after }] } }
 }
 
 const mediaSeconds = z.number().min(0).max(86400)
@@ -64,6 +96,7 @@ function compositionApproval(input: unknown): string | undefined {
 }
 const messages: Readonly<Record<string, string>> = {
   bash: '允许员工在本机执行命令？此操作可能修改文件或访问系统资源。',
+  [CAD_BUILD_TOOL_NAME]: '允许用当前系统账号运行生成的 CAD Python 脚本？脚本可以读取或修改该账号可访问的文件，也可以访问网络。',
   [RUN_PYTHON_TOOL]: '允许运行本次生成的 Python 代码？文件访问仍遵循本次任务权限。',
   write: '允许员工创建或覆盖文件？覆盖后原有内容可能无法恢复。',
   edit: '允许员工修改文件内容？',
@@ -128,13 +161,28 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     const quote = mediaQuote ? mediaQuoteConfirmation.safeParse(request.input) : undefined
     if (quote && (!quote.success || !request.registeredTool || request.expiresAt === undefined)) { settle(false, 'invalid_request'); return }
     const mediaPrompt = quote?.success ? quotePrompt(quote.data) : undefined
+    const fileWrite = isFileWriteApproval(toolName)
+    const filePrompt = fileWrite ? fileWritePrompt(request) : undefined
+    if (fileWrite && !filePrompt) { settle(false); return }
     const name = toolName === OFFICE_TOOL_NAME ? 'OfficeCLI' : /^[\w.-]{1,128}$/.test(toolName) ? toolName : undefined
     let message = Object.hasOwn(messages, toolName) ? messages[toolName] : request.registeredTool === true
       ? name ? `允许本次使用 ${name}？` : '允许本次使用该工具？'
       : `员工请求执行未知工具“${toolName}”，风险无法确认，建议拒绝。是否仍允许？`
+    const externalWrite = toolName === NATIVE_FIXTURE_EXTERNAL_WRITE
+    let fixtureWorkspace = false
+    if (externalWrite) {
+      const parsed = nativeFixtureExternalWriteSchema.safeParse(request.input)
+      if (!request.registeredTool || !parsed.success) { settle(false); return }
+      fixtureWorkspace = parsed.data.location === 'workspace'
+      message = `替换文件：\n${parsed.data.target}\n\n仅批准本次替换此文件，不扩大脚本的文件访问权限。`
+    }
     if (toolName === CONVERSATION_VIDEO_UPLOAD || toolName === CONVERSATION_VIDEO_SUBMIT) { settle(false); return }
     if (request.toolName === RUN_PYTHON_TOOL && input.success && typeof input.data.purpose === 'string') {
+      if (input.data.resumeExport === true) message = '允许恢复本次 Python 结果的保存或登记？不会重新运行脚本。'
       message += `\n\n用途：${input.data.purpose.slice(0, 240)}`
+      const sources = Array.isArray(input.data.inputScope) ? input.data.inputScope.filter(path => typeof path === 'string') : []
+      if (sources.length) message += `\n读取：${sources.slice(0, 4).map(path => path.slice(0, 200)).join('、')}${sources.length > 4 ? ` 等 ${sources.length} 项` : ''}`
+      if (typeof input.data.outputScope === 'string') message += `\n保存到：${input.data.outputScope.slice(0, 240)}`
     }
     if (request.toolName === 'mcp__playwright__browser_navigate' && input.success) {
       const destination = approvalBrowserOrigin(input.data.url)
@@ -149,7 +197,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
     if (scheduling) {
       const schedule = conversationScheduleApprovalSchema.safeParse(request.input)
       if (!schedule.success) { settle(false); return }
-      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery, dataRange, fullFileAccess } = schedule.data
+      const { title, goal, firstRunAt, timezone, recurrence, executor, clientImages, delivery, fullFileAccess, dataRange } = schedule.data
       scheduleTitle = title
       const separator = '\n\nDeliverables:\n'
       const split = goal.lastIndexOf(separator)
@@ -212,12 +260,13 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       settle(false)
     }, remaining)
     const sendDingTalk = request.toolName === 'dingtalk_execute' && request.summary?.kind === 'dingtalk-message' && summaryMessage !== undefined
-    const sendMail = request.summary?.kind === 'mail-send' && summaryMessage !== undefined
     void feedback.ask({
       key: `approval:${request.requestId ?? request.timestamp ?? deadline}`,
       message: scheduleTitle ?? message,
+      ...(externalWrite ? { title: fixtureWorkspace ? '允许替换工作区内的文件？' : '允许替换工作区外的文件？', cancelLabel: '拒绝' } : {}),
       ...(review ? { title: '创建并启用定时任务？', review } : {}),
-      actionLabel: sendMail ? '发送邮件' : sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.label ?? (browserHandoff ? '已完成，继续' : '允许'),
+      actionLabel: externalWrite ? '仅允许本次' : sendDingTalk ? '发送消息' : scheduling ? '创建并启用' : scheduleAction?.label ?? (browserHandoff ? '已完成，继续' : '允许'),
+      ...filePrompt,
       ...mediaPrompt,
       ...(scheduling && onReviseScheduleTime ? { alternate: { label: '修改时间', busyLabel: '修改时间', onConfirm: async () => {
         reviseScheduleTime = true
@@ -229,7 +278,7 @@ export function ToolApprovalDialog({ request, onApprove, onDeny, onReviseSchedul
       active = false
       window.clearTimeout(timer)
       approval.abort()
-      if (detectedHandoff || mediaPrompt) return // A resolved host request is removed by the app, not denied again.
+      if (detectedHandoff || externalWrite || fileWrite || mediaPrompt) return // A resolved host request is removed by the app, not denied again.
       // StrictMode replays the same request's effect; only a real departure denies it.
       queueMicrotask(() => {
         if (!settled && (lifetime.current?.token === token || lifetime.current?.request !== request)) {
