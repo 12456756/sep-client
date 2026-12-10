@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { cleanupPythonStage, pythonRelease, verifyPythonArchive } from './python-runtime-packaging.mjs'
 
@@ -30,8 +32,8 @@ test('archive integrity requires the exact length and checksum', () => {
 })
 
 test('Python staging cleanup retries transient Windows locks without leaving the stage', async () => {
-  const root = 'C:\\candidate\\resources'
-  const stage = `${root}\\.python-stage-test`
+  const root = join(tmpdir(), 'candidate', 'resources')
+  const stage = join(root, '.python-stage-test')
   const delays = []
   let attempts = 0
   await cleanupPythonStage(stage, root, {
@@ -47,9 +49,12 @@ test('Python staging cleanup retries transient Windows locks without leaving the
 })
 
 test('Python staging cleanup refuses to remove an aliased stage', async () => {
+  const root = join(tmpdir(), 'candidate', 'resources')
+  const stage = join(root, '.python-stage-test')
+  const outsideStage = join(root, '..', 'outside', 'stage')
   let removed = false
-  await cleanupPythonStage('C:\\candidate\\resources\\.python-stage-test', 'C:\\candidate\\resources', {
-    resolvePath: async () => 'C:\\outside\\stage',
+  await cleanupPythonStage(stage, root, {
+    resolvePath: async () => outsideStage,
     remove: async () => { removed = true },
   })
   assert.equal(removed, false)
