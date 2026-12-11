@@ -3,9 +3,10 @@ import * as assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { ConnectorRegistry } from './connector-registry'
 import type { ConnectorRuntimePort } from '../domain/connectors'
-import type { ConnectorId } from '../../src/shared/connectors'
+import { connectorIdSchema, type ConnectorId } from '../../src/shared/connectors'
 import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
 import { CadgenWorkspaceRuntime } from './cadgen-workspace'
+import { DatabaseWorkspaceRuntime } from './database-workspace'
 
 test('CAD connector replaces a legacy enablement only after checking the fixed upstream version', async () => {
   const scope = { enterpriseId: 'e', memberId: 'm' }
@@ -113,6 +114,42 @@ test('scheduled connector catalog snapshots per-provider revisions and command c
   const second = await registry.scheduledCatalog(scope, '.')
   assert.equal(second.catalog.connectors.find(connector => connector.id === 'dingtalk')?.revision, 'dingtalk-revision')
   assert.deepEqual(second.catalog.connectors.map(connector => connector.id), ['dingtalk', 'feishu'])
+})
+
+test('scheduled catalog accepts every connector and binds the saved database authorization', async () => {
+  const owner = { enterpriseId: 'e', memberId: 'm' }
+  const revision = '90ca85c4-419c-46f7-bb0d-2bcf9200ccda'
+  let record: unknown = { revision, connectedAt: 1, credentials: {
+    type: 'postgres', host: 'db.example', port: 5432, database: 'inventory', user: 'test', password: 'fixture', readOnly: false,
+  } }
+  const database = new DatabaseWorkspaceRuntime({ read: async () => record, write: async (_scope, value) => { record = value } },
+    { run: async () => assert.fail('Catalog or rejected write started the database process') }, () => owner, process.execPath)
+  const provider = (id: ConnectorId): ConnectorRuntimePort => ({
+    state: async () => ({ id, status: 'connected' }),
+    connect: async () => {}, disconnect: async () => {}, cancel() {},
+    localAuthorization: async () => ({ revision: `${id}-revision` }),
+    binding: async () => undefined,
+  })
+  const ids = connectorIdSchema.options
+  const registry = new ConnectorRegistry(Object.fromEntries(ids.map(id => [id, async () => id === 'database' ? database : provider(id)])) as Record<ConnectorId, () => Promise<ConnectorRuntimePort>>)
+  const snapshot = await registry.scheduledCatalog(owner, '.')
+  assert.deepEqual(snapshot.catalog.connectors.map(entry => entry.id), [...ids].sort())
+  const entry = snapshot.catalog.connectors.find(item => item.id === 'database')!
+  assert.equal(entry.revision, revision)
+  assert.equal(entry.authorization?.remote, false)
+  assert.deepEqual(entry.tools.map(tool => tool.name), ['database_reference', 'database_schema', 'database_execute'])
+  assert.match(entry.tools.find(tool => tool.commandKind === 'execute')!.description, /只读访问/)
+  assert.equal(await database.localAuthorization({ ...owner, memberId: 'other' }), undefined)
+
+  const signal = new AbortController().signal
+  const binding = await registry.scheduledBinding(owner, entry, signal)
+  const command = binding.commands![0]!
+  assert.equal(command.evaluateCommand?.(['query', 'SELECT 1'])?.kind, 'read')
+  await assert.rejects(command.execute(['execute', 'DELETE FROM ledger'], '.', signal, true), /只读/)
+  await database.disconnect(owner)
+  await assert.rejects(binding.scheduled!.assertCurrent(), /授权.*变化/)
+  const after = await registry.scheduledCatalog(owner, '.')
+  assert.equal(after.catalog.connectors.some(item => item.id === 'database'), false)
 })
 
 test('scheduled snapshot reads local authorization only and cached directories are connector-scoped', async () => {

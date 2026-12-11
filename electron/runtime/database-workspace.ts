@@ -8,7 +8,7 @@ import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorStore } from '../data/connector-store'
 import type { ConnectorProcessDirectories } from '../data/connector-process-directories'
 import { WriteChain } from '../data/write-chain'
-import { ConnectorInputError, type ConnectorBinding, type ConnectorCommandBinding, type ConnectorCommandResult, type ConnectorRuntimePort, type ConnectorStdioServer } from '../domain/connectors'
+import { ConnectorInputError, type ConnectorBinding, type ConnectorCommandBinding, type ConnectorCommandResult, type ConnectorRuntimePort, type ConnectorStdioServer, type LocalConnectorAuthorization } from '../domain/connectors'
 import { createMcpRuntime, mcpToolName } from '../pi/sdk/pi-mcp-client'
 
 const id = 'database'
@@ -20,6 +20,7 @@ const instructions = {
   schema: '查看数据库操作参数，path 为 database。',
   execute: '操作已连接的数据库。args 为 [操作, 参数]。schema 和 health 的参数为空字符串，describe 的参数为表名，query 的参数为只读 SQL，execute 的参数为待确认的写入 SQL。',
 }
+const commandDefinition: NonNullable<LocalConnectorAuthorization['command']> = { id, name: '数据库', instructions }
 const tools = {
   query: '只读 SQL',
   execute: '写入 SQL',
@@ -168,17 +169,29 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
     await this.writes.run(JSON.stringify(scope), () => this.store.write(scope, null))
   }
 
-  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
-    const binding = await this.writes.run(JSON.stringify(scope), async () => {
-      const lease = this.lease.signal
+  async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> {
+    const record = await this.readBindingRecord(scope)
+    if (!record) return undefined
+    return { revision: record.revision, command: { ...commandDefinition, instructions: { ...instructions,
+      execute: '只读访问已连接的数据库。args 为 [操作, 参数]。query 接收只读 SQL，describe 接收表名，schema 和 health 接收空字符串。',
+    } } }
+  }
+
+  private readBindingRecord(scope: TaskOwnerScope) {
+    const lease = this.lease.signal
+    return this.writes.run(JSON.stringify(scope), async () => {
       if (!this.executable || !this.current(scope, lease)) return
       const record = recordSchema.safeParse(await this.store.read(scope))
       if (record.success && this.current(scope, lease)) return { ...record.data, lease }
     })
+  }
+
+  async binding(scope: TaskOwnerScope): Promise<ConnectorBinding | undefined> {
+    const binding = await this.readBindingRecord(scope)
     if (!binding) return
     const { credentials, revision, lease } = binding
     const command: ConnectorCommandBinding = {
-      id, name: '数据库', instructions,
+      ...commandDefinition,
       reference: async () => instructions.execute,
       schema: async () => ({ text: JSON.stringify(credentials.readOnly ? { ...tools, execute: undefined } : tools), isError: false }),
       evaluateCommand: args => {
