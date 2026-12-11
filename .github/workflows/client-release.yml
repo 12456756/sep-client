@@ -113,7 +113,7 @@ jobs:
     name: Build macOS (${{ matrix.arch }})
     needs: [validate, preflight]
     if: always() && needs.validate.result == 'success' && (needs.preflight.result == 'success' || needs.preflight.result == 'skipped')
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-26' || 'macos-15-intel' }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -121,6 +121,9 @@ jobs:
         arch: [arm64, x64]
     steps:
       - uses: actions/checkout@v4
+      - name: Verify macOS runner architecture
+        if: matrix.arch == 'arm64'
+        run: test "$(uname -m)" = arm64
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
