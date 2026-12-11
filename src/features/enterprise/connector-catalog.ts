@@ -20,6 +20,15 @@ export interface ConnectorDefinition {
 
 export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
   {
+    id: 'database', name: '数据库', category: '数据工具', description: '连接 PostgreSQL、MySQL、MariaDB、TimescaleDB、SQLite 或 Oracle',
+    authorizationAvailable: true,
+    capabilities: [
+      { name: '结构查询', description: '查看数据库、表及字段结构。' },
+      { name: '只读查询', description: '查询数据库中的记录。' },
+      { name: 'SQL 写入', description: '关闭只读模式后，写入语句需逐次确认。' },
+    ],
+  },
+  {
     id: 'cad-toolbox', name: 'CAD 建模工具箱', category: 'CAD',
     description: '在本机生成三维模型和工程图，在对话中查看 STEP 模型。',
     authorizationAvailable: true,

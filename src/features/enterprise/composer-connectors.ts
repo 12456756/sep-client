@@ -11,6 +11,7 @@ export const composerConnectorNames: Record<ConnectorId, string> = {
   kdocs: '金山文档',
   github: 'GitHub',
   'cad-toolbox': 'CAD 建模工具箱',
+  database: '数据库',
 }
 
 export function withComposerConnector(text: string, connectorId?: ConnectorId): string {
