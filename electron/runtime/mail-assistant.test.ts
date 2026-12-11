@@ -1,22 +1,223 @@
 import * as assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createServer } from 'node:net'
 import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
+import type { SendMailOptions } from 'nodemailer'
+import { simpleParser } from 'mailparser'
+import { MAIL_ATTACHMENT_MAX_BYTES, type MailAttachment } from '../../src/shared/mail-assistant'
+import type { ToolPolicy } from '../../pi-extension/guard'
+import type { ScheduledConnectorCatalog, ScheduledDefinition, ScheduledOccurrence, ScheduledSnapshot } from '../../src/shared/scheduled-tasks'
+import type { ScheduledToolExecution } from '../domain/connectors'
+import type { ScheduledRepository } from '../data/scheduled-task-store'
+import { ScheduledOperations } from '../service/scheduled-operations'
 import { ConnectorStore } from '../data/connector-store'
 import { ScopePath } from '../data/scope-path'
 import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
 import { toolApprovalSummaryMessage } from '../../src/shared/tool-approval'
-import { MailApi } from './mail-assistant-api'
-import { mailRequest } from './mail-assistant-command'
+import { MailApi, MailError } from './mail-assistant-api'
+import { mailRequest, mailSchema } from './mail-assistant-command'
+import { mailAssistantFileReader } from './mail-assistant-files'
 import { MailAssistantWorkspaceRuntime } from './mail-assistant-workspace'
 
 const owner = { enterpriseId: 'e', memberId: 'm' }
 const credentials = { email: 'test@163.com', authorizationCode: 'fixture-private-code' }
 const send = { args: ['message', 'send', '--json', JSON.stringify({ to: ['recipient@example.com'], subject: 'Hello', text: 'Message body' })] }
+const argv = (method: string, data: unknown): string[] => [...method.split('.'), '--json', JSON.stringify(data)]
+
+test('scheduled mail uses verified attachment content to suppress uncertain retries across paths', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mail-replay-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const firstPath = join(root, 'first.txt')
+  const copyPath = join(root, 'copy.txt')
+  await writeFile(firstPath, 'first content')
+  await writeFile(copyPath, 'first content')
+  let record: unknown
+  let calls = 0
+  let uncertain = true
+  const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+    store: { read: async () => record, write: async (_scope, value) => { record = value } },
+    api: { verify: async () => {}, execute: async () => { calls++; if (uncertain) throw new MailError('uncertain', 'timeout'); return {} } },
+  })
+  t.after(() => runtime.cancel())
+  await runtime.connect(owner, credentials)
+  const command = (await runtime.binding(owner))!.commands![0]
+  const files = mailAssistantFileReader(root, { workspaceDir: root, fileAccess: 'workspace', unattended: true,
+    allowedTools: ['read'], allowedPaths: [], deniedPaths: [], commandPolicy: 'disabled', approvalMode: 'confirm-each' })
+  const inspect = async (path: string): Promise<MailAttachment> => JSON.parse((await command.execute(argv('attachment.inspect', { path }), root, undefined, undefined, undefined, files)).text) as MailAttachment
+  const first = await inspect(firstPath)
+  const copy = { ...await inspect(copyPath), filename: first.filename }
+  const input = { goal: 'Send report' } as ScheduledOccurrence['input']
+  const definition = { id: 'schedule', revision: 1, pausedAt: null, input } as ScheduledDefinition
+  const snapshot: ScheduledSnapshot = { definitions: [definition], occurrences: [] }
+  const repository: ScheduledRepository = { read: async () => structuredClone(snapshot), update: async (_scope, mutate) => mutate(snapshot) }
+  const operations = new ScheduledOperations(repository, () => owner)
+  const submit = (id: string, attachment: MailAttachment, method = 'message.send') => {
+    snapshot.occurrences.push({ id, definitionId: definition.id, taskId: id, revision: 1, input, status: 'running', stopReason: null } as ScheduledOccurrence)
+    const run = operations.bind(owner, { definitionId: definition.id, occurrenceId: id }, id, `${id}:1`)
+    const args = argv(method, { to: ['recipient@example.com'], text: 'Body', attachments: [attachment],
+      ...(method === 'message.send' ? { subject: 'Report' } : { uid: 1, uid_validity: '7' }) })
+    return run.submit('mail_assistant_execute', command.scheduledOperation!(args)!, undefined, () => command.execute(args, root, undefined, true, undefined, files))
+  }
+  assert.equal((await submit('first', first)).executionUncertain, true)
+  assert.equal((await submit('copy', copy)).scheduledReason, 'previous-submission-uncertain')
+  assert.equal(calls, 1)
+  await writeFile(copyPath, 'other content')
+  const changed = { ...await inspect(copyPath), filename: first.filename }
+  uncertain = false
+  assert.equal((await submit('changed', changed)).isError, false)
+  assert.equal(calls, 2)
+  uncertain = true
+  assert.equal((await submit('reply', changed, 'message.reply')).executionUncertain, true)
+  assert.equal((await submit('reply-repeat', changed, 'message.reply')).notExecuted, true)
+  assert.equal(calls, 3)
+})
+
+test('mail attachments reject excess bytes, excessive counts and Nodemailer overrides', () => {
+  const file = { path: 'report.pdf', filename: 'report.pdf', size: 1, sha256: 'a'.repeat(64) }
+  const data = { to: ['recipient@example.com'], subject: 'Report', text: 'Body' }
+  for (const attachments of [[], Array(11).fill(file), [{ ...file, size: MAIL_ATTACHMENT_MAX_BYTES + 1 }],
+    [{ ...file, size: MAIL_ATTACHMENT_MAX_BYTES }, file], [{ ...file, filename: 'bad\r\nBcc: x' }],
+    [{ ...file, filename: '../secret' }], [{ ...file, sha256: 'bad' }], [{ ...file, content: 'override' }],
+    [{ ...file, href: 'https://example.com/file' }]]) {
+    assert.throws(() => mailRequest(argv('message.send', { ...data, attachments })))
+    assert.throws(() => mailRequest(argv('message.reply', { to: data.to, text: data.text, uid: 1, uid_validity: '1', attachments })))
+  }
+  assert.doesNotThrow(() => JSON.parse(mailSchema('message.send')))
+  assert.match(mailSchema('attachment'), /attachment.inspect/)
+})
+
+test('mail reader enforces task scopes, denied paths, snapshot grants, links and size limits', async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mail-files-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = join(root, 'workspace')
+  await mkdir(workspace)
+  await writeFile(join(workspace, 'report.txt'), 'report')
+  const outside = join(root, 'outside.txt')
+  await writeFile(outside, 'outside')
+  const policy: ToolPolicy = { workspaceDir: workspace, preset: 'workspace-edit', fileAccess: 'workspace', allowedTools: ['read'],
+    allowedPaths: [], deniedPaths: [], commandPolicy: 'disabled', approvalMode: 'confirm-each' }
+  const signal = AbortSignal.timeout(10000)
+  const reader = (overrides: Partial<ToolPolicy> = {}) => mailAssistantFileReader(workspace, { ...policy, ...overrides })
+  assert.equal((await reader().read('report.txt', 20, signal)).bytes.toString(), 'report')
+  for (const [path, overrides] of [
+    [outside, {}], ['../outside.txt', {}], ['report.txt', { deniedPaths: ['report.txt'] }],
+    ['report.txt', { allowedPaths: ['other'] }], ['report.txt', { allowedTools: [] }], ['.', {}],
+  ] as [string, Partial<ToolPolicy>][]) await assert.rejects(reader(overrides).read(path, 20, signal), /附件不可读取/)
+  await assert.rejects(reader().read('report.txt', 5, signal), /附件不可读取/)
+  await assert.rejects(mailAssistantFileReader(workspace, undefined).read('report.txt', 20, signal), /附件不可读取/)
+  assert.equal((await reader({ readableAttachmentPaths: [outside] }).read(outside, 20, signal)).bytes.toString(), 'outside')
+  assert.equal((await reader({ readableDeliveryPaths: [outside] }).read(outside, 20, signal)).bytes.toString(), 'outside')
+  await assert.rejects(reader({ readableAttachmentPaths: [outside], deniedPaths: [outside] }).read(outside, 20, signal))
+  await link(outside, join(workspace, 'hardlink.txt'))
+  await assert.rejects(reader().read('hardlink.txt', 20, signal))
+  const other = join(root, 'other')
+  await mkdir(other)
+  await writeFile(join(other, 'secret.txt'), 'secret')
+  await symlink(other, join(workspace, 'junction'), process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(reader().read('junction/secret.txt', 20, signal))
+  await writeFile(join(workspace, 'large.bin'), '')
+  await truncate(join(workspace, 'large.bin'), MAIL_ATTACHMENT_MAX_BYTES + 1)
+  await assert.rejects(reader().read('large.bin', MAIL_ATTACHMENT_MAX_BYTES, signal))
+  const cancelled = new AbortController(); cancelled.abort()
+  await assert.rejects(reader().read('report.txt', 20, cancelled.signal), { name: 'AbortError' })
+})
+
+test('mail send and reply compile verified buffers into MIME without forwarding local paths', async () => {
+  const mime = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'unix', disableFileAccess: true, disableUrlAccess: true })
+  const messages: Buffer[] = []
+  const original = Buffer.from('From: recipient@example.com\r\nTo: test@163.com\r\nMessage-ID: <original@example.com>\r\nSubject: Report\r\n\r\nOriginal body')
+  const api = new MailApi({
+    imap: () => Object.assign(new ImapFlow({ logger: false }), {
+      connect: async () => {}, mailboxOpen: async () => ({ uidValidity: 7n, exists: 1 }),
+      fetchOne: async (_uid: number, fields: { source?: unknown }) => fields.source ? { uid: 1, source: original } :
+        { uid: 1, size: original.length, envelope: { from: [{ address: 'recipient@example.com' }] } },
+    }),
+    smtp: () => Object.assign(nodemailer.createTransport({ host: 'smtp.example.com' }), {
+      sendMail: async (options: SendMailOptions) => {
+        assert.equal(options.disableFileAccess, true)
+        assert.equal(options.disableUrlAccess, true)
+        assert.doesNotMatch(JSON.stringify(options.attachments), /local-only/)
+        const compiled = await mime.sendMail(options)
+        assert.ok(Buffer.isBuffer(compiled.message))
+        messages.push(compiled.message)
+        return { messageId: compiled.messageId, accepted: ['recipient@example.com'], rejected: [] }
+      },
+    }),
+  })
+  const content = Buffer.from('附件内容\0binary')
+  const descriptor = { path: '/local-only/report.txt', filename: '报告.txt', size: content.length, sha256: createHash('sha256').update(content).digest('hex') }
+  const sendData = { to: ['recipient@example.com'], subject: 'Report', text: 'Body', attachments: [descriptor] }
+  const signal = AbortSignal.timeout(10000)
+  await assert.rejects(api.execute(credentials, mailRequest(argv('message.send', sendData)), signal), /附件未经验证/)
+  for (const [method, data] of [['message.send', sendData], ['message.reply', { ...sendData, subject: undefined, uid: 1, uid_validity: '7' }]] as const) {
+    const result = await api.execute(credentials, mailRequest(argv(method, data)), signal, [{ filename: descriptor.filename, content }])
+    assert.equal((result as { status: string }).status, 'submitted')
+    const parsed = await simpleParser(messages.at(-1)!)
+    assert.equal(parsed.attachments[0].filename, '报告.txt')
+    assert.deepEqual(parsed.attachments[0].content, content)
+    assert.equal(parsed.text?.trim(), 'Body')
+    if (method === 'message.reply') assert.equal(parsed.inReplyTo, '<original@example.com>')
+  }
+  assert.equal(messages.length, 2)
+})
+
+for (const mode of ['interactive', 'scheduled', 'scheduled-catalog'] as const) {
+  test(`mail attachment inspection, approval and content checks through ${mode} tools`, async t => {
+    const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mail-flow-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const path = join(root, 'report.txt')
+    await writeFile(path, 'before')
+    let record: unknown
+    let submissions = 0
+    const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+      store: { read: async () => record, write: async (_scope, value) => { record = value } },
+      api: { verify: async () => {}, execute: async (_account, _request, _signal, attachments) => {
+        submissions++
+        assert.equal(attachments?.[0].content.toString(), 'before')
+        return { message_id: '<sent@example.com>', status: 'submitted', accepted: ['recipient@example.com'], rejected: [] }
+      } },
+    })
+    t.after(() => runtime.cancel())
+    await runtime.connect(owner, credentials)
+    const binding = (await runtime.binding(owner))!
+    const policy: ToolPolicy = { workspaceDir: root, fileAccess: 'workspace', allowedTools: ['read'], allowedPaths: [], deniedPaths: [],
+      commandPolicy: 'disabled', approvalMode: 'confirm-each', unattended: mode !== 'interactive' }
+    const files = mailAssistantFileReader(root, policy)
+    const scheduled: ScheduledToolExecution = { issue: async () => undefined, submit: async (_tool, _operation, _signal, invoke) => invoke() }
+    const catalog: ScheduledConnectorCatalog = { version: 1, connectors: [{ id: 'mail-assistant', revision: binding.revision,
+      authorization: { account: 'a'.repeat(64), remote: false }, tools: [{ connectorId: 'mail-assistant', name: 'mail_assistant_execute',
+        kind: 'command', commandKind: 'execute', label: 'Mail', description: 'Mail', promptSnippet: 'Mail', parameters: {} }] }] }
+    const tools = attachConnectorTools({ tools: [], permissions: new Map(), dispose: async () => {} }, mode === 'scheduled-catalog' ? undefined : binding,
+      root, mode === 'interactive' ? undefined : scheduled, undefined, mode === 'scheduled-catalog' ? catalog : undefined, async () => binding, undefined, files)
+    const execute = tools.tools.find(tool => tool.name === 'mail_assistant_execute')!
+    const inspected = await execute.execute('inspect', { args: argv('attachment.inspect', { path }) }, undefined)
+    assert.equal(inspected.details.isError, false)
+    const file = JSON.parse(inspected.content[0].text) as MailAttachment
+    assert.equal(file.size, 6)
+    assert.equal(file.filename, 'report.txt')
+    const args = argv('message.send', { to: ['recipient@example.com'], subject: 'Report', text: 'Body', attachments: [file] })
+    const decision = tools.evaluateConnectorCommand?.('mail_assistant_execute', { args })
+    assert.equal(decision?.kind, 'approval')
+    const message = toolApprovalSummaryMessage({ registeredTool: true, toolName: 'mail_assistant_execute', summary: decision?.kind === 'approval' ? decision.summary : undefined })!
+    assert.match(message, /report.txt[\s\S]*6 字节/)
+    assert.doesNotMatch(message, /sha256|csep-mail-flow/)
+    assert.equal((await execute.execute('send', { args }, undefined)).details.isError, false)
+    await writeFile(path, 'after!') // Same size, different hash.
+    const changed = await execute.execute('changed', { args }, undefined)
+    assert.equal(changed.details.notExecuted, true)
+    assert.equal(changed.details.executionUncertain, undefined)
+    assert.match(changed.content[0].text, /附件内容或大小已变化/)
+    assert.equal(submissions, 1)
+    await runtime.disconnect(owner)
+    assert.equal((await execute.execute('disconnected', { args }, undefined)).details.isError, true)
+    assert.equal(submissions, 1)
+  })
+}
 
 test('verification reports the failed protocol and reason without exposing server details', async () => {
   for (const [stage, flags, expected] of [
