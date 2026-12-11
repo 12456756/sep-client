@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { Database, FileUp } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { databaseCredentialsSchema, databaseTypeNames, type DatabaseCredentials } from '../../shared/connectors';
 import '../feedback/feedback.css';
 
@@ -8,18 +8,20 @@ const defaultPorts = { postgres: '5432', timescaledb: '5432', mysql: '3306', mar
 const databaseTypes = Object.keys(databaseTypeNames) as DatabaseCredentials['type'][];
 const initial = { host: '', port: '5432', user: '', password: '', database: '', databasePath: '', readOnly: true };
 
-export function DatabaseConnectDialog({ busy, error, onConnect, onClose, restoreFocus }: {
-  busy: boolean; error?: string; onConnect(credentials: DatabaseCredentials): Promise<boolean>; onClose(): void; restoreFocus(): void;
+export function DatabaseConnectDialog({ busy, progress, error, onConnect, onClose, restoreFocus }: {
+  busy: boolean; progress?: string; error?: string; onConnect(credentials: DatabaseCredentials): Promise<boolean>; onClose(): void; restoreFocus(): void;
 }): React.JSX.Element {
   const [type, setType] = useState<DatabaseCredentials['type']>('postgres');
   const [values, setValues] = useState(initial);
   const [validation, setValidation] = useState<string>();
   const [picking, setPicking] = useState(false);
+  const connectButton = useRef<HTMLButtonElement>(null);
   const set = <K extends keyof typeof initial,>(key: K, value: typeof initial[K]) => {
     setValues(previous => ({ ...previous, [key]: value }));
     setValidation(undefined);
   };
   const locked = busy || picking;
+  useEffect(() => { if (!locked && error) connectButton.current?.focus(); }, [error, locked]);
   const sqlite = type === 'sqlite';
   const oracle = type === 'oracle';
   const submit = async (event: React.FormEvent): Promise<void> => {
@@ -50,11 +52,12 @@ export function DatabaseConnectDialog({ busy, error, onConnect, onClose, restore
     <Dialog.Portal>
       <Dialog.Overlay className="feedback-overlay" />
       <Dialog.Content asChild onInteractOutside={event => event.preventDefault()} onCloseAutoFocus={event => { event.preventDefault(); restoreFocus(); }} onEscapeKeyDown={event => { if (locked) event.preventDefault(); }}>
-        <form className="feedback-dialog database-connect-dialog" aria-busy={locked} onSubmit={event => { void submit(event); }}>
+        <form className="feedback-dialog database-connect-dialog" onSubmit={event => { void submit(event); }}>
           <Database size={24} aria-hidden />
           <div className="feedback-copy">
             <Dialog.Title className="feedback-title">连接数据库</Dialog.Title>
             <Dialog.Description className="feedback-description">首次连接时会下载本地组件。</Dialog.Description>
+            <p className="feedback-description" role="status">{busy ? progress ?? '正在验证数据库连接' : ''}</p>
             <label className="feedback-field">数据库类型<select disabled={locked} value={type} onChange={event => {
               const selected = databaseTypes.find(item => item === event.target.value);
               if (!selected) return;
@@ -72,9 +75,9 @@ export function DatabaseConnectDialog({ busy, error, onConnect, onClose, restore
               <label className="feedback-field">{oracle ? '服务名' : '数据库名'}<input required maxLength={128} disabled={locked} value={values.database} onChange={event => set('database', event.target.value)} /></label>
             </>}
             <label className="feedback-checkbox"><input type="checkbox" checked={values.readOnly} disabled={locked} onChange={event => set('readOnly', event.target.checked)} /><span>只读连接</span></label>
-            {validation || error ? <p className="feedback-validation" role="alert">{validation || error}</p> : null}
+            {!busy && (validation || error) ? <p className="feedback-validation" role="alert">{validation || error}</p> : null}
           </div>
-          <div className="feedback-actions"><Dialog.Close asChild><button type="button" disabled={locked}>取消</button></Dialog.Close><button type="submit" className="feedback-primary" disabled={locked}>{busy ? '提交中' : '连接'}</button></div>
+          <div className="feedback-actions"><Dialog.Close asChild><button type="button" disabled={locked}>取消</button></Dialog.Close><button ref={connectButton} type="submit" className="feedback-primary" disabled={locked}>{busy ? '连接中' : '连接'}</button></div>
         </form>
       </Dialog.Content>
     </Dialog.Portal>

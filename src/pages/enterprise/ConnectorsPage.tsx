@@ -78,7 +78,10 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
         {mailOpen ? <QQMailConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
         {githubOpen ? <GitHubConnectDialog busy={busy} error={connection.error} onConnect={connection.connect} onClose={() => setGithubOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
         {mailAssistantOpen ? <MailAssistantConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailAssistantOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
-        {databaseOpen ? <DatabaseConnectDialog busy={busy} error={connection.error} onConnect={connection.connect} onClose={() => setDatabaseOpen(false)} restoreFocus={() => (connectButton.current ?? disconnectButton.current)?.focus()} /> : null}
+        {databaseOpen ? <DatabaseConnectDialog busy={busy} progress={preparationText} error={connection.databaseConnectError} onConnect={connection.connect} onClose={() => {
+          setDatabaseOpen(false);
+          connection.clearDatabaseConnectError();
+        }} restoreFocus={() => (connectButton.current ?? disconnectButton.current)?.focus()} /> : null}
       </article>;
 }
 

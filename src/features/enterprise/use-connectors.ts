@@ -6,6 +6,7 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [databaseConnectError, setDatabaseConnectError] = useState<string>();
   const mounted = useRef(true);
   const acting = useRef(false);
   const sequence = useRef(0);
@@ -25,20 +26,21 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
     finally { if (mounted.current && request === sequence.current) setLoading(false); }
   }, [available, id]);
   useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false; }; }, [refresh]);
+  const databaseBusy = id === 'database' && busy;
   useEffect(() => {
-    if (state.status !== 'preparing' && state.status !== 'authorizing' && state.status !== 'connected') return;
-    const delay = state.status === 'preparing' ? 500 : state.status === 'authorizing' ? 1500 : 15000;
+    if (!databaseBusy && state.status !== 'preparing' && state.status !== 'authorizing' && state.status !== 'connected') return;
+    const delay = databaseBusy || state.status === 'preparing' ? 500 : state.status === 'authorizing' ? 1500 : 15000;
     let stopped = false;
     let timer: number;
     const poll = async (): Promise<void> => { await refresh(); if (!stopped) timer = window.setTimeout(() => { void poll(); }, delay); };
     timer = window.setTimeout(() => { void poll(); }, delay);
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [state.status, refresh]);
+  }, [databaseBusy, state.status, refresh]);
   const act = async (action: 'connect' | 'disconnect', credentials?: ConnectorCredentials): Promise<boolean> => {
     if (acting.current || !available) return false;
     acting.current = true;
     sequence.current++;
-    setBusy(true); setError(undefined);
+    setBusy(true); setDatabaseConnectError(undefined); setError(undefined);
     try {
       const result = await (action === 'disconnect' ? window.electronAPI.disconnectConnector(id)
         : id === 'database' && credentials && 'type' in credentials ? window.electronAPI.connectDatabase(credentials)
@@ -49,8 +51,18 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
       if (!result.success) throw new Error(result.error?.message || '操作失败，请重试');
       await refresh();
       return mounted.current;
-    } catch (cause) { await refresh(); if (mounted.current) setError(cause instanceof Error ? cause.message : '操作失败，请重试'); return false; }
+    } catch (cause) {
+      await refresh();
+      if (mounted.current) {
+        const message = cause instanceof Error ? cause.message : '操作失败，请重试';
+        if (id === 'database' && action === 'connect') setDatabaseConnectError(message);
+        else setError(message);
+      }
+      return false;
+    }
     finally { acting.current = false; if (mounted.current) setBusy(false); }
   };
-  return { state, loading, busy, available, error, refresh, connect: (credentials?: ConnectorCredentials) => act('connect', credentials), disconnect: () => act('disconnect') };
+  return { state, loading, busy, available, error, refresh,
+    databaseConnectError, clearDatabaseConnectError: () => setDatabaseConnectError(undefined),
+    connect: (credentials?: ConnectorCredentials) => act('connect', credentials), disconnect: () => act('disconnect') };
 }

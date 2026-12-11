@@ -56,7 +56,7 @@ export function createConnectorRegistry(options: {
       const asset = options.packaged ? await packagedAssets('database') : createDatabaseAssets(userDataDir, request)
       const runtime = new DatabaseWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'database'),
         new ConnectorProcessDirectories(userDataDir, 'database'), currentScope, asset?.binary)
-      return asset ? managed(runtime, asset.dependency) : runtime
+      return asset ? new ManagedConnector(runtime, asset.dependency, currentScope, { waitForConnect: true }) : runtime
     },
     'cad-toolbox': async () => {
       const { CadgenWorkspaceRuntime } = await import('../runtime/cadgen-workspace')

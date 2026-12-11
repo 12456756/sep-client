@@ -34,16 +34,13 @@ test('database connector downloads once and manages SQLite reads and writes', { 
   assert.equal(downloads, 0)
   const connect = async (readOnly: boolean) => {
     await provider.connect(scope, { type: 'sqlite', databasePath: path, readOnly })
-    for (let attempt = 0; attempt < 200; attempt++) {
-      const state = await provider.state(scope)
-      if (state.error) assert.fail(state.error)
-      if (state.status === 'connected') { assert.equal(state.readOnly, readOnly); return }
-      await new Promise(resolve => setTimeout(resolve, 100))
-    }
-    assert.fail('Database connection timed out')
+    const state = await provider.state(scope)
+    assert.equal(state.status, 'connected')
+    assert.equal(state.readOnly, readOnly)
   }
   await connect(true)
-  assert.equal((await provider.state(scope)).status, 'connected')
+  await assert.rejects(provider.connect(scope, { type: 'sqlite', databasePath: join(root, 'missing.sqlite'), readOnly: false }), /SQLite 数据库文件/)
+  assert.equal((await provider.state(scope)).readOnly, true)
   let command = (await registry.bindingFor('database', scope))!.commands![0]!
   assert.match((await command.execute(['query', 'SELECT amount FROM ledger'], root)).text, /42/)
   assert.match((await command.execute(['schema', ''], root)).text, /ledger/)
