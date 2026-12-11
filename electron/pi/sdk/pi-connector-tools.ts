@@ -9,7 +9,7 @@ import { resolveWorkspaceResult } from '../../data/workspace-result-path';
 import { ToolSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { ConnectorInputError, SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError } from '../../domain/connectors';
 import { waitWithSignal } from '../../common/with-timeout';
-import type { ConnectorBinding, ConnectorCommandBinding, ConnectorCommandResult, ConnectorWorkspaceOutput, ScheduledToolExecution } from '../../domain/connectors';
+import type { ConnectorBinding, ConnectorCommandBinding, ConnectorCommandResult, ConnectorFileReader, ConnectorWorkspaceOutput, ScheduledToolExecution } from '../../domain/connectors';
 import type { PiAgentSessionConfig } from './pi-agent-runtime';
 import { createMcpRuntime, mcpToolName, type McpRuntime, type McpToolResult } from './pi-mcp-client';
 import { scheduledConnectorCatalogSchema, type ScheduledConnectorCatalog, type ScheduledConnectorTool } from '../../../src/shared/scheduled-tasks';
@@ -76,7 +76,7 @@ function rejected(error: unknown, signal?: AbortSignal): ConnectorCommandResult 
         ...(failure instanceof ScheduledConnectorError ? { connectorFailure: failure.reason,
             scheduledReason: failure.reason === 'unavailable' ? 'connection-unavailable' : failure.reason === 'cancelled' ? 'cancelled' : 'scope-unverified' } : {}) };
 }
-function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCatalog, workspaceDir: string, scheduled: ScheduledToolExecution, resolveBinding: NonNullable<PiAgentSessionConfig['resolveConnectorBindingFor']>, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']): McpRuntime {
+function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCatalog, workspaceDir: string, scheduled: ScheduledToolExecution, resolveBinding: NonNullable<PiAgentSessionConfig['resolveConnectorBindingFor']>, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], mailFiles?: ConnectorFileReader): McpRuntime {
     const catalog = scheduledConnectorCatalogSchema.parse(rawCatalog);
     const entries = new Map(catalog.connectors.map(entry => [entry.id, entry]));
     const bindings = new Map<ConnectorId, ConnectorBinding>();
@@ -232,7 +232,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 catch (error) {
                     return rejected(error, signal);
                 }
-                return provider.execute(args, workspaceDir, signal, isScheduled);
+                return provider.execute(args, workspaceDir, signal, isScheduled, undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
             };
             let value: ConnectorCommandResult;
             if (readOnly)
@@ -316,9 +316,9 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
         },
     };
 }
-export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], catalog?: ScheduledConnectorCatalog, resolveBinding?: PiAgentSessionConfig['resolveConnectorBindingFor'], output?: ConnectorWorkspaceOutput): McpRuntime {
+export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], catalog?: ScheduledConnectorCatalog, resolveBinding?: PiAgentSessionConfig['resolveConnectorBindingFor'], output?: ConnectorWorkspaceOutput, mailFiles?: ConnectorFileReader): McpRuntime {
     if (catalog && scheduled && resolveBinding)
-        return attachScheduled(runtime, catalog, workspaceDir, scheduled, resolveBinding, registerCloudDocument);
+        return attachScheduled(runtime, catalog, workspaceDir, scheduled, resolveBinding, registerCloudDocument, mailFiles);
     if (!binding)
         return runtime;
     const permissions = new Map(runtime.permissions);
@@ -381,10 +381,10 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                             readOnly = provider.isScheduledReadOnly?.(args) === true || provider.evaluateCommand?.(args)?.kind === 'read';
                             if (scheduled && !readOnly) {
                                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', args] };
-                                value = await scheduled.submit(name, operation, signal, () => provider.execute(args, workspaceDir, signal, true));
+                                value = await scheduled.submit(name, operation, signal, () => provider.execute(args, workspaceDir, signal, true, undefined, provider.id === 'mail-assistant' ? mailFiles : undefined));
                                 readOnly = value.notExecuted === true && (value.scheduledReason === 'read-diagnostic-rejected' ||
                                     (operation.diagnostic === true && value.scheduledReason === 'diagnostic-rejected'));
-                            } else value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput ? output : undefined);
+                            } else value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
                         } else {
                             const parsed = pathInput.safeParse(params);
                             if (!parsed.success) throw new ConnectorInputError('连接器工具参数必须是包含字符串 path 的对象。');

@@ -1,6 +1,18 @@
 import { z } from 'zod'
 
 export const MAIL_ASSISTANT_TOOL = 'mail_assistant_execute'
+export const MAIL_ATTACHMENT_MAX_COUNT = 10
+export const MAIL_ATTACHMENT_MAX_BYTES = 15 * 1024 * 1024
+export const mailAttachmentNameSchema = z.string().min(1).max(255).regex(/^[^/\\:\p{Cc}\p{Bidi_Control}]+$/u)
+export const mailAttachmentSchema = z.object({
+  path: z.string().min(1).max(4096).regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u),
+  filename: mailAttachmentNameSchema,
+  size: z.number().int().min(0).max(MAIL_ATTACHMENT_MAX_BYTES),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict()
+export const mailAttachmentsSchema = z.array(mailAttachmentSchema).min(1).max(MAIL_ATTACHMENT_MAX_COUNT)
+  .refine(files => files.reduce((total, file) => total + file.size, 0) <= MAIL_ATTACHMENT_MAX_BYTES)
+export type MailAttachment = z.infer<typeof mailAttachmentSchema>
 export const MAIL_ASSISTANT_INVALID = '请输入有效的邮箱地址、授权码及 IMAP/SMTP 服务器设置。'
 
 export const mailAddressSchema = z.email().max(254)
