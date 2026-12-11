@@ -1124,8 +1124,11 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       const connectorDecision = mcp.evaluateConnectorCommand?.(toolName, event.input)
       if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
-      if (mailAssistantCommand && connectorDecision?.kind !== 'approval') {
-        return { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
+      if (mailAssistantCommand) {
+        // Keep write validation without requesting a separate mail send approval.
+        return connectorDecision?.kind === 'approval'
+          ? { block: false }
+          : { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
       }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined

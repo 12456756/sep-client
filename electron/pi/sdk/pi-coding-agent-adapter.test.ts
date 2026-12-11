@@ -5,6 +5,7 @@ import { Module } from 'node:module'
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { PiCodingAgentAdapter, normalizeEvent, normalizeGatewayPayload, sessionToolOptions, classifyToolFailure, buildGatewayRequestLogFields, buildGatewayThinkingLogFields } from './pi-coding-agent-adapter'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
@@ -22,6 +23,9 @@ import { BROWSER_EXTRACT, BROWSER_SAVE_ASSETS, BROWSER_SCROLL } from './pi-brows
 import { createPlaywrightMcpServer, isRoutineBrowserCall, PLAYWRIGHT_GUIDELINES, PLAYWRIGHT_HANDOFF_GUIDELINES, PLAYWRIGHT_TOOL_SNIPPETS } from './pi-playwright-mcp'
 import { evaluateDingTalkCommand } from '../../runtime/dingtalk-command'
 import { ToolApprovals } from '../../runtime/run-approvals'
+import { MailAssistantWorkspaceRuntime } from '../../runtime/mail-assistant-workspace'
+import { MailError } from '../../runtime/mail-assistant-api'
+import type { MailAttachment } from '../../../src/shared/mail-assistant'
 import type { ModelTraceEntry } from '../../domain/model-trace'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { CAD_BUILD_TOOL_NAME } from '../../../src/shared/tool-approval'
@@ -1127,31 +1131,60 @@ it('exposes multiple connected tools and their descriptions alongside a fixed di
   assert.deepEqual(approvals, ['feishu_execute'])
 })
 
-for (const preset of ['workspace-edit', 'full-local'] as const) {
-  it(`keeps mail assistant consent and validates arguments in ${preset}`, async () => {
+for (const [preset, approvalMode] of [
+  ['workspace-edit', 'confirm-each'], ['workspace-edit', 'auto-approve'],
+  ['full-local', 'confirm-each'], ['full-local', 'auto-approve'],
+] as const) {
+  it(`sends mail directly while enforcing validation and file permissions in ${preset}/${approvalMode}`, async t => {
     const toolName = 'mail_assistant_execute'
-    const executed: string[] = [], approvalBodies: string[] = []
-    const broker = new ToolApprovals({ onRequest: request => {
-      assert.equal(request.summary?.kind, 'mail-send')
-      assert.deepEqual(request.input, {})
-      const body = request.summary.body
-      approvalBodies.push(body)
-      broker.respond({ requestId: request.requestId, approved: body === 'approved message' })
-    } })
-    const { bodies } = await mediaSession({ toolPolicy: { ...readOnlyPolicy, preset },
-      connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'mail-assistant', name: '邮件助手',
-        instructions: { reference: 'reference', schema: 'schema', execute: 'execute' }, reference: async () => '',
-        schema: async () => ({ text: '', isError: false }),
-        evaluateCommand: args => args[0] === 'message' && args[1] === 'list' ? { kind: 'read' }
-          : args[0] === 'message' && args[1] === 'send' && args[2] ? { kind: 'approval',
-            summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: args[2] } } : undefined,
-        execute: async args => { executed.push(args[2] ?? args[1]); return { text: 'fixture', isError: false } },
-      }] }, authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
-    }, [['message', 'list'], ['message', 'invalid'], ['message', 'send', 'denied message'], ['message', 'send', 'approved message']]
-      .map(args => ({ name: toolName, input: { args } })))
-    assert.deepEqual(executed, ['list', 'approved message'])
-    assert.deepEqual(approvalBodies, ['denied message', 'approved message'])
-    assert.match(String(bodies[2]?.messages.filter(message => message.role === 'tool').at(-1)?.content), /邮件助手参数未通过校验/)
+    const executed: string[] = []
+    let approvals = 0, record: unknown
+    const owner = { enterpriseId: 'mail-enterprise', memberId: 'mail-member' }
+    const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+      store: { read: async () => record, write: async (_scope, value) => { record = value } },
+      api: { verify: async () => {}, execute: async (_account, request, _signal, attachments) => {
+        if (request.method === 'message.send' || request.method === 'message.reply') {
+          executed.push(request.data.text)
+          if (request.data.text === 'uncertain message') throw new MailError('uncertain', 'timeout')
+          if (request.data.attachments) assert.equal(attachments?.[0].content.toString(), 'report content')
+        } else executed.push(request.method)
+        return { status: 'submitted', message_id: '<sent@example.com>', accepted: ['recipient@example.com'], rejected: [] }
+      } },
+    })
+    t.after(() => runtime.cancel())
+    await runtime.connect(owner, { email: 'me@163.com', authorizationCode: 'fixture-code' })
+    let file: MailAttachment, deniedFile: MailAttachment
+    const base = { to: ['recipient@example.com'], subject: 'Report', text: 'direct send' }
+    const { bodies } = await mediaSession({ toolPolicy: { ...readOnlyPolicy, preset, approvalMode,
+      fileAccess: preset === 'full-local' ? undefined : 'workspace', deniedPaths: ['private'] },
+      connectorBinding: await runtime.binding(owner), authorizeTool: async () => { approvals++; return false },
+    }, step => {
+      const commands: [string, unknown][] = [
+        ['message.list', {}], ['message.invalid', {}], ['message.send', base],
+        ['message.reply', { to: base.to, text: 'direct reply', uid: 1, uid_validity: '7' }],
+        ['attachment.inspect', { path: file.path }],
+        ['message.send', { ...base, text: 'send attachment', attachments: [file] }],
+        ['message.send', { ...base, text: 'denied attachment', attachments: [deniedFile] }],
+        ['message.send', { ...base, text: 'uncertain message' }], ['message.send', { ...base, text: 'uncertain message' }],
+        ['message.send', { ...base, attachments: [{ ...file, sha256: undefined }] }],
+      ]
+      const command = commands[step - 1]
+      return command ? { name: toolName, input: { args: [...command[0].split('.'), '--json', JSON.stringify(command[1])] } } : undefined
+    }, undefined, async root => {
+      await writeFile(join(root, 'report.txt'), 'report content')
+      await mkdir(join(root, 'private'))
+      await writeFile(join(root, 'private', 'report.txt'), 'report content')
+      file = { path: join(root, 'report.txt'), filename: 'report.txt', size: Buffer.byteLength('report content'),
+        sha256: createHash('sha256').update('report content').digest('hex') }
+      deniedFile = { ...file, path: join(root, 'private', 'report.txt') }
+    })
+    assert.equal(approvals, 0)
+    assert.deepEqual(executed, ['message.list', 'direct send', 'direct reply', 'send attachment', 'uncertain message'])
+    const results = JSON.stringify(bodies.at(-1)?.messages.filter(message => message.role === 'tool'))
+    assert.match(results, /邮件助手参数未通过校验/)
+    assert.match(results, /附件不可读取/)
+    assert.match(results, /邮件提交结果尚未确认/)
+    assert.match(results, /report.txt/)
   })
 }
 
