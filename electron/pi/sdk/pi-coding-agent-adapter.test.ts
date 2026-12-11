@@ -1155,6 +1155,33 @@ for (const preset of ['workspace-edit', 'full-local'] as const) {
   })
 }
 
+it('permits database reads and requires approval for every write under full-local permissions', async () => {
+  const query = 'SELECT amount FROM ledger'
+  const denied = 'DELETE FROM ledger'
+  const approved = 'INSERT INTO ledger VALUES (42)'
+  const executed: string[] = []
+  const approvals: string[] = []
+  await mediaSession({
+    toolPolicy: { ...readOnlyPolicy, preset: 'full-local' },
+    connectorBinding: { revision: 'test', servers: [], fetch, commands: [{
+      id: 'database', name: '数据库',
+      instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      evaluateCommand: ([operation, statement]) => operation === 'query' ? { kind: 'read' }
+        : operation === 'execute' && statement ? { kind: 'approval', summary: { kind: 'database-write', database: 'SQLite', statement } } : undefined,
+      execute: async ([, statement]) => { executed.push(statement!); return { text: 'fixture', isError: false } },
+    }] },
+    authorizeTool: async request => {
+      assert.equal(request.summary?.kind, 'database-write')
+      approvals.push(request.summary.statement)
+      return request.summary.statement === approved
+    },
+  }, [['query', query], ['execute', denied], ['execute', approved], ['execute', approved]]
+    .map(args => ({ name: 'database_execute', input: { args } })))
+  assert.deepEqual(executed, [query, approved, approved])
+  assert.deepEqual(approvals, [denied, approved, approved])
+})
+
 it('executes DingTalk messages and other connected business commands without prompting', async () => {
   const toolName = 'dingtalk_execute', body = '明天  9:00 开会。\n请带上材料。'
   const lookup = ['aisearch', 'person', '--query', '张三', '--dimension', 'name']

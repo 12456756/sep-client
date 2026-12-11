@@ -6,6 +6,7 @@ const connectors: Record<ConnectorId, string> = {
   dingtalk: '钉钉|DingTalk', feishu: '飞书|Feishu|Lark', wecom: '企业微信|WeCom', douyin: '抖音|Douyin',
   tmeet: '腾讯会议|Tencent Meeting', qqmail: 'QQ邮箱|QQ 邮箱|QQMail', 'mail-assistant': '邮件助手|Mail Assistant',
   kdocs: '金山文档|KDocs', github: 'GitHub', 'cad-toolbox': 'CAD 建模工具箱|CAD Toolbox',
+  database: '数据库|PostgreSQL|TimescaleDB|MySQL|MariaDB|SQLite|Oracle',
 }
 
 export function missingScheduledConnectors(goal: string, plan: ScheduledWorkPlan, catalog?: ScheduledConnectorCatalog): ConnectorId[] {

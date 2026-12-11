@@ -12,7 +12,7 @@ const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).d
 export class ConnectorAssetStore {
   readonly directory: string
   constructor(userDataDir: string, readonly component: Omit<ConnectorDependency, 'id'> & { id: ConnectorDependency['id'] | 'douyin' },
-    private readonly selectOnly = false) {
+    private readonly selectOnly = false, private readonly rawBinary = false) {
     this.directory = join(userDataDir, 'connector-runtime', component.id, component.sha256)
   }
   path(name: string): string {
@@ -41,7 +41,7 @@ export class ConnectorAssetStore {
     // Only the manifest's flat regular files are materialized, with bounded expansion.
     const expected = new Map(this.component.files.map(file => [file.name, file]))
     const seen = new Set<string>()
-    const contents = unzipSync(archive, { filter: entry => {
+    const contents = this.rawBinary ? { [this.component.binary]: archive } : unzipSync(archive, { filter: entry => {
       const file = expected.get(entry.name)
       if (!file && this.selectOnly) return false
       if (!file || seen.has(entry.name) || entry.originalSize !== file.bytes) throw new Error('Unexpected connector archive entry')

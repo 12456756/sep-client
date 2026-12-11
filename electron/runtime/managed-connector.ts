@@ -1,4 +1,4 @@
-import type { ConnectorState, QQMailCredentials } from '../../src/shared/connectors'
+import type { ConnectorCredentials, ConnectorState } from '../../src/shared/connectors'
 import type { TaskOwnerScope } from '../data/scope-path'
 import type { ConnectorDependencyPort, DependencyProgress } from '../domain/connector-dependencies'
 import type { ConnectorBinding, ConnectorRuntimePort, LocalConnectorAuthorization } from '../domain/connectors'
@@ -22,7 +22,7 @@ export class ManagedConnector implements ConnectorRuntimePort {
     if (attempt.error) return { ...state, status: state.status === 'connected' ? 'connected' : 'error', error: attempt.error }
     return attempt.preparing ? { ...state, status: 'preparing', dependency: attempt.progress } : state
   }
-  async connect(scope: TaskOwnerScope, credentials?: QQMailCredentials): Promise<void> {
+  async connect(scope: TaskOwnerScope, credentials?: ConnectorCredentials): Promise<void> {
     if (!this.current(scope)) throw new Error('Connector account changed')
     const owner = key(scope)
     if (this.attempts.has(owner) && !this.attempts.get(owner)?.error) return

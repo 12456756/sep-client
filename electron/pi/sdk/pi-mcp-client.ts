@@ -226,7 +226,7 @@ export async function probeMcpServer(config: McpServerConfig, workspaceDir: stri
 }
 
 export async function createMcpRuntime(servers: readonly McpServerConfig[], workspaceDir: string, fetches?: ReadonlyMap<string, typeof fetch>, localConnections?: ReadonlyMap<string, LocalMcpConnection>,
-  preparation?: { signal: AbortSignal; directory?: ReadonlyMap<string, Tool[]> }): Promise<McpRuntime> {
+  preparation?: { signal: AbortSignal; directory?: ReadonlyMap<string, Tool[]>; expectedVersion?: string }): Promise<McpRuntime> {
   const configs = parseMcpServers(servers)
   const connections: Connection[] = []
   const tools: McpRuntime['tools'] = []
@@ -254,6 +254,9 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
       const timeout = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
       await withTimeout(connection.client.connect(connection.transport, { timeout, signal: preparation?.signal }), timeout, 'MCP connect')
       preparation?.signal.throwIfAborted()
+      if (preparation?.expectedVersion && connection.client.getServerVersion()?.version !== preparation.expectedVersion) {
+        throw new Error('Unexpected MCP server version.')
+      }
       const discovered = preparation?.directory ? preparation.directory.get(config.name) ?? [] : await discover(connection, preparation?.signal)
       const missing = config.enabledTools.filter(name => !discovered.some(tool => tool.name === name))
       if (missing.length) throw new Error(`MCP ${config.name}: configured tools missing: ${missing.join(', ')}`)
@@ -266,7 +269,7 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
     }
     return { tools, permissions, dispose }
   } catch (error) {
-    if (preparation?.signal.aborted) void dispose()
+    if (preparation?.signal.aborted && !preparation.expectedVersion) void dispose()
     else await dispose()
     const message = configs.reduce((text, config) => safeText(text, config), String(error))
     throw new Error(`MCP initialization failed: ${message}`)
