@@ -1161,6 +1161,11 @@ it('permits database reads and requires approval for every write under full-loca
   const approved = 'INSERT INTO ledger VALUES (42)'
   const executed: string[] = []
   const approvals: string[] = []
+  const broker = new ToolApprovals({ onRequest: request => {
+    assert.equal(request.summary?.kind, 'database-write')
+    approvals.push(request.summary.statement)
+    broker.respond({ requestId: request.requestId, approved: request.summary.statement === approved })
+  } })
   await mediaSession({
     toolPolicy: { ...readOnlyPolicy, preset: 'full-local' },
     connectorBinding: { revision: 'test', servers: [], fetch, commands: [{
@@ -1171,11 +1176,7 @@ it('permits database reads and requires approval for every write under full-loca
         : operation === 'execute' && statement ? { kind: 'approval', summary: { kind: 'database-write', database: 'SQLite', statement } } : undefined,
       execute: async ([, statement]) => { executed.push(statement!); return { text: 'fixture', isError: false } },
     }] },
-    authorizeTool: async request => {
-      assert.equal(request.summary?.kind, 'database-write')
-      approvals.push(request.summary.statement)
-      return request.summary.statement === approved
-    },
+    authorizeTool: (request, detection) => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }, detection),
   }, [['query', query], ['execute', denied], ['execute', approved], ['execute', approved]]
     .map(args => ({ name: 'database_execute', input: { args } })))
   assert.deepEqual(executed, [query, approved, approved])

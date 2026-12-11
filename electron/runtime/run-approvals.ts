@@ -35,6 +35,7 @@ function canExecuteDirectly(input: ApprovalInput): boolean {
   // Validated mailbox reads bypass this gate in the SDK adapter; sends and replies require consent.
   if (input.toolName === MAIL_ASSISTANT_TOOL) return false
   if (input.toolName === CAD_BUILD_TOOL_NAME) return false
+  if (input.toolName === 'database_execute') return false
   if (input.summary?.kind === 'browser-snapshot' && input.summary.savesFile) return false
   if (input.summary?.kind === 'browser-navigate' && !input.summary.origin) return false
   if (input.toolName === 'dingtalk_execute' && input.summary?.kind !== 'dingtalk-message') {
