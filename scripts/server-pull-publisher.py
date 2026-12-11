@@ -116,13 +116,17 @@ def validate_plan(plan, request):
     artifacts = plan.get('artifacts', [])
     require(len(artifacts) == 10 and {item['name'] for item in artifacts} == expected, 'incomplete installer set')
     connectors = plan.get('connectorArtifacts', [])
-    require(len(connectors) == 9, 'incomplete connector set')
+    require(len(connectors) in (9, 12), 'incomplete connector set')
+    component_ids = {'dingtalk', 'feishu', 'wecom'}
+    if len(connectors) == 12:
+        component_ids.add('database')
+    expected_targets = {(component, platform) for component in component_ids for platform in ('win32-x64', 'darwin-x64', 'darwin-arm64')}
     targets = set()
     for item in connectors:
-        match = re.fullmatch(r'(dingtalk|feishu|wecom)-\d+\.\d+\.\d+-(win32-x64|darwin-x64|darwin-arm64)-([a-f0-9]{64})\.zip', item['name'])
+        match = re.fullmatch(r'(dingtalk|feishu|wecom|database)-\d+\.\d+\.\d+-(win32-x64|darwin-x64|darwin-arm64)-([a-f0-9]{64})\.zip', item['name'])
         require(match is not None and match[3] == item['sha256'], 'invalid connector name')
         targets.add((match[1], match[2]))
-    require(len(targets) == 9, 'duplicate connector target')
+    require(targets == expected_targets, 'incomplete or duplicate connector target')
     manifests = plan.get('manifests', [])
     require(len(manifests) == 3 and {item['name'] for item in manifests} == set(POINTERS), 'incomplete manifest set')
     records = {'server-pull-plan.json': None}

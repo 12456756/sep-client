@@ -16,13 +16,18 @@ export async function connectorArtifactPlan(source, { required = false } = {}) {
     throw error
   }
   const artifacts = []
+  let hasDatabase
   for (const target of targets) {
     const manifestPath = join(root, `${target}.json`)
     const metadata = await lstat(manifestPath)
     if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 65536) throw new Error('Unsafe connector manifest')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-    if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.components) || manifest.components.length !== 3) throw new Error('Invalid connector manifest')
-    for (const id of ids) {
+    if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.components)) throw new Error('Invalid connector manifest')
+    const includesDatabase = manifest.components.some(item => item.id === 'database')
+    hasDatabase ??= includesDatabase
+    const expectedIds = includesDatabase ? [...ids, 'database'] : ids
+    if (includesDatabase !== hasDatabase || manifest.components.length !== expectedIds.length) throw new Error('Invalid connector manifest')
+    for (const id of expectedIds) {
       const component = manifest.components.find(item => item.id === id)
       if (!component || `${component.platform}-${component.arch}` !== target || !/^\d+\.\d+\.\d+$/.test(component.version) || !/^[a-f0-9]{64}$/.test(component.sha256) || !Number.isSafeInteger(component.bytes) || component.bytes < 1 || component.bytes > 128 * 1024 * 1024) throw new Error('Invalid connector component')
       const name = `${id}-${component.version}-${target}-${component.sha256}.zip`

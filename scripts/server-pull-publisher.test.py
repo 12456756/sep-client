@@ -41,7 +41,7 @@ class PublisherTests(unittest.TestCase):
                     artifacts.append(dict(name=filename, size=len(data), sha256=hashlib.sha256(data).hexdigest(), destination='1.2.3/' + filename, url=p.FEED + '1.2.3/' + filename))
                 downloads.append(dict(url='1.2.3/' + name, size=len(name), sha512=base64.b64encode(hashlib.sha512(name.encode()).digest()).decode()))
         for platform in ['win32-x64', 'darwin-x64', 'darwin-arm64']:
-            for component in ['dingtalk', 'feishu', 'wecom']:
+            for component in ['dingtalk', 'feishu', 'wecom', 'database']:
                 data = f'{component}-{platform}'.encode()
                 digest = hashlib.sha256(data).hexdigest()
                 name = f'{component}-1.0.0-{platform}-{digest}.zip'
@@ -255,7 +255,7 @@ class PublisherTests(unittest.TestCase):
                 self.headers = {'Content-Length': str(size)}
         with patch.object(p, 'open_public', side_effect=lambda url, method: Response(sizes[url])) as fetch:
             p.precheck_public(self.plan)
-        self.assertEqual(fetch.call_count, 14)
+        self.assertEqual(fetch.call_count, 17)
         with patch.object(p, 'open_public', return_value=Response(1)):
             with self.assertRaises(p.ReleaseError):
                 p.precheck_public(self.plan)
