@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAIL_ASSISTANT_TOOL, mailAddressSchema } from './mail-assistant'
+import { MAIL_ASSISTANT_TOOL, MAIL_ATTACHMENT_MAX_BYTES, MAIL_ATTACHMENT_MAX_COUNT, mailAddressSchema, mailAttachmentNameSchema } from './mail-assistant'
 import type { TaskExecutionEvent, ToolAuthorizationRequest } from './types'
 import { ORIGINAL_DOCUMENT_REPLACE_TOOL } from './python-tool'
 
@@ -51,6 +51,7 @@ export const toolApprovalSummarySchema = z.discriminatedUnion('kind', [
     body: z.string().min(1).max(64000) }).strict(),
   z.object({ kind: z.literal('mail-send'), from: mailAddressSchema, to: z.array(mailAddressSchema).min(1).max(20),
     cc: z.array(mailAddressSchema).max(20).optional(), subject: z.string().max(300).optional(),
+    attachments: z.array(z.object({ filename: mailAttachmentNameSchema, size: z.number().int().min(0).max(MAIL_ATTACHMENT_MAX_BYTES) }).strict()).min(1).max(MAIL_ATTACHMENT_MAX_COUNT).optional(),
     body: z.string().min(1).max(64000) }).strict(),
 ])
 export type ToolApprovalSummary = z.infer<typeof toolApprovalSummarySchema>
@@ -91,7 +92,8 @@ export function toolApprovalSummaryMessage(request: Pick<ToolAuthorizationReques
       if (toolName === MAIL_ASSISTANT_TOOL) {
         const cc = summary.cc?.length ? `\n抄送：${summary.cc.join('、')}` : ''
         const subject = summary.subject === undefined ? '' : `\n主题：${summary.subject}`
-        return `${summary.subject === undefined ? '回复邮件？' : '发送邮件？'}\n发件人：${summary.from}\n收件人：${summary.to.join('、')}${cc}${subject}\n\n正文：\n${summary.body}`
+        const attachments = summary.attachments?.length ? `\n附件（${summary.attachments.length} 个）：\n${summary.attachments.map(file => `「${file.filename}」（${file.size} 字节）`).join('\n')}` : ''
+        return `${summary.subject === undefined ? '回复邮件？' : '发送邮件？'}\n发件人：${summary.from}\n收件人：${summary.to.join('、')}${cc}${subject}${attachments}\n\n正文：\n${summary.body}`
       }
       break
   }

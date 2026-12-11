@@ -58,7 +58,11 @@ export interface ConnectorCommandBinding {
   evaluateCommand?(args: string[]): ConnectorCommandDecision | undefined
   isScheduledReadOnly?(args: string[]): boolean
   scheduledOperation?(args: string[]): ScheduledExternalOperation | undefined
-  execute(args: string[], workspaceDir: string, signal?: AbortSignal, scheduled?: true, output?: ConnectorWorkspaceOutput): Promise<ConnectorCommandResult>
+  execute(args: string[], workspaceDir: string, signal?: AbortSignal, scheduled?: true, output?: ConnectorWorkspaceOutput, files?: ConnectorFileReader): Promise<ConnectorCommandResult>
+}
+/** Host-bound file access; a connector never grants itself local read permissions. */
+export interface ConnectorFileReader {
+  read(path: string, maxBytes: number, signal: AbortSignal): Promise<{ path: string; bytes: Buffer }>
 }
 export interface ConnectorWorkspaceOutput {
   publish(filename: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>

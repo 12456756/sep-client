@@ -27,6 +27,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { attachConnectorTools, connectorWorkspaceOutput, scheduledConnectorOperationKey } from './pi-connector-tools'
+import { mailAssistantFileReader } from '../../runtime/mail-assistant-files'
 import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 import { z } from 'zod'
@@ -1645,7 +1646,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       config.scheduledTools, publicReadConversationKey)
     const discoveredMcp = attachConnectorTools(hostMcp,
       connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
-      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor, connectorWorkspaceOutput(config))
+      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor, connectorWorkspaceOutput(config),
+      mailAssistantFileReader(config.workspaceDir, config.toolPolicy, () => { config.assertToolCurrent?.(); config.isolatedWorkspace?.assertCurrent() }))
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
       catch (error) { await discoveredMcp.dispose(); throw error }
