@@ -97,7 +97,12 @@ export async function runCadgenPython(job: CadgenJob, signal: AbortSignal, uvx: 
       throw new ConnectorInputError('无法启动 uvx CAD 环境。请重新连接 CAD 建模工具箱。')
     })
     signal.throwIfAborted()
-    if (result.status === 'timed-out') throw new ConnectorInputError('CAD 脚本运行超过两分钟。')
+    if (result.status === 'timed-out') {
+      const hint = job.formats.includes('pdf')
+        ? '如果耗时出现在复杂实体的工程图投影，可将 STEP 与 PDF 分开执行。已有 STEP 时，仅重试 PDF；常规螺纹工程图可投影保留外形和孔位的简化几何，并补全螺纹及尺寸标注。'
+        : ''
+      throw new ConnectorInputError('CAD 脚本运行超过两分钟。' + hint)
+    }
     if (result.exitCode !== 0) {
       const detail = (result.stderr.trim() || result.stdout.trim()).slice(-1800)
       throw new ConnectorInputError(detail ? `CAD 脚本执行失败。\n${detail}` : 'CAD 脚本执行失败。')
