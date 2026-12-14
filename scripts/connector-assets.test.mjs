@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { unzipSync } from 'fflate'
 import { createConnectorBundle } from './connector-assets.mjs'
 import { connectorArtifactPlan } from './verify-connector-assets.mjs'
+import { createCadgenBundle } from './cadgen-assets.mjs'
 
 test('connector bundles preserve licenses, publish all targets and detect corruption', async t => {
   const root = await mkdtemp(join(process.env.CSEP_TEST_TEMP ?? tmpdir(), 'connector-bundles-'))
@@ -20,14 +21,14 @@ test('connector bundles preserve licenses, publish all targets and detect corrup
   let first
   for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const components = []
-    for (const id of ['dingtalk', 'feishu', 'wecom']) {
+    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox']) {
       const component = await createConnectorBundle({ id, version: '1.0.0', binary: 'tool' }, input, output, platform, arch)
       components.push(component)
       first ??= component
     }
     await writeFile(join(output, `${platform}-${arch}.json`), JSON.stringify({ schemaVersion: 1, components }))
   }
-  assert.equal((await connectorArtifactPlan(root, { required: true })).length, 9)
+  assert.equal((await connectorArtifactPlan(root, { required: true })).length, 12)
   const zip = unzipSync(await readFile(join(output, first.archive)))
   assert.equal(Buffer.from(zip.LICENSE).toString(), 'fixture notice')
   await writeFile(join(output, first.archive), 'tampered')
@@ -50,4 +51,31 @@ test('packaging excludes CLI payloads and the trusted manifest is produced befor
   const hook = await readFile(new URL('./speech-after-pack.cjs', import.meta.url), 'utf8')
   assert.match(hook, /afterConnectorPack/)
   assert.doesNotMatch(hook, /afterDingTalkPack|afterFeishuPack|afterWecomPack/)
+})
+
+test('CAD bundle includes Python and wheels and signs native wheel entries with an updated RECORD', async t => {
+  const { zipSync, strToU8 } = await import('fflate')
+  const root = await mkdtemp(join(process.env.CSEP_TEST_TEMP ?? tmpdir(), 'cadgen-bundle-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const input = join(root, 'runtime')
+  await mkdir(join(input, 'python'), { recursive: true })
+  await mkdir(join(input, 'python/__pycache__'))
+  await mkdir(join(input, 'wheels'))
+  await writeFile(join(input, 'uvx.exe'), 'uv launcher')
+  await writeFile(join(input, 'LICENSE'), 'license')
+  await writeFile(join(input, 'python/python.exe'), 'python')
+  await writeFile(join(input, 'python/__pycache__/module.pyc'), 'build-host bytecode')
+  const wheel = 'test-1.0.0-cp313-win_amd64.whl'
+  await writeFile(join(input, 'wheels', wheel), zipSync({
+    'native.pyd': strToU8('MZnative'), 'test.dist-info/RECORD': strToU8('native.pyd,,\n'),
+  }))
+  const component = await createCadgenBundle(input, join(root, 'output'), 'win32', 'x64', async path => {
+    await writeFile(path, Buffer.concat([await readFile(path), Buffer.from('-signed')]))
+  })
+  const files = unzipSync(await readFile(join(root, 'output', component.archive)))
+  const signedWheel = unzipSync(files['wheels/' + wheel])
+  assert.equal(Buffer.from(signedWheel['native.pyd']).toString(), 'MZnative-signed')
+  assert.match(Buffer.from(signedWheel['test.dist-info/RECORD']).toString(), /native.pyd,sha256=.+,15/)
+  assert.ok(component.files.some(file => file.name === 'python/python.exe' && file.executable))
+  assert.ok(component.files.every(file => !file.name.includes('__pycache__')))
 })

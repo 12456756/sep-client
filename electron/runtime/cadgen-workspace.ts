@@ -46,7 +46,7 @@ function server(executable: string): ConnectorStdioServer {
     name: 'cadgen',
     transport: { type: 'stdio', command: executable, cwd: tmpdir(),
       args: [...cadgenUvArgs, 'cadgen', 'mcp'],
-      env: { ...cadgenEnvironment(), CADGEN_MCP_PRESENTATION: 'text' } },
+      env: { ...cadgenEnvironment(executable), CADGEN_MCP_PRESENTATION: 'text' } },
     enabledTools: ['cad_show'], timeoutMs: probeTimeoutMs,
   }
 }

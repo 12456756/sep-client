@@ -84,7 +84,7 @@ export async function runCadgenPython(job: CadgenJob, signal: AbortSignal, uvx: 
   const cwd = await mkdtemp(join(await realpath(tmpdir()), 'csep-cadgen-'))
   try {
     await writeFile(join(cwd, 'source.py'), job.code, { flag: 'wx', signal })
-    const env = { ...cadgenEnvironment(), TEMP: cwd, TMP: cwd, TMPDIR: cwd }
+    const env = { ...cadgenEnvironment(uvx), TEMP: cwd, TMP: cwd, TMPDIR: cwd }
     const bootstrap = (process.platform === 'win32' ? windowsBootstrap : '') + (job.formats.includes('pdf') ? drawingBootstrap : '')
     const script = bootstrap ? ['-c', bootstrap + runSource] : ['source.py']
     const result = await runPythonProcess(uvx, [...cadgenUvArgs, 'python', '-I', '-B', '-X', 'utf8', ...script],

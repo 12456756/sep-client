@@ -116,3 +116,22 @@ test('pinned wheel entries install as flat files and reject altered executable b
   await writeFile(store.path('uvx.exe'), 'altered')
   assert.equal(await store.ready(), false)
 })
+
+test('CAD runtime downloads only from the company component origin and installs nested Python files', async t => {
+  const { root, component } = await fixture(t)
+  const contents = { 'uvx.exe': strToU8('uv launcher'), LICENSE: strToU8('license'),
+    'python/python.exe': strToU8('python'), 'wheels/cadgen.whl': strToU8('wheel') }
+  const archive = zipSync(contents)
+  const store = new ConnectorAssetStore(root, { ...component, id: 'cad-toolbox', binary: 'uvx.exe',
+    archive: 'cad-runtime.zip', bytes: archive.length, sha256: sha256(archive),
+    files: Object.entries(contents).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha256(bytes) })),
+  })
+  const dependency = new ConnectorDependencies(store, async (url, init) => {
+    assert.equal(new URL(String(url)).origin, 'https://sep.longdaoec.com')
+    assert.equal(init?.redirect, 'error')
+    return new Response(archive)
+  })
+  await dependency.ensure(new AbortController().signal, () => {})
+  assert.equal(await store.ready(), true)
+  assert.equal(await readFile(store.path('python/python.exe'), 'utf8'), 'python')
+})

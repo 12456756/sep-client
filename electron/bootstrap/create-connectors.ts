@@ -35,7 +35,7 @@ export function createConnectorRegistry(options: {
     }
     const manifestPath = join(options.resourcesPath, 'connector-dependencies.json')
     const metadata = await lstat(manifestPath)
-    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 65536) throw new Error('Invalid connector dependency manifest')
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 8 * 1024 * 1024) throw new Error('Invalid connector dependency manifest')
     const manifest = connectorDependenciesSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')))
     const component = manifest.components.find(item => item.id === id && item.platform === process.platform && item.arch === process.arch)
     if (!component) throw new Error('Connector component unavailable for this platform')
@@ -60,7 +60,6 @@ export function createConnectorRegistry(options: {
       }))
       return managed(runtime, { ensure: async (signal, progress) => {
         signal.throwIfAborted()
-        if (await executable()) return
         if (!asset) throw new Error('CAD components unavailable for this platform')
         await asset.dependency.ensure(signal, progress)
       } })

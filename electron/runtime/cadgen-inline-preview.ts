@@ -53,7 +53,7 @@ export async function openCadgenInlinePreview(file: OpenResultFile, signal: Abor
   const name = file.name && isStepFile(file.name) && /^[^\\/:*?"<>|\0]{1,180}$/.test(file.name) && basename(file.name) === file.name ? file.name : 'model.step'
   const path = join(folder, name)
   const transport = new StdioClientTransport({ command: executable, args: [...cadgenUvArgs, 'cadgen', 'mcp'], cwd: folder,
-    env: { ...cadgenEnvironment(), CADGEN_MCP_PRESENTATION: 'inline', PYTHONUTF8: '1' },
+    env: { ...cadgenEnvironment(executable), CADGEN_MCP_PRESENTATION: 'inline', PYTHONUTF8: '1' },
     stderr: 'pipe', maxBufferSize: 10 * 1024 * 1024 })
   transport.stderr?.on('data', () => {})
   const client = new Client({ name: 'csep-cad-preview', version: '1.0.0' })
