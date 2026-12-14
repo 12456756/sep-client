@@ -6,10 +6,12 @@ import { ConnectorInputError } from '../domain/connectors'
 
 const key = (scope: TaskOwnerScope): string => JSON.stringify([scope.enterpriseId, scope.memberId])
 interface Attempt { controller: AbortController; done: Promise<void>; preparing: boolean; progress?: DependencyProgress; error?: string }
+interface Preparation { consumers: number; progress?: DependencyProgress }
 
 /** Account state and tool discovery never prepare executable dependencies. */
 export class ManagedConnector implements ConnectorRuntimePort {
   private readonly attempts = new Map<string, Attempt>()
+  private readonly preparations = new Map<string, Preparation>()
   private lifetime = new AbortController()
   private readonly leases = new Map<string, AbortController>()
   constructor(private readonly runtime: ConnectorRuntimePort, private readonly dependency: ConnectorDependencyPort,
@@ -18,9 +20,11 @@ export class ManagedConnector implements ConnectorRuntimePort {
   async state(scope: TaskOwnerScope): Promise<ConnectorState> {
     const state = await this.runtime.state(scope)
     const attempt = this.attempts.get(key(scope))
-    if (!attempt || !this.current(scope)) return state
-    if (attempt.error) return { ...state, status: state.status === 'connected' ? 'connected' : 'error', error: attempt.error }
-    return attempt.preparing ? { ...state, status: 'preparing', dependency: attempt.progress } : state
+    if (!this.current(scope)) return state
+    if (attempt?.error) return { ...state, status: state.status === 'connected' ? 'connected' : 'error', error: attempt.error }
+    if (attempt?.preparing) return { ...state, status: 'preparing', dependency: attempt.progress }
+    const preparation = this.preparations.get(key(scope))
+    return preparation ? { ...state, dependency: preparation.progress } : state
   }
   async connect(scope: TaskOwnerScope, credentials?: QQMailCredentials): Promise<void> {
     if (!this.current(scope)) throw new Error('Connector account changed')
@@ -69,7 +73,7 @@ export class ManagedConnector implements ConnectorRuntimePort {
     const ensure = async (source?: AbortSignal): Promise<void> => {
       const combined = source ? AbortSignal.any([signal, source]) : signal
       if (!this.current(scope)) throw new Error('Connector account changed')
-      try { await this.dependency.ensure(combined, () => {}) }
+      try { await this.ensureDependency(scope, combined) }
       catch { throw new ConnectorInputError('连接器组件尚未准备完成，请检查网络后重试。') }
       combined.throwIfAborted()
       if (!this.current(scope)) throw new Error('Connector account changed')
@@ -89,6 +93,20 @@ export class ManagedConnector implements ConnectorRuntimePort {
       execute: async (args, workspace, source, scheduled, output, files) => command.execute(args, workspace, await ready(source), scheduled, output, files),
     })) }
   }
+  private async ensureDependency(scope: TaskOwnerScope, signal: AbortSignal): Promise<void> {
+    const owner = key(scope)
+    let preparation = this.preparations.get(owner)
+    if (!preparation) { preparation = { consumers: 0 }; this.preparations.set(owner, preparation) }
+    preparation.consumers++
+    try {
+      await this.dependency.ensure(signal, progress => {
+        if (this.current(scope) && this.preparations.get(owner) === preparation) preparation!.progress = progress
+      })
+    } finally {
+      preparation.consumers--
+      if (preparation.consumers === 0 && this.preparations.get(owner) === preparation) this.preparations.delete(owner)
+    }
+  }
   async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> { return this.runtime.localAuthorization?.(scope) }
   pendingRecovery(scope: TaskOwnerScope, remote?: boolean): Promise<unknown> | undefined { return this.runtime.pendingRecovery?.(scope, remote) }
   authorizationInvalid(scope: TaskOwnerScope, revision: string, remote?: boolean): boolean {
@@ -97,6 +115,7 @@ export class ManagedConnector implements ConnectorRuntimePort {
   cancel(): void {
     this.lifetime.abort(); this.lifetime = new AbortController()
     this.leases.clear()
+    this.preparations.clear()
     for (const attempt of this.attempts.values()) attempt.controller.abort()
     this.attempts.clear()
     this.runtime.cancel()

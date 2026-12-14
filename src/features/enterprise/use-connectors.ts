@@ -10,6 +10,7 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
   const acting = useRef(false);
   const sequence = useRef(0);
   const available = typeof window.electronAPI?.getConnectorState === 'function';
+  const hasDependency = Boolean(state.dependency);
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     if (!available) { setLoading(false); return; }
@@ -29,13 +30,13 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
   useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false; }; }, [refresh]);
   useEffect(() => {
     if (state.status !== 'preparing' && state.status !== 'authorizing' && state.status !== 'connected') return;
-    const delay = state.status === 'preparing' ? 500 : state.status === 'authorizing' ? 1500 : 15000;
+    const delay = state.status === 'preparing' || hasDependency ? 500 : state.status === 'authorizing' ? 1500 : id === 'cad-toolbox' ? 2000 : 15000;
     let stopped = false;
     let timer: number;
     const poll = async (): Promise<void> => { await refresh(); if (!stopped) timer = window.setTimeout(() => { void poll(); }, delay); };
     timer = window.setTimeout(() => { void poll(); }, delay);
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [state.status, refresh]);
+  }, [id, state.status, hasDependency, refresh]);
   const act = async (action: 'connect' | 'disconnect', credentials?: ConnectorCredentials): Promise<boolean> => {
     if (acting.current || !available) return false;
     acting.current = true;

@@ -18,7 +18,7 @@ function fixture(dependency: ConnectorDependencyPort) {
     }] }),
   }
   const managed = new ManagedConnector(runtime, dependency, () => current)
-  return { managed, counts: () => ({ connects, disconnects, calls }), switchAccount: () => { current = null; managed.cancel() } }
+  return { managed, counts: () => ({ connects, disconnects, calls }), markConnected: () => { connects++ }, switchAccount: () => { current = null; managed.cancel() } }
 }
 
 test('state queries and tool discovery do not prepare dependencies; actual tools do', async () => {
@@ -50,6 +50,24 @@ test('connect exposes progress, deduplicates clicks, then continues authorizatio
   complete(); await tick()
   assert.equal(counts().connects, 1)
   assert.equal((await managed.state(owner)).status, 'connected')
+})
+
+test('CAD command preparation exposes download progress while retaining the connected state', async () => {
+  let finish!: () => void
+  const { managed, markConnected } = fixture({ ensure: async (_signal, progress) => {
+    progress({ phase: 'downloading', received: 45, total: 100 })
+    await new Promise<void>(resolve => { finish = resolve })
+  } })
+  markConnected()
+  const binding = await managed.binding(owner)
+  const command = binding!.commands![0].reference('guide')
+  await tick()
+  const state = await managed.state(owner)
+  assert.equal(state.status, 'connected')
+  assert.deepEqual(state.dependency, { phase: 'downloading', received: 45, total: 100 })
+  finish()
+  await command
+  assert.equal((await managed.state(owner)).dependency, undefined)
 })
 
 test('cancel and account switch prevent authorization without deleting existing credentials', async () => {
