@@ -22,6 +22,8 @@ dialog[data-feedback-host]::backdrop { background: transparent !important; }
 .feedback-success .feedback-status { color: #24865d; }
 .feedback-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .feedback-actions button { box-sizing: border-box; min-width: 96px; height: 36px; padding: 0 16px; border: 1px solid #d6d6d6; border-radius: 6px; background: #fff; color: inherit; font: inherit; cursor: pointer; }
+.feedback-actions button:has(> svg) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-align: center; }
+.feedback-actions button > svg { flex: none; }
 .feedback-actions button:hover:not(:disabled) { background: #f3f3f3; }
 .feedback-actions .feedback-primary { border-color: #b53636; background: #b53636; color: #fff; }
 .feedback-actions .feedback-primary:hover:not(:disabled) { background: #9e2e2e; }

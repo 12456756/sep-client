@@ -2,7 +2,7 @@ import { it } from 'node:test'
 import * as assert from 'node:assert/strict'
 import { readApiDiagnostic } from '../common/platform/api-diagnostic'
 import { gatewayDisallowsRetry, gatewayFailureMessage, gatewaySdkErrorBody } from './gateway-response-error'
-import { runtimeFeedback } from './runtime-feedback'
+import { runtimeFailureEvent, runtimeFeedback } from './runtime-feedback'
 
 for (const status of [400, 422, 502, 503]) {
   for (const serialized of [false, true]) it(`rejects wrapped request errors without retry: ${status}, serialized=${serialized}`, async () => {
@@ -15,12 +15,17 @@ for (const status of [400, 422, 502, 503]) {
 }
 
 it('shows the sanitized provider reason through SDK and renderer feedback', () => {
-  const diagnostic = { httpStatus: 503, message: 'Invalid JSON schema: regex lookaround is not supported. https://private.example token=private-secret' }
+  const reason = 'Invalid schema for function query_scheduled_tasks: schema must have type object.'
+  const diagnostic = { httpStatus: 503, message: `${reason} https://private.example token=private-secret` }
   const message = gatewayFailureMessage(diagnostic)
-  assert.match(message, /Invalid JSON schema: regex lookaround is not supported/)
+  assert.ok(message.includes(reason))
   assert.doesNotMatch(message, /private-secret|private\.example/)
   assert.equal(gatewaySdkErrorBody(diagnostic).error.message, message)
-  assert.deepEqual(runtimeFeedback(new Error(`503 ${JSON.stringify({ message })}`)), { code: 'REQUEST_DENIED', message })
+  assert.deepEqual(runtimeFeedback(new Error(`503 ${JSON.stringify({ message })}`)), { code: 'MODEL_INVALID_REQUEST', message })
+
+  const owner = { memberId: 'member', enterpriseId: 'enterprise' }
+  const notice = runtimeFailureEvent({ taskId: 'task', runId: 'run', subscriptionId: 'employee', owner }, new Error(message))
+  assert.deepEqual(notice.data, { owner, code: 'MODEL_INVALID_REQUEST' })
 })
 
 it('recognizes schema validation failures and retains transient error retries', () => {

@@ -56,6 +56,7 @@ export interface PiTaskWorkerContext {
   arrangementNodeId?: string
   toolPolicy?: PiAgentSessionConfig['toolPolicy']
   scheduledTextDeliverables?: PiAgentSessionConfig['scheduledTextDeliverables']
+  scheduledConnectorDeliverables?: PiAgentSessionConfig['scheduledConnectorDeliverables']
   registerWrittenFile?: PiAgentSessionConfig['registerWrittenFile']
   registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument']
   beginNativeDelivery?: PiAgentSessionConfig['beginNativeDelivery']
@@ -222,6 +223,7 @@ export class PiTaskWorker {
         } : undefined,
         toolPolicy: this.context.toolPolicy,
         scheduledTextDeliverables: this.context.scheduledTextDeliverables,
+        scheduledConnectorDeliverables: this.context.scheduledConnectorDeliverables,
         registerWrittenFile: this.context.registerWrittenFile,
         registerCloudDocument: this.context.registerCloudDocument,
         beginNativeDelivery: this.context.beginNativeDelivery,

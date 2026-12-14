@@ -1,5 +1,5 @@
 import { app, dialog } from 'electron'
-import { connectorIdSchema, connectorStateSchema, gitHubCredentialsSchema, qqMailCredentialsSchema } from '../../../src/shared/connectors'
+import { connectorIdSchema, connectorStateSchema, gitHubCredentialsSchema, qqMailCredentialsSchema, WANGDIANTONG_CREDENTIALS_INVALID, wangdiantongCredentialsSchema, yutongCredentialsSchema } from '../../../src/shared/connectors'
 import { douyinShareResultSchema, douyinShortLinkSchema } from '../../../src/shared/douyin-links'
 import { MAIL_ASSISTANT_INVALID, mailAssistantCredentialsSchema } from '../../../src/shared/mail-assistant'
 import { wechatConfirmRequest, wechatMediaListRequest, wechatMediaSaveRequest, wechatMediaSendRequest, wechatPollRequest, wechatScanRequest, wechatWorkspaceRequest } from '../../../src/shared/wechat-connector'
@@ -14,6 +14,8 @@ export const connectorRoutes = [
   route(INVOKE_CHANNELS.CONNECTOR_QQ_MAIL_CONNECT, qqMailCredentialsSchema, async (ctx, credentials) => { await ctx.connectors.connectQQMail(credentials); return { success: true } }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.CONNECTOR_MAIL_ASSISTANT_CONNECT, mailAssistantCredentialsSchema, async (ctx, credentials) => { await ctx.connectors.connectMailAssistant(credentials); return { success: true } }, { trustedMainFrame: true, invalidMessage: MAIL_ASSISTANT_INVALID }),
   route(INVOKE_CHANNELS.CONNECTOR_GITHUB_CONNECT, gitHubCredentialsSchema, async (ctx, credentials) => { await ctx.connectors.connectGitHub(credentials); return { success: true } }, { trustedMainFrame: true, invalidMessage: '请输入有效的 GitHub 个人访问令牌并选择访问模式。' }),
+  route(INVOKE_CHANNELS.CONNECTOR_YUTONG_CONNECT, yutongCredentialsSchema, async (ctx, credentials) => { await ctx.connectors.connectYutong(credentials); return { success: true } }, { trustedMainFrame: true, invalidMessage: '请输入有效的宇彤云 API Key。' }),
+  route(INVOKE_CHANNELS.CONNECTOR_WANGDIANTONG_CONNECT, wangdiantongCredentialsSchema, async (ctx, credentials) => { await ctx.connectors.connectWangdiantong(credentials); return { success: true } }, { trustedMainFrame: true, invalidMessage: WANGDIANTONG_CREDENTIALS_INVALID }),
   route(INVOKE_CHANNELS.CONNECTOR_DISCONNECT, connectorIdSchema, async (ctx, id) => { await ctx.connectors.disconnect(id); return { success: true } }, { trustedMainFrame: true }),
   route(INVOKE_CHANNELS.DOUYIN_RESOLVE_SHARE, douyinShortLinkSchema, async (ctx, url) => ({ success: true, data: douyinShareResultSchema.parse(await ctx.connectors.resolveDouyinShare(url)) }), { trustedMainFrame: true, invalidMessage: '请输入有效的抖音作品短链。' }),
   route(INVOKE_CHANNELS.WECHAT_STATE, NO_INPUT, ctx => ({ success: true, data: ctx.wechat.state() }), { trustedMainFrame: true }),

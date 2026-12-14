@@ -32,10 +32,21 @@ export interface ConnectorStdioServer {
   timeoutMs: number
 }
 
+/** Host-defined validation only; never supplied by MCP discovery or JSON configuration. */
+export interface ConnectorToolAdapter {
+  description: string
+  inputSchema: Record<string, unknown>
+  validate(input: Record<string, unknown>): boolean
+  result(value: unknown): Pick<ConnectorCommandResult, 'text' | 'isError'>
+}
+
 export interface ConnectorBinding {
   revision: string
   servers: readonly { name: string; transport: { type: 'streamable-http'; url: string }; enabledTools: string[] }[]
   remoteReadOnlyTools?: Readonly<Record<string, readonly string[]>>
+  remoteToolAdapters?: Readonly<Record<string, Readonly<Record<string, ConnectorToolAdapter>>>>
+  /** Exact plaintext endpoint exceptions supplied only by built-in host connectors. */
+  remotePlainHttpEndpoints?: Readonly<Record<string, string>>
   remoteDeliveryReceipts?: Readonly<Record<string, Readonly<Record<string, (input: unknown, result: unknown) => ScheduledDeliveryReceipt | undefined>>>>
   fetch: typeof fetch
   commands?: readonly ConnectorCommandBinding[]
@@ -52,6 +63,7 @@ export interface ConnectorCommandBinding {
   id: ConnectorId
   name: string
   requiresWorkspaceOutput?: boolean
+  optionalWorkspaceOutput?: boolean
   instructions: { reference: string; schema: string; execute: string }
   reference(path: string, signal?: AbortSignal): Promise<string>
   schema(path: string, signal?: AbortSignal): Promise<ConnectorCommandResult>
@@ -66,6 +78,7 @@ export interface ConnectorFileReader {
 }
 export interface ConnectorWorkspaceOutput {
   publish(filename: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
+  publishPlanned?(id: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string
