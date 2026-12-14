@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { bundledPythonExecutable, PYTHON_CODE_LIMIT, runPython } from './python-runtime'
+import { bundledPythonExecutable, PYTHON_CODE_LIMIT, runPython, runPythonProcess } from './python-runtime'
 
 test('Python runner refuses relative interpreters, oversized scripts, NUL and pre-cancelled calls', async () => {
   const absolutePath = join(tmpdir(), 'unused-python')
@@ -14,8 +14,23 @@ test('Python runner refuses relative interpreters, oversized scripts, NUL and pr
   await assert.rejects(runPython(absolutePath, 'pass', undefined, { outputs: ['../outside.txt'] }), /Invalid Python input/)
 })
 
+test('Python process reports cancellation after launch', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'csep-python-process-test-'))
+  try {
+    const controller = new AbortController()
+    const pending = runPythonProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      cwd, env: process.env, signal: controller.signal, timeoutMs: 10_000,
+    })
+    // The process runner spawns and registers the abort handler before its first await.
+    controller.abort()
+    assert.equal((await pending).status, 'cancelled')
+  } finally {
+    await rm(cwd, { recursive: true, force: true })
+  }
+})
+
 const native = bundledPythonExecutable()
-test('bundled Python reports exit, bounded UTF-8 output, cancellation and timeout', { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async () => {
+test('bundled Python reports exit, bounded UTF-8 output and timeout', { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async () => {
   assert.ok(native, 'A staged WASI runtime is required when SEP_PYTHON_DEV_RESOURCES is set.')
   const output = await runPython(native, "import os, sys\nassert not os.environ\nprint('\\u6d4b\\u8bd5' + 'x' * 32000)\nprint('failure', file=sys.stderr)\nsys.exit(7)")
   assert.equal(output.status, 'finished')
@@ -26,10 +41,6 @@ test('bundled Python reports exit, bounded UTF-8 output, cancellation and timeou
   assert.ok(Buffer.byteLength(output.stdout) <= 16 * 1024)
   const timeout = await runPython(native, 'while True: pass', undefined, { timeoutMs: 100 })
   assert.equal(timeout.status, 'timed-out')
-  const controller = new AbortController()
-  const pending = runPython(native, 'while True: pass', controller.signal)
-  setTimeout(() => controller.abort(), 100)
-  assert.equal((await pending).status, 'cancelled')
 })
 
 test('bundled Python sees copies only and cannot read or write a host file outside the sandbox', { skip: !process.env.SEP_PYTHON_DEV_RESOURCES }, async () => {
