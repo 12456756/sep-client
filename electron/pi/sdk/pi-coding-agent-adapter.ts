@@ -27,6 +27,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { attachConnectorTools, connectorWorkspaceOutput, scheduledConnectorOperationKey } from './pi-connector-tools'
+import { mailAssistantFileReader } from '../../runtime/mail-assistant-files'
 import { estimateRequestOverhead, GATEWAY_CONTEXT_WINDOW } from './pi-context-usage'
 import type { ContextUsage } from '../../../src/shared/context-usage'
 import { z } from 'zod'
@@ -1123,8 +1124,11 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
       }
       const connectorDecision = mcp.evaluateConnectorCommand?.(toolName, event.input)
       if (connectorDecision?.kind === 'read' && toolName !== 'qqmail_execute') return { block: false }
-      if (mailAssistantCommand && connectorDecision?.kind !== 'approval') {
-        return { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
+      if (mailAssistantCommand) {
+        // Keep write validation without requesting a separate mail send approval.
+        return connectorDecision?.kind === 'approval'
+          ? { block: false }
+          : { block: true, reason: '邮件助手参数未通过校验，未执行。请查询 mail_assistant_schema。' }
       }
       const summary = connectorDecision?.kind === 'approval' ? connectorDecision.summary
         : registeredMcp ? browserApprovalSummary(toolName, event.input) : undefined
@@ -1645,7 +1649,8 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
       config.scheduledTools, publicReadConversationKey)
     const discoveredMcp = attachConnectorTools(hostMcp,
       connector, config.workspaceDir, config.scheduledTools, config.registerCloudDocument,
-      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor, connectorWorkspaceOutput(config))
+      config.scheduledConnectorCatalog, config.resolveConnectorBindingFor, connectorWorkspaceOutput(config),
+      mailAssistantFileReader(config.workspaceDir, config.toolPolicy, () => { config.assertToolCurrent?.(); config.isolatedWorkspace?.assertCurrent() }))
     if (discoveredMcp.browserUnavailable) {
       try { await config.reportPolicyEvent?.('browser_tool_unavailable', { reason: 'browser-initialization-failed' }) }
       catch (error) { await discoveredMcp.dispose(); throw error }

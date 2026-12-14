@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { mailAddressSchema } from '../../src/shared/mail-assistant'
+import { mailAddressSchema, mailAttachmentsSchema } from '../../src/shared/mail-assistant'
 import { ConnectorInputError } from '../domain/connectors'
 
 const safeLine = /^[^\p{Cc}\p{Bidi_Control}]+$/u
@@ -12,13 +12,14 @@ const single = { folder, uid, uid_validity: validity }
 const page = { folder, limit: z.number().int().min(1).max(50).default(20), before_uid: uid.optional(), uid_validity: validity.optional() }
 const cursorValid = (v: { before_uid?: number; uid_validity?: string }): boolean => !!v.before_uid === !!v.uid_validity
 export const mailCommands = {
+  'attachment.inspect': z.object({ path: z.string().min(1).max(4096).regex(safeLine) }).strict(),
   'identity.whoami': z.object({}).strict(),
   'folder.list': z.object({}).strict(),
   'message.list': z.object(page).strict().refine(cursorValid),
   'message.search': z.object({ ...page, query: z.string().min(1).max(200).regex(safeLine).optional(), unread: z.boolean().optional() }).strict().refine(cursorValid),
   'message.get': z.object(single).strict(),
-  'message.send': z.object({ to: recipients, cc: recipients.optional(), subject: z.string().min(1).max(300).regex(safeLine), text: body }).strict().refine(v => v.to.length + (v.cc?.length ?? 0) <= 20),
-  'message.reply': z.object({ ...single, to: recipients.describe('Expected Reply-To, or From when no Reply-To exists'), text: body }).strict(),
+  'message.send': z.object({ to: recipients, cc: recipients.optional(), subject: z.string().min(1).max(300).regex(safeLine), text: body, attachments: mailAttachmentsSchema.optional() }).strict().refine(v => v.to.length + (v.cc?.length ?? 0) <= 20),
+  'message.reply': z.object({ ...single, to: recipients.describe('Expected Reply-To, or From when no Reply-To exists'), text: body, attachments: mailAttachmentsSchema.optional() }).strict(),
 } as const
 export type MailRequest = { [K in keyof typeof mailCommands]: { method: K; data: z.infer<typeof mailCommands[K]> } }[keyof typeof mailCommands]
 
@@ -28,7 +29,7 @@ function method(path: string): keyof typeof mailCommands {
   return value as keyof typeof mailCommands
 }
 export function mailSchema(path: string): string {
-  if (['mail-assistant', 'identity', 'folder', 'message'].includes(path)) return JSON.stringify({ methods: Object.keys(mailCommands).filter(name => path === 'mail-assistant' || name.startsWith(`${path}.`)), usage: ['service', 'method', '--json', '{...}'] })
+  if (['mail-assistant', 'identity', 'folder', 'message', 'attachment'].includes(path)) return JSON.stringify({ methods: Object.keys(mailCommands).filter(name => path === 'mail-assistant' || name.startsWith(`${path}.`)), usage: ['service', 'method', '--json', '{...}'] })
   const name = method(path)
   return JSON.stringify({ method: name, input: z.toJSONSchema(mailCommands[name]), note: 'Use UID and uid_validity from list results. Supply both before_uid and uid_validity for pagination. Sender and credentials are managed by the client.' })
 }

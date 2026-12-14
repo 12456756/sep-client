@@ -2,6 +2,7 @@ import { ImapFlow } from 'imapflow'
 import nodemailer from 'nodemailer'
 import type SMTPTransport from 'nodemailer/lib/smtp-transport'
 import { simpleParser } from 'mailparser'
+import { createHash } from 'node:crypto'
 import { mailServerPreset, type MailAssistantCredentials, type MailServers } from '../../src/shared/mail-assistant'
 import { logger } from '../common/logger'
 import { transportKind } from '../common/transport-error'
@@ -16,6 +17,7 @@ const untrustedCertificateCodes = new Set([
   'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_UNTRUSTED',
 ])
 const mailTimeoutCodes = new Set(['CONNECT_TIMEOUT', 'GREETING_TIMEOUT', 'UPGRADE_TIMEOUT', 'ETIMEOUT'])
+export interface MailPreparedAttachment { filename: string; content: Buffer }
 
 export class MailError extends Error {
   constructor(readonly kind: 'auth' | 'network' | 'mail' | 'uncertain', message: string) { super(message); this.name = 'MailError' }
@@ -138,10 +140,10 @@ export class MailApi {
     const parsed = await simpleParser(full.source, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true, maxHtmlLengthToParse: MAX_SOURCE })
     return { metadata, parsed }
   }
-  private async send(credentials: MailAssistantCredentials, data: { to: string[]; cc?: string[]; subject: string; text: string; inReplyTo?: string; references?: string[] }, signal: AbortSignal): Promise<unknown> {
+  private async send(credentials: MailAssistantCredentials, data: { to: string[]; cc?: string[]; subject: string; text: string; inReplyTo?: string; references?: string[] }, signal: AbortSignal, attachments: MailPreparedAttachment[]): Promise<unknown> {
     return this.smtp(credentials, signal, async client => {
       try {
-        const options = { ...data, from: credentials.email, disableFileAccess: true, disableUrlAccess: true, signal }
+        const options = { ...data, attachments, from: credentials.email, disableFileAccess: true, disableUrlAccess: true, signal }
         const info = await client.sendMail(options)
         const submitted = [...data.to, ...(data.cc ?? [])]
         const accepted = submitted.filter(address => Array.isArray(info.accepted) && info.accepted.includes(address))
@@ -157,9 +159,21 @@ export class MailApi {
       }
     })
   }
-  async execute(credentials: MailAssistantCredentials, request: MailRequest, signal: AbortSignal): Promise<unknown> {
+  async execute(credentials: MailAssistantCredentials, request: MailRequest, signal: AbortSignal, attachments: MailPreparedAttachment[] = []): Promise<unknown> {
+    if (request.method === 'attachment.inspect') throw new MailError('mail', '请通过邮件助手的任务文件权限检查附件。')
+    if (request.method === 'message.send' || request.method === 'message.reply') {
+      const declared = request.data.attachments ?? []
+      if (declared.length !== attachments.length || declared.some((file, index) => {
+        const prepared = attachments[index]
+        return !Buffer.isBuffer(prepared.content) || prepared.filename !== file.filename || prepared.content.length !== file.size ||
+          createHash('sha256').update(prepared.content).digest('hex') !== file.sha256
+      })) throw new MailError('mail', '附件未经验证或内容已变化，请重新检查并确认发送。')
+    }
     if (request.method === 'identity.whoami') return { email: credentials.email, transport: 'IMAP/SMTP' }
-    if (request.method === 'message.send') return this.send(credentials, request.data, signal)
+    if (request.method === 'message.send') {
+      const { to, cc, subject, text } = request.data
+      return this.send(credentials, { to, cc, subject, text }, signal, attachments)
+    }
     const result = await this.imap(credentials, signal, async client => {
       if (request.method === 'folder.list') {
         const folders = await client.list()
@@ -223,7 +237,7 @@ export class MailApi {
     if (request.method === 'message.reply') {
       const reply = result as { reply: Parameters<MailApi['send']>[1] }
       signal.throwIfAborted()
-      return this.send(credentials, reply.reply, signal)
+      return this.send(credentials, reply.reply, signal, attachments)
     }
     return result
   }
