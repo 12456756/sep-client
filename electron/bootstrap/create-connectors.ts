@@ -50,7 +50,20 @@ export function createConnectorRegistry(options: {
   const registry = new ConnectorRegistry({
     'cad-toolbox': async () => {
       const { CadgenWorkspaceRuntime } = await import('../runtime/cadgen-workspace')
-      return new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope)
+      const { findUvx } = await import('../runtime/cadgen-environment')
+      const { createCadgenAssets } = await import('../runtime/cadgen-assets')
+      const executable = () => findUvx(userDataDir)
+      const runtime = new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope, executable)
+      const asset = createCadgenAssets(userDataDir, options.request ?? (async (input, init) => {
+        const { net } = await import('electron')
+        return net.fetch(input instanceof URL ? input.href : input, init)
+      }))
+      return managed(runtime, { ensure: async (signal, progress) => {
+        signal.throwIfAborted()
+        if (await executable()) return
+        if (!asset) throw new Error('CAD components unavailable for this platform')
+        await asset.dependency.ensure(signal, progress)
+      } })
     },
     github: async () => {
       const { GitHubWorkspaceRuntime } = await import('../runtime/github-workspace')

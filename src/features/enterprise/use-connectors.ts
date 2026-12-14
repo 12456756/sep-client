@@ -4,8 +4,8 @@ import { connectorStateSchema, type ConnectorCredentials, type ConnectorState, t
 export function useConnectors(id: ConnectorId = 'dingtalk') {
   const [state, setState] = useState<ConnectorState>({ id, status: 'disconnected' });
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
+  const [pendingAction, setPendingAction] = useState<'connect' | 'disconnect'>();
+  const [failure, setFailure] = useState<{ message: string; source: 'state' | 'connect' | 'disconnect' }>();
   const mounted = useRef(true);
   const acting = useRef(false);
   const sequence = useRef(0);
@@ -20,8 +20,10 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
       const next = connectorStateSchema.parse(result.data);
       if (next.id !== id) throw new Error('连接器状态不匹配');
       setState(next);
-      setError(undefined);
-    } catch { if (mounted.current && request === sequence.current) setError('无法获取连接状态，请重试'); }
+      setFailure(undefined);
+    } catch {
+      if (mounted.current && request === sequence.current) setFailure({ message: '无法获取连接状态，请重试', source: 'state' });
+    }
     finally { if (mounted.current && request === sequence.current) setLoading(false); }
   }, [available, id]);
   useEffect(() => { mounted.current = true; void refresh(); return () => { mounted.current = false; }; }, [refresh]);
@@ -38,7 +40,7 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
     if (acting.current || !available) return false;
     acting.current = true;
     sequence.current++;
-    setBusy(true); setError(undefined);
+    setPendingAction(action); setFailure(undefined);
     try {
       const result = await (action === 'disconnect' ? window.electronAPI.disconnectConnector(id)
         : id === 'github' && credentials && 'token' in credentials ? window.electronAPI.connectGitHub(credentials)
@@ -48,8 +50,12 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
       if (!result.success) throw new Error(result.error?.message || '操作失败，请重试');
       await refresh();
       return mounted.current;
-    } catch (cause) { await refresh(); if (mounted.current) setError(cause instanceof Error ? cause.message : '操作失败，请重试'); return false; }
-    finally { acting.current = false; if (mounted.current) setBusy(false); }
+    } catch (cause) {
+      await refresh();
+      if (mounted.current) setFailure({ message: cause instanceof Error ? cause.message : '操作失败，请重试', source: action });
+      return false;
+    } finally { acting.current = false; if (mounted.current) setPendingAction(undefined); }
   };
-  return { state, loading, busy, available, error, refresh, connect: (credentials?: ConnectorCredentials) => act('connect', credentials), disconnect: () => act('disconnect') };
+  return { state, loading, busy: Boolean(pendingAction), pendingAction, available, error: failure?.message, errorSource: failure?.source,
+    refresh, connect: (credentials?: ConnectorCredentials) => act('connect', credentials), disconnect: () => act('disconnect') };
 }

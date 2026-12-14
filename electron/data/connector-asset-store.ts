@@ -11,7 +11,7 @@ const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).d
 
 export class ConnectorAssetStore {
   readonly directory: string
-  constructor(userDataDir: string, readonly component: Omit<ConnectorDependency, 'id'> & { id: ConnectorDependency['id'] | 'douyin' },
+  constructor(userDataDir: string, readonly component: Omit<ConnectorDependency, 'id'> & { id: ConnectorDependency['id'] | 'douyin' | 'cad-toolbox' },
     private readonly selectOnly = false) {
     this.directory = join(userDataDir, 'connector-runtime', component.id, component.sha256)
   }
@@ -26,7 +26,7 @@ export class ConnectorAssetStore {
         const path = this.path(file.name)
         const metadata = await lstat(path)
         if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size !== file.bytes || hash(await readFile(path)) !== file.sha256) return false
-        if (process.platform !== 'win32' && file.name === this.component.binary) {
+        if (process.platform !== 'win32' && (file.name === this.component.binary || file.executable)) {
           try { await access(path, constants.X_OK) } catch { return false }
         }
       }
@@ -39,7 +39,8 @@ export class ConnectorAssetStore {
   async install(archive: Uint8Array, signal: AbortSignal): Promise<void> {
     if (archive.length !== this.component.bytes || hash(archive) !== this.component.sha256) throw new Error('Connector archive checksum mismatch')
     // Only the manifest's flat regular files are materialized, with bounded expansion.
-    const expected = new Map(this.component.files.map(file => [file.name, file]))
+    const expected = new Map(this.component.files.map(file => [file.archivePath ?? file.name, file]))
+    if (expected.size !== this.component.files.length) throw new Error('Duplicate connector archive path')
     const seen = new Set<string>()
     const contents = unzipSync(archive, { filter: entry => {
       const file = expected.get(entry.name)
@@ -49,7 +50,7 @@ export class ConnectorAssetStore {
       return true
     } })
     for (const file of this.component.files) {
-      const bytes = contents[file.name]
+      const bytes = contents[file.archivePath ?? file.name]
       if (!bytes || bytes.length !== file.bytes || hash(bytes) !== file.sha256) throw new Error('Connector file checksum mismatch')
     }
     await writes.run(this.directory, async () => {
@@ -62,8 +63,9 @@ export class ConnectorAssetStore {
       try {
         for (const file of this.component.files) {
           const path = join(temporary, file.name)
-          await writeFile(path, contents[file.name], { flag: 'wx', mode: file.name === this.component.binary ? 0o700 : 0o600 })
-          if (file.name === this.component.binary) await chmod(path, 0o700)
+          const executable = file.name === this.component.binary || file.executable
+          await writeFile(path, contents[file.archivePath ?? file.name], { flag: 'wx', mode: executable ? 0o700 : 0o600 })
+          if (executable) await chmod(path, 0o700)
         }
         signal.throwIfAborted()
         try { await rename(this.directory, previous); moved = true } catch (error) {

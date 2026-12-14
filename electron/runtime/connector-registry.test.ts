@@ -6,26 +6,38 @@ import type { ConnectorRuntimePort } from '../domain/connectors'
 import type { ConnectorId } from '../../src/shared/connectors'
 import { attachConnectorTools } from '../pi/sdk/pi-connector-tools'
 import { CadgenWorkspaceRuntime } from './cadgen-workspace'
+import { ConnectorInputError } from '../domain/connectors'
 
 test('CAD connector replaces a legacy enablement only after checking the fixed upstream version', async () => {
   const scope = { enterpriseId: 'e', memberId: 'm' }
   const executable = process.execPath
   let record: unknown = { revision: '90ca85c4-419c-46f7-bb0d-2bcf9200ccda', connectedAt: 1 }
-  let validated = false
+  const legacyRecord = record
+  let phase: 'prepare' | 'probe' | 'ready' = 'prepare'
+  let probes = 0
   const runtime = new CadgenWorkspaceRuntime({ read: async () => record, write: async (_scope, value) => { record = value } },
     () => scope, async () => executable, async (config, _directory, version) => {
+      probes++
       assert.equal(version, '0.7.21')
       assert.equal(config.transport.type, 'stdio')
       assert.equal(config.transport.command, executable)
       assert.deepEqual(config.enabledTools, ['cad_show'])
       assert.deepEqual(config.transport.args?.slice(-4), ['--from', 'cadgen==0.7.21', 'cadgen', 'mcp'])
-      if (!validated) throw new Error('Runtime unavailable')
+      if (phase === 'probe') throw new Error('Runtime unavailable')
+    }, undefined, async command => {
+      assert.equal(command, executable)
+      if (phase === 'prepare') throw new ConnectorInputError('无法准备 CAD 环境')
     })
   assert.equal((await runtime.state(scope)).status, 'disconnected')
   assert.equal(await runtime.binding(scope), undefined)
-  await assert.rejects(runtime.connect(scope), /无法启动 cadgen MCP 0.7.21/)
+  await assert.rejects(runtime.connect(scope), /无法准备 CAD 环境/)
+  assert.equal(probes, 0)
+  assert.equal(record, legacyRecord)
+  phase = 'probe'
+  await assert.rejects(runtime.connect(scope), /cadgen MCP 0.7.21 启动或校验失败/)
+  assert.equal(record, legacyRecord)
   assert.equal(await runtime.binding(scope), undefined)
-  validated = true
+  phase = 'ready'
   await runtime.connect(scope)
   const binding = await runtime.binding(scope)
   assert.equal((await runtime.state(scope)).status, 'connected')

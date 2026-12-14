@@ -11,7 +11,11 @@ export const connectorDependencySchema = z.object({
   sha256: digest,
   bytes: z.number().int().positive().max(128 * 1024 * 1024),
   binary: fileName,
-  files: z.array(z.object({ name: fileName, sha256: digest, bytes: z.number().int().positive().max(256 * 1024 * 1024) })).min(2).max(12),
+  files: z.array(z.object({
+    name: fileName, sha256: digest, bytes: z.number().int().positive().max(256 * 1024 * 1024),
+    archivePath: z.string().max(300).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/).optional(),
+    executable: z.boolean().optional(),
+  })).min(2).max(12),
 }).superRefine((item, ctx) => {
   const names = item.files.map(file => file.name)
   if (new Set(names).size !== names.length || !names.includes(item.binary) || !names.includes('LICENSE') || item.id === 'dingtalk' && !names.includes('dws-skills.zip')) {
