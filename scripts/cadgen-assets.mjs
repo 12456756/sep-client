@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { unzipSync, zipSync } from 'fflate'
+import { open as openZip } from 'yauzl'
 import { cadgenUvAssets } from './cadgen-uv-assets.mjs'
 
 const execute = promisify(execFile)
@@ -13,7 +14,8 @@ const version = '0.7.21'
 const pythonVersion = '3.13.18'
 const project = dirname(dirname(fileURLToPath(import.meta.url)))
 const nativeCode = bytes => bytes.length >= 4 && (bytes[0] === 0x4d && bytes[1] === 0x5a ||
-  [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca].includes(Buffer.from(bytes).readUInt32BE(0)))
+  [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca]
+    .includes(new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0)))
 
 async function prepareUv(directory, platform, arch) {
   const asset = cadgenUvAssets.find(item => item.component.platform === platform && item.component.arch === arch)
@@ -44,12 +46,25 @@ async function prepareUv(directory, platform, arch) {
 
 async function signWheel(path, sign) {
   const contents = unzipSync(await readFile(path))
+  const attributes = new Map()
+  const zip = await new Promise((resolve, reject) => openZip(path, { lazyEntries: true }, (error, value) => error ? reject(error) : resolve(value)))
+  try {
+    await new Promise((resolve, reject) => {
+      zip.on('error', reject)
+      zip.on('end', resolve)
+      zip.on('entry', entry => {
+        attributes.set(entry.fileName, { os: entry.versionMadeBy >>> 8, attrs: entry.externalFileAttributes, mtime: entry.getLastModDate() })
+        zip.readEntry()
+      })
+      zip.readEntry()
+    })
+  } finally { zip.close() }
   const record = Object.keys(contents).find(name => name.endsWith('.dist-info/RECORD'))
   if (!record) throw new Error('CAD wheel RECORD missing')
   const temporary = await mkdtemp(join(dirname(path), '.sign-'))
   try {
-    for (const name of Object.keys(contents).filter(name => /\.(exe|dll|pyd|dylib|so)(\.\d+)*$/.test(name))) {
-      if (!nativeCode(contents[name])) continue
+    for (const [name, bytes] of Object.entries(contents)) {
+      if (!nativeCode(bytes)) continue
       const file = join(temporary, 'native')
       await writeFile(file, contents[name])
       await sign(file)
@@ -59,7 +74,8 @@ async function signWheel(path, sign) {
     contents[record] = Buffer.from(Object.entries(contents).map(([name, bytes]) => name === record
       ? csv(name) + ',,'
       : csv(name) + ',sha256=' + createHash('sha256').update(bytes).digest('base64url') + ',' + bytes.length).join('\n') + '\n')
-    await writeFile(path, zipSync(contents, { level: 6 }))
+    const entries = Object.fromEntries(Object.entries(contents).map(([name, bytes]) => [name, [bytes, attributes.get(name)]]))
+    await writeFile(path, zipSync(entries, { level: 6 }))
   } finally { await rm(temporary, { recursive: true, force: true }) }
 }
 

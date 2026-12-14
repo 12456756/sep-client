@@ -7,6 +7,7 @@ import { unzipSync } from 'fflate'
 import { createConnectorBundle } from './connector-assets.mjs'
 import { connectorArtifactPlan } from './verify-connector-assets.mjs'
 import { createCadgenBundle } from './cadgen-assets.mjs'
+import { open as openZip } from 'yauzl'
 
 test('connector bundles preserve licenses, publish all targets and detect corruption', async t => {
   const root = await mkdtemp(join(process.env.CSEP_TEST_TEMP ?? tmpdir(), 'connector-bundles-'))
@@ -66,8 +67,11 @@ test('CAD bundle includes Python and wheels and signs native wheel entries with 
   await writeFile(join(input, 'python/python.exe'), 'python')
   await writeFile(join(input, 'python/__pycache__/module.pyc'), 'build-host bytecode')
   const wheel = 'test-1.0.0-cp313-win_amd64.whl'
+  const macNode = Uint8Array.from([0xcf, 0xfa, 0xed, 0xfe, 0x01, 0x02, 0x03, 0x04])
   await writeFile(join(input, 'wheels', wheel), zipSync({
     'native.pyd': strToU8('MZnative'), 'test.dist-info/RECORD': strToU8('native.pyd,,\n'),
+    'playwright/driver/node': [macNode, { os: 3, attrs: (0o100755 << 16) >>> 0 }],
+    'playwright/driver/script': [strToU8('#!/bin/sh\n'), { os: 3, attrs: (0o100755 << 16) >>> 0 }],
   }))
   const component = await createCadgenBundle(input, join(root, 'output'), 'win32', 'x64', async path => {
     await writeFile(path, Buffer.concat([await readFile(path), Buffer.from('-signed')]))
@@ -75,7 +79,23 @@ test('CAD bundle includes Python and wheels and signs native wheel entries with 
   const files = unzipSync(await readFile(join(root, 'output', component.archive)))
   const signedWheel = unzipSync(files['wheels/' + wheel])
   assert.equal(Buffer.from(signedWheel['native.pyd']).toString(), 'MZnative-signed')
+  assert.deepEqual(Buffer.from(signedWheel['playwright/driver/node']), Buffer.concat([Buffer.from(macNode), Buffer.from('-signed')]))
+  assert.equal(Buffer.from(signedWheel['playwright/driver/script']).toString(), '#!/bin/sh\n')
   assert.match(Buffer.from(signedWheel['test.dist-info/RECORD']).toString(), /native.pyd,sha256=.+,15/)
+  const signedPath = join(root, 'signed.whl')
+  await writeFile(signedPath, files['wheels/' + wheel])
+  const zip = await new Promise((resolve, reject) => openZip(signedPath, { lazyEntries: true }, (error, value) => error ? reject(error) : resolve(value)))
+  try {
+    const modes = new Map()
+    await new Promise((resolve, reject) => {
+      zip.on('error', reject)
+      zip.on('end', resolve)
+      zip.on('entry', entry => { modes.set(entry.fileName, entry.externalFileAttributes >>> 16); zip.readEntry() })
+      zip.readEntry()
+    })
+    assert.equal(modes.get('playwright/driver/node') & 0o777, 0o755)
+    assert.equal(modes.get('playwright/driver/script') & 0o777, 0o755)
+  } finally { zip.close() }
   assert.ok(component.files.some(file => file.name === 'python/python.exe' && file.executable))
   assert.ok(component.files.every(file => !file.name.includes('__pycache__')))
 })
