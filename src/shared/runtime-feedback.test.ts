@@ -34,6 +34,19 @@ it('displays the safe response interruption reason from a final failure notice',
   assert.equal(feedback.getSnapshot()?.tone, 'error')
 })
 
+it('distinguishes model request validation from a permission denial', () => {
+  const feedback = new FeedbackController()
+  const listener = createRuntimeFailureListener(feedback, owner)
+  listener.receive({ ...event(), data: { owner, code: 'MODEL_INVALID_REQUEST' } })
+  const invalidRequest = feedback.getSnapshot()!
+  assert.equal(invalidRequest.message, '模型请求参数未通过校验，请联系平台管理员。')
+  assert.equal(invalidRequest.tone, 'error')
+  feedback.dismiss(invalidRequest.id)
+
+  listener.receive({ ...event('denied-run'), data: { owner, code: 'REQUEST_DENIED' } })
+  assert.match(feedback.getSnapshot()!.message, /请检查模型权限和工作设置/)
+})
+
 it('shows unconfirmed media submission without claiming a download failure', () => {
   const feedback = new FeedbackController()
   const listener = createRuntimeFailureListener(feedback, owner)

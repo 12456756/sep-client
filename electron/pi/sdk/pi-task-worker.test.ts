@@ -13,7 +13,8 @@ import { advanceModelRequestProgress, type ModelRequestProgress } from '../../do
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { conversationScheduleManagementTools } from './pi-conversation-schedule'
 
 const temporaryDirectories: string[] = []
 
@@ -305,7 +306,14 @@ describe('PiTaskWorker', () => {
       assert.equal(parameters.type, 'object')
       assert.deepEqual(Object.keys(parameters.properties), ['action', 'candidate', 'sourceTurns'])
       assert.equal(parameters.additionalProperties, false)
-      for (const name of SCHEDULE_MANAGEMENT_TOOLS) assert.ok(requests[0].tools?.some(tool => tool.function.name === name), name)
+      for (const name of SCHEDULE_MANAGEMENT_TOOLS) {
+        const schema = requests[0].tools?.find(tool => tool.function.name === name)?.function.parameters as {
+          type?: string; oneOf?: unknown[]; anyOf?: unknown[]
+        } | undefined
+        assert.equal(schema?.type, 'object', name)
+        if (name === SCHEDULE_QUERY_TOOL) assert.equal(schema?.oneOf?.length, 6)
+        if (name === UPDATE_SCHEDULED_TASK_TOOL) assert.equal(schema?.anyOf?.length, 2)
+      }
       await planned.run('Run a previously scheduled job')
       assert.equal(requests.length, 2)
       assert.ok(!requests[1].tools?.some(tool => tool.function.name === CREATE_SCHEDULED_TASK_TOOL))
@@ -327,6 +335,27 @@ describe('PiTaskWorker', () => {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('exposes a read-only query with an object schema and validates its arguments before dispatch', async () => {
+    const calls: ScheduleManagementRequest[] = []
+    const tools = conversationScheduleManagementTools(async request => {
+      calls.push(request)
+      return { status: 'ok', data: null }
+    }, true)
+    assert.ok(tools.every(({ parameters }) => 'type' in parameters && parameters.type === 'object'))
+    assert.ok(!tools.some(tool => tool.name === UPDATE_SCHEDULED_TASK_TOOL))
+    const query = tools.find(tool => tool.name === SCHEDULE_QUERY_TOOL)
+    assert.ok(query)
+    assert.ok('oneOf' in query.parameters && Array.isArray(query.parameters.oneOf))
+    assert.equal(query.parameters.oneOf.length, 6)
+    for (const input of [{ view: 'run' }, { view: 'tasks', runId: 'run-id' }]) {
+      await assert.rejects(query.execute('query', input, undefined, undefined, undefined as never))
+    }
+    assert.deepEqual(calls, [])
+    const input = { view: 'run', runId: 'run-id' }
+    await query.execute('query', input, undefined, undefined, undefined as never)
+    assert.deepEqual(calls, [{ tool: SCHEDULE_QUERY_TOOL, input }])
   })
 
   it('rebinds scheduled creation to the newest turn and revokes callbacks from a disposed session', async () => {
