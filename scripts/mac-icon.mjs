@@ -45,7 +45,14 @@ export async function afterMacIconPack(context, { runner = execute } = {}) {
         '--platform', 'macosx', '--minimum-deployment-target', '11.0', '--target-device', 'mac',
       ], { encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false })
     } catch (error) {
-      throw new Error('Mac icon compilation failed. Select Xcode 26 or newer before packaging.', { cause: error })
+      const diagnostics = [
+        ['stderr', error?.stderr],
+        ['stdout', error?.stdout],
+      ].flatMap(([name, output]) => typeof output === 'string' && output.trim()
+        ? [`actool ${name}:\n${output.trim()}`]
+        : [])
+      const details = diagnostics.length ? diagnostics.join('\n') : (error?.message || String(error))
+      throw new Error(`Mac icon compilation failed:\n${details}`, { cause: error })
     }
     const catalog = join(temporary, 'Assets.car')
     await requireFile(catalog, 'compiled Mac icon asset catalog')

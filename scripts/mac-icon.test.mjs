@@ -86,12 +86,29 @@ test('afterPack embeds the compiled catalog, preserving legacy icons and unrelat
   await assert.rejects(stat(args[args.indexOf('--compile') + 1]), { code: 'ENOENT' })
 })
 
-test('compiler failure blocks packaging without changing the application', async t => {
+test('compiler failure reports both output streams without changing the application', async t => {
   const f = await fixture(t)
   const before = await readFile(f.plist)
-  await assert.rejects(afterMacIconPack(f.context, { runner: async () => { throw new Error('Xcode missing') } }), /Xcode 26/)
+  const runner = async () => {
+    throw Object.assign(new Error('Command failed'), {
+      stdout: 'Asset catalog errors\nFailed to compile icon',
+      stderr: 'CoreUI reported a failure',
+    })
+  }
+  await assert.rejects(afterMacIconPack(f.context, { runner }), {
+    message: 'Mac icon compilation failed:\nactool stderr:\nCoreUI reported a failure\nactool stdout:\nAsset catalog errors\nFailed to compile icon',
+  })
   assert.deepEqual(await readFile(f.plist), before)
   assert.deepEqual(await readdir(f.resources), ['legacy.icns'])
+})
+
+test('compiler failure without output reports the underlying error', async t => {
+  const f = await fixture(t)
+  const cause = new Error('spawn /usr/bin/xcrun ENOENT')
+  await assert.rejects(afterMacIconPack(f.context, { runner: async () => { throw cause } }), {
+    message: `Mac icon compilation failed:\n${cause.message}`,
+    cause,
+  })
 })
 
 test('missing, empty or mismatched compiler outputs block packaging', async t => {
@@ -136,7 +153,12 @@ test('release chooses Xcode 26 and runs the icon hook before signing', async () 
   const select = steps.findIndex(step => step.uses === 'maxim-lobanov/setup-xcode@v1')
   assert.ok(select >= 0)
   assert.equal(steps[select].with['xcode-version'], '^26')
-  assert.ok(select < steps.findIndex(step => step.run?.startsWith('npm run package:ci:stable:mac')))
+  const diagnose = steps.findIndex(step => step.name === 'Report Xcode and actool used for packaging')
+  const pack = steps.findIndex(step => step.run?.startsWith('npm run package:ci:stable:mac'))
+  assert.ok(select < diagnose && diagnose < pack)
+  assert.match(steps[diagnose].run, /xcodebuild -version/)
+  assert.match(steps[diagnose].run, /xcrun --find actool/)
+  assert.match(steps[diagnose].run, /xcrun actool --version/)
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   const hook = await readFile(join(root, pkg.build.afterPack), 'utf8')
   assert.match(hook, /afterMacIconPack\(context\)/)

@@ -171,6 +171,15 @@ jobs:
           TARGET_ARCH: ${{ matrix.arch }}
           FFMPEG_BUILD_JOBS: 3
         run: bash scripts/build-local-media-mac.sh "$TARGET_ARCH"
+      - name: Report Xcode and actool used for packaging
+        shell: bash
+        run: |
+          printf 'MD_APPLE_SDK_ROOT=%s\n' "${MD_APPLE_SDK_ROOT:-<unset>}"
+          printf 'DEVELOPER_DIR=%s\n' "${DEVELOPER_DIR:-<unset>}"
+          /usr/bin/xcode-select -p
+          /usr/bin/xcodebuild -version
+          /usr/bin/xcrun --find actool
+          /usr/bin/xcrun actool --version
       - run: npm run package:ci:stable:mac -- dmg zip --${{ matrix.arch }}
       - name: Verify embedded WeChat Share Extension
         shell: bash
