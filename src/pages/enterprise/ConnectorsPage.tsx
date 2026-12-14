@@ -6,6 +6,7 @@ import { useConnectors } from '../../features/enterprise/use-connectors';
 import { connectorPreparationText } from '../../features/enterprise/connector-preparation';
 import { QQMailConnectDialog } from '../../components/enterprise/QQMailConnectDialog';
 import { GitHubConnectDialog } from '../../components/enterprise/GitHubConnectDialog';
+import { YutongConnectDialog } from '../../components/enterprise/YutongConnectDialog';
 import { MailAssistantConnectDialog } from '../../components/enterprise/MailAssistantConnectDialog';
 import { DouyinConnectorActions } from '../../components/enterprise/DouyinConnectorActions';
 import { WechatConnectorCard, wechatConnectorName, wechatConnectorCategory, wechatConnectorDescription } from '../../components/enterprise/WechatConnectorCard';
@@ -14,7 +15,7 @@ import '../../styles/connectors.css';
 function ConnectorLogo({ connector }: { connector: ConnectorDefinition }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
   return <span className="connector-logo">
-    {connector.id === 'mail-assistant' ? <Mail size={25} aria-hidden /> : connector.id === 'cad-toolbox' ? <Box size={25} aria-hidden /> : failed ? <Plug size={25} aria-hidden /> : <img src={connector.logoUrl} alt="" onError={() => setFailed(true)} />}
+    {connector.id === 'mail-assistant' ? <Mail size={25} aria-hidden /> : connector.id === 'cad-toolbox' ? <Box size={25} aria-hidden /> : failed ? <Plug size={25} aria-hidden /> : <img className={connector.id === 'yutong' ? 'yutong-logo' : undefined} src={connector.logoUrl} alt="" onError={() => setFailed(true)} />}
   </span>;
 }
 
@@ -22,6 +23,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
   const connection = useConnectors(selected.id);
   const [mailOpen, setMailOpen] = useState(false);
   const [githubOpen, setGithubOpen] = useState(false);
+  const [yutongOpen, setYutongOpen] = useState(false);
   const [mailAssistantOpen, setMailAssistantOpen] = useState(false);
   const connectButton = useRef<HTMLButtonElement>(null);
   const { state, loading, busy, available } = connection;
@@ -35,7 +37,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
   const statusText = !available ? '仅限桌面客户端' : loading ? '加载中' : connection.error ? '状态不可用' : connected ? '已连接' : preparing ? '准备中' : authorizing ? '授权中' : state.status === 'error' ? '连接失败' : '未连接';
   const status = <span className={`connector-status${connected ? ' connected' : ''}`}>{connected ? <CheckCircle2 size={13} aria-hidden /> : preparing || authorizing || loading ? <LoaderCircle size={13} className="spin" aria-hidden /> : <Unplug size={13} aria-hidden />}{statusText}</span>;
   if (!matchesConnector(selected, query)) return null;
-  const formOpen = mailOpen || githubOpen || mailAssistantOpen;
+  const formOpen = mailOpen || githubOpen || mailAssistantOpen || yutongOpen;
   const failure = connection.error && !formOpen ? <div className="connector-error" role="alert">{connection.error}<button type="button" className="ent-btn ghost" onClick={() => { void connection.refresh(); }}><RefreshCw size={14} aria-hidden />重试</button></div> : null;
   const providerNotice = selected.id === 'kdocs' ? state.notice || '支持 WPS 个人账号；企业账号请使用 WPS 365' : selected.id === 'wecom' && connected ? undefined : state.notice || (douyin && authorizing ? '请用抖音「扫一扫」完成授权。' : undefined);
   const localCad = selected.id === 'cad-toolbox';
@@ -57,6 +59,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
             : documentsOnly ? '文档已连接，可升级授权'
             : connected ? (['qqmail', 'github', 'douyin'].includes(selected.id) && state.accountLabel) || `${selected.name}账号已连接`
             : selected.id === 'github' ? authorizing ? '验证 GitHub 中' : '个人访问令牌连接'
+            : selected.id === 'yutong' ? authorizing ? '正在验证连接' : '员工 API Key 连接'
             : selected.id === 'qqmail' ? authorizing ? '验证邮箱中' : '邮箱授权码连接'
             : authorizing ? douyin ? '个人账号扫码授权' : '等待浏览器授权'
             : selected.id === 'wecom' ? '企业微信扫码授权' : '个人账号授权'}</span>
@@ -64,6 +67,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
             {connected || authorizing || preparing || state.canDisconnect ? <button type="button" className="ent-btn ghost" disabled={!available || loading || busy} onClick={() => { void connection.disconnect(); }}><Unplug size={15} aria-hidden />{preparing ? '取消准备' : authorizing ? '取消授权' : '断开连接'}</button> : null}
             {!preparing && (!authorizing || formOpen) && !state.unavailable ? <button ref={connectButton} type="button" className="ent-btn" disabled={!available || loading || busy || !selected.authorizationAvailable} onClick={() => {
               if (selected.id === 'github') setGithubOpen(true);
+              else if (selected.id === 'yutong') setYutongOpen(true);
               else if (selected.id === 'qqmail') setMailOpen(true);
               else if (selected.id === 'mail-assistant') setMailAssistantOpen(true);
               else void connection.connect();
@@ -72,6 +76,7 @@ function ConnectorEntry({ connector: selected, query, onDouyinStart }: { connect
         </footer>
         {mailOpen ? <QQMailConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
         {githubOpen ? <GitHubConnectDialog busy={busy} error={connection.error} onConnect={connection.connect} onClose={() => setGithubOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
+        {yutongOpen ? <YutongConnectDialog busy={busy} error={connection.error} onConnect={connection.connect} onClose={() => setYutongOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
         {mailAssistantOpen ? <MailAssistantConnectDialog busy={busy} error={connection.error} account={state.accountLabel} onConnect={connection.connect} onClose={() => setMailAssistantOpen(false)} restoreFocus={() => connectButton.current?.focus()} /> : null}
       </article>;
 }

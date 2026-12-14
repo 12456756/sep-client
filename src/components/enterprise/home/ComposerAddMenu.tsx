@@ -9,6 +9,7 @@ import { connectorPreparationText } from '../../../features/enterprise/connector
 import type { ConnectorId } from '../../../shared/connectors'
 import { useAnchoredPopover } from '../use-anchored-popover'
 import { GitHubConnectDialog } from '../GitHubConnectDialog'
+import { YutongConnectDialog } from '../YutongConnectDialog'
 import { MailAssistantConnectDialog } from '../MailAssistantConnectDialog'
 import './composer-add-menu.css'
 
@@ -29,6 +30,7 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
   const [view, setView] = useState<'main' | 'connectors'>('main')
   const [managing, setManaging] = useState(false)
   const [githubOpen, setGithubOpen] = useState(false)
+  const [yutongOpen, setYutongOpen] = useState(false)
   const [mailAssistantOpen, setMailAssistantOpen] = useState(false)
   const { root, popover, position } = useAnchoredPopover(open, setOpen, true)
   const id = useId()
@@ -63,6 +65,7 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
         <ConnectorChoices demo={demo} selected={selected}
           onSelect={connectorId => { close(); onSelect(connectorId) }}
           onGitHubConnect={() => { close(); setGithubOpen(true) }}
+          onYutongConnect={() => { close(); setYutongOpen(true) }}
           onMailAssistantConnect={() => { close(); setMailAssistantOpen(true) }}
           onDouyinConnect={() => { close(); if (onManage) onManage(); else setManaging(true) }} />
         <div role="separator" />
@@ -70,6 +73,7 @@ export function ComposerAddMenu({ disabled, demo = false, selected, onFile, onSe
       </>}
     </div>, document.body) : null}
     {githubOpen ? <GitHubComposerConnect onClose={() => setGithubOpen(false)} restoreFocus={() => root.current?.querySelector('button')?.focus()} /> : null}
+    {yutongOpen ? <YutongComposerConnect onClose={() => setYutongOpen(false)} restoreFocus={() => root.current?.querySelector('button')?.focus()} onConnected={() => onSelect('yutong')} /> : null}
     {mailAssistantOpen ? <MailAssistantComposerConnect onClose={() => setMailAssistantOpen(false)} restoreFocus={() => root.current?.querySelector('button')?.focus()} onConnected={() => onSelect('mail-assistant')} /> : null}
     <Dialog.Root open={managing} onOpenChange={setManaging}><Dialog.Portal><Dialog.Overlay className="sep-composer-connectors-overlay" /><Dialog.Content className="sep-composer-connectors-dialog" aria-describedby={undefined} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setManaging(false) } else if (event.key === 'Tab') event.stopPropagation() }} onCloseAutoFocus={event => { event.preventDefault(); root.current?.querySelector('button')?.focus() }}>
       <div className="sep-composer-connectors-heading"><Dialog.Title>管理连接器</Dialog.Title><Dialog.Close asChild><button type="button" aria-label="关闭连接器管理" title="关闭"><X size={18} aria-hidden /></button></Dialog.Close></div>
@@ -83,6 +87,15 @@ function GitHubComposerConnect({ onClose, restoreFocus }: { onClose(): void; res
   return <GitHubConnectDialog busy={connection.busy} error={connection.error} onConnect={connection.connect} onClose={onClose} restoreFocus={restoreFocus} />
 }
 
+function YutongComposerConnect({ onClose, restoreFocus, onConnected }: { onClose(): void; restoreFocus(): void; onConnected(): void }): React.JSX.Element {
+  const connection = useConnectors('yutong')
+  return <YutongConnectDialog busy={connection.busy} error={connection.error} onClose={onClose} restoreFocus={restoreFocus} onConnect={async credentials => {
+    const connected = await connection.connect(credentials)
+    if (connected) onConnected()
+    return connected
+  }} />
+}
+
 function MailAssistantComposerConnect({ onClose, restoreFocus, onConnected }: { onClose(): void; restoreFocus(): void; onConnected(): void }): React.JSX.Element {
   const connection = useConnectors('mail-assistant')
   return <MailAssistantConnectDialog busy={connection.busy} error={connection.error} onClose={onClose} restoreFocus={restoreFocus} onConnect={async credentials => {
@@ -94,6 +107,7 @@ function MailAssistantComposerConnect({ onClose, restoreFocus, onConnected }: { 
 
 type ConnectorChoicesProps = Pick<Props, 'demo' | 'selected' | 'onSelect'> & {
   onGitHubConnect(): void
+  onYutongConnect(): void
   onMailAssistantConnect(): void
   onDouyinConnect(): void
 }
@@ -102,7 +116,7 @@ function ConnectorChoices(props: ConnectorChoicesProps): React.JSX.Element {
   return <>{CONNECTOR_CATALOG.map(connector => <ConnectorChoice key={connector.id} connector={connector} {...props} />)}</>
 }
 
-function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onMailAssistantConnect, onDouyinConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
+function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect, onYutongConnect, onMailAssistantConnect, onDouyinConnect }: ConnectorChoicesProps & { connector: ConnectorDefinition }): React.JSX.Element {
   const connection = useConnectors(connector.id)
   const connected = !demo && connection.state.status === 'connected'
   const authorizing = !demo && connection.state.status === 'authorizing'
@@ -114,6 +128,7 @@ function ConnectorChoice({ connector, demo, selected, onSelect, onGitHubConnect,
       onClick={() => {
         if (connected) onSelect(connector.id)
         else if (connector.id === 'github') onGitHubConnect()
+        else if (connector.id === 'yutong') onYutongConnect()
         else if (connector.id === 'mail-assistant') onMailAssistantConnect()
         else if (connector.id === 'douyin') onDouyinConnect()
         else void connection.connect()

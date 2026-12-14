@@ -56,6 +56,10 @@ export function createConnectorRegistry(options: {
       const { GitHubWorkspaceRuntime } = await import('../runtime/github-workspace')
       return new GitHubWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'github'), currentScope, request: options.request })
     },
+    yutong: async () => {
+      const { YutongWorkspaceRuntime } = await import('../runtime/yutong-workspace')
+      return new YutongWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'yutong'), currentScope, request: options.request })
+    },
     kdocs: async () => {
       const { KdocsWorkspaceRuntime } = await import('../runtime/kdocs-workspace')
       return new KdocsWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'kdocs'), currentScope, open })

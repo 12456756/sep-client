@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { MailAssistantCredentials } from './mail-assistant'
 
-export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox'])
+export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'yutong'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
 export const connectorStateSchema = z.object({
   id: connectorIdSchema,
@@ -31,4 +31,8 @@ export const gitHubCredentialsSchema = z.object({
   readOnly: z.boolean(),
 }).strict()
 export type GitHubCredentials = z.infer<typeof gitHubCredentialsSchema>
-export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials
+export const yutongCredentialsSchema = z.object({
+  apiKey: z.string().trim().min(13).max(512).regex(/^ytos_[A-Za-z0-9_-]+$/),
+}).strict()
+export type YutongCredentials = z.infer<typeof yutongCredentialsSchema>
+export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | YutongCredentials

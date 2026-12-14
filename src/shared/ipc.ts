@@ -343,6 +343,7 @@ export interface ElectronAPI {
   connectQQMail(credentials: import('./connectors').QQMailCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectMailAssistant(credentials: import('./mail-assistant').MailAssistantCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectGitHub(credentials: import('./connectors').GitHubCredentials): Promise<{ success: boolean; error?: IpcError }>
+  connectYutong(credentials: import('./connectors').YutongCredentials): Promise<{ success: boolean; error?: IpcError }>
   disconnectConnector(id: import('./connectors').ConnectorId): Promise<{ success: boolean; error?: IpcError }>
   resolveDouyinShare(url: string): Promise<IpcCommandResult & { data?: { id: string } }>
   getSkillImportState: () => Promise<IpcCommandResult & { data?: import('./skill-import-contracts').SkillImportStateView }>

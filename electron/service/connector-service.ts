@@ -1,4 +1,4 @@
-import { gitHubCredentialsSchema, qqMailCredentialsSchema, type ConnectorId, type ConnectorState, type GitHubCredentials, type QQMailCredentials } from '../../src/shared/connectors'
+import { gitHubCredentialsSchema, qqMailCredentialsSchema, type ConnectorId, type ConnectorState, type GitHubCredentials, type QQMailCredentials, type YutongCredentials, yutongCredentialsSchema } from '../../src/shared/connectors'
 import { MAIL_ASSISTANT_INVALID, mailAssistantCredentialsSchema, type MailAssistantCredentials } from '../../src/shared/mail-assistant'
 import { ConnectorInputError, ScheduledConnectorError } from '../domain/connectors'
 import type { ScheduledConnectorCatalog, ScheduledConnectorEntry } from '../../src/shared/scheduled-tasks'
@@ -14,6 +14,7 @@ export class ConnectorService {
   async connect(id: ConnectorId): Promise<void> {
     const owner = requireScope(this.scope)
     if (id === 'github') throw appError('INVALID_ARGUMENT', { message: '请填写 GitHub 个人访问令牌后连接。' })
+    if (id === 'yutong') throw appError('INVALID_ARGUMENT', { message: '请填写宇彤云 API Key 后连接。' })
     if (id === 'mail-assistant') throw appError('INVALID_ARGUMENT', { message: MAIL_ASSISTANT_INVALID })
     try { await (await (await this.runtime()).provider(id)).connect(owner) }
     catch (error) { throw appError('INVALID_ARGUMENT', { message: id === 'cad-toolbox' && error instanceof ConnectorInputError
@@ -63,5 +64,15 @@ export class ConnectorService {
       registry.warmCatalog?.('github', owner)
     }
     catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : 'GitHub 连接失败，请检查网络和系统安全存储后重试。' }) }
+  }
+  async connectYutong(credentials: YutongCredentials): Promise<void> {
+    const owner = requireScope(this.scope)
+    const parsed = yutongCredentialsSchema.safeParse(credentials)
+    if (!parsed.success) throw appError('INVALID_ARGUMENT', { message: '请输入有效的宇彤云 API Key。' })
+    try {
+      const registry = await this.runtime()
+      await (await registry.provider('yutong')).connect(owner, parsed.data)
+    }
+    catch (error) { throw appError('INVALID_ARGUMENT', { message: error instanceof ConnectorInputError ? error.message : '宇彤云连接失败，请检查网络、API Key 和 HTTP 服务后重试。' }) }
   }
 }

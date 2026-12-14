@@ -51,6 +51,8 @@
 .connector-card-heading { display: flex; align-items: center; gap: 12px; }
 .connector-logo { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; color: #0089ff; background: var(--ent-panel-subtle); border-radius: 8px; }
 .connector-logo img { width: 36px; height: 36px; object-fit: contain; }
+.connector-logo img.yutong-logo { width: 42px; height: 42px; }
+.yutong-connect-logo { width: 36px; height: 36px; flex: 0 0 36px; object-fit: contain; }
 .connector-card-heading h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
 .connector-card-heading > div { min-width: 0; }
 .connector-card-heading > div > span { color: var(--ent-ink-3); font-size: 11px; }

@@ -174,6 +174,8 @@ export class ConnectorRegistry implements ConnectorRegistryPort {
       revision: JSON.stringify(connected.map(({ id, binding }) => [id, binding.revision])),
       servers: connected.flatMap(({ binding }) => binding.servers),
       remoteReadOnlyTools: Object.fromEntries(connected.flatMap(({ binding }) => Object.entries(binding.remoteReadOnlyTools ?? {}))),
+      remoteToolAdapters: Object.fromEntries(connected.flatMap(({ binding }) => Object.entries(binding.remoteToolAdapters ?? {}))),
+      remotePlainHttpEndpoints: Object.fromEntries(connected.flatMap(({ binding }) => Object.entries(binding.remotePlainHttpEndpoints ?? {}))),
       remoteDeliveryReceipts: Object.fromEntries(connected.flatMap(({ binding }) => Object.entries(binding.remoteDeliveryReceipts ?? {}))),
       fetch: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input)).href

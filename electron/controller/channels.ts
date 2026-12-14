@@ -69,6 +69,7 @@ export const INVOKE_CHANNELS = {
   CONNECTOR_QQ_MAIL_CONNECT: 'connector:qq-mail-connect',
   CONNECTOR_MAIL_ASSISTANT_CONNECT: 'connector:mail-assistant-connect',
   CONNECTOR_GITHUB_CONNECT: 'connector:github-connect',
+  CONNECTOR_YUTONG_CONNECT: 'connector:yutong-connect',
   CONNECTOR_DISCONNECT: 'connector:disconnect',
   DOUYIN_RESOLVE_SHARE: 'connector:douyin-resolve-share',
   WECHAT_STATE: 'connector:wechat-state',

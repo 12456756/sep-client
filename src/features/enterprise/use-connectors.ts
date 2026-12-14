@@ -42,6 +42,7 @@ export function useConnectors(id: ConnectorId = 'dingtalk') {
     try {
       const result = await (action === 'disconnect' ? window.electronAPI.disconnectConnector(id)
         : id === 'github' && credentials && 'token' in credentials ? window.electronAPI.connectGitHub(credentials)
+        : id === 'yutong' && credentials && 'apiKey' in credentials ? window.electronAPI.connectYutong(credentials)
         : id === 'qqmail' && credentials && 'email' in credentials ? window.electronAPI.connectQQMail(credentials)
         : id === 'mail-assistant' && credentials && 'email' in credentials ? window.electronAPI.connectMailAssistant(credentials)
         : window.electronAPI.connectConnector(id));

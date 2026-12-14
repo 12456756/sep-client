@@ -1642,7 +1642,7 @@ export class PiCodingAgentAdapter implements PiAgentRuntime {
     const browserTools = browserToolAvailability(config)
     const publicReadConversationKey = config.browserOwner && !config.toolPolicy?.unattended ? config.sessionDir : undefined
     const hostMcp = await createHostMcpRuntime([...servers, ...(connector?.servers ?? [])], config.workspaceDir, builtinBrowser,
-      connector ? new Map(connector.servers.map(server => [server.name, connector.fetch])) : undefined,
+      connector ? new Map(connector.servers.map(server => [server.name, connector])) : undefined,
       detection => config.authorizeTool({ toolName: BROWSER_MODE_TOOL, input: { operation: 'manual-handoff', ...(detection ? { autoDetect: true } : {}) } }, detection), config.scheduledTools ? undefined : config.browserOwner,
       browserTools.has(BROWSER_SAVE_ASSETS) ? config.browserArtifactTaskId : undefined,
       config.scheduledTools || !config.toolPolicy?.unattended ? config.browserProfileScopeDir : undefined,

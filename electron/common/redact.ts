@@ -17,6 +17,7 @@ const MAX_DEPTH = 5
 /** 抹掉字符串里的 Bearer 令牌与查询串凭据，并限制长度。 */
 export function redactText(value: string, maxLength: number = MAX_STRING_LENGTH): string {
   const redacted = value
+    .replace(/ytos_[A-Za-z0-9_-]{8,}/g, '[redacted]')
     .replace(/Bearer\s+[^\s,;]+/gi, 'Bearer [redacted]')
     .replace(/Basic\s+[A-Za-z0-9+/=]+/gi, 'Basic [redacted]')
     .replace(/([?&](?:token|(?:access|refresh|id)[_-]?token|password|secret|api[_-]?key|sig|signature|x-amz-signature|x-amz-credential)=)[^&\s]+/gi, '$1[redacted]')

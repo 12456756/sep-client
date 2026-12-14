@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { McpServerConfig } from './pi-agent-runtime'
 
 const MAX_CONFIG_BYTES = 256_000
+export const YUTONG_HTTP_ENDPOINT = 'http://dev.yuutong.cloud/ai/mcp/open'
 const stringMap = z.record(z.string(), z.string())
 const toolNames = z.array(z.string().min(1).max(128)).max(128)
 const transportSchema = z.discriminatedUnion('type', [
@@ -15,10 +16,10 @@ const transportSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('streamable-http'),
     url: z.string().url().refine(value => {
+      if (!URL.canParse(value)) return false
       const url = new URL(value)
-      const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
       return !url.username && !url.password && !url.hash &&
-        (url.protocol === 'https:' || (url.protocol === 'http:' && local))
+        (url.protocol === 'https:' || url.protocol === 'http:')
     }),
     headers: stringMap.refine(headers => Object.entries(headers).every(([key, value]) =>
       /^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(key) && !/[\r\n]/.test(value),
@@ -41,10 +42,21 @@ const serversSchema = z.array(z.object({
   }
 })
 
-export function parseMcpServers(input: unknown): McpServerConfig[] {
+function allowedTransport({ name, transport, enabledTools, autoApproveTools }: McpServerConfig, allowYutongHttp: boolean): boolean {
+  if (transport.type === 'stdio') return true
+  const url = new URL(transport.url)
+  if (url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return true
+  // Only the authenticated built-in connector can opt into the documented HTTP endpoint.
+  return allowYutongHttp && name === 'yutong' && transport.url === YUTONG_HTTP_ENDPOINT && !transport.headers &&
+    enabledTools?.length === 1 && enabledTools[0] === 'queryDepartments' && !autoApproveTools?.length
+}
+
+export function parseMcpServers(input: unknown, allowYutongHttp = false): McpServerConfig[] {
   const result = serversSchema.safeParse(input)
   // Do not include Zod's input values: configuration may contain credentials.
-  if (!result.success) throw new Error('Invalid MCP configuration: check server names, transport, enabledTools and autoApproveTools.')
+  if (!result.success || result.data.some(server => !allowedTransport(server, allowYutongHttp))) {
+    throw new Error('Invalid MCP configuration: check server names, transport, enabledTools and autoApproveTools.')
+  }
   return result.data
 }
 

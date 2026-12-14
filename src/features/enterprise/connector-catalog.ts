@@ -5,6 +5,7 @@ import tmeetLogo from '../../assets/tencent-meeting.ico';
 import qqMailLogo from '../../assets/qq-mail.ico';
 import kdocsLogo from '../../assets/kdocs.png';
 import githubLogo from '../../assets/github.png';
+import yutongLogo from '../../assets/yutong-logo.png';
 import douyinLogo from '../../assets/douyin.svg';
 import type { ConnectorId } from '../../shared/connectors';
 
@@ -19,6 +20,12 @@ export interface ConnectorDefinition {
 }
 
 export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
+  {
+    id: 'yutong', name: '宇彤云 OS', category: '企业管理',
+    description: '只读查询当前员工有权访问的部门', authorizationAvailable: true,
+    logoUrl: yutongLogo,
+    capabilities: [{ name: '部门查询', description: '查看部门列表，或按部门名称关键词筛选。' }],
+  },
   {
     id: 'cad-toolbox', name: 'CAD 建模工具箱', category: 'CAD',
     description: '在本机生成三维模型和工程图，在对话中查看 STEP 模型。',
