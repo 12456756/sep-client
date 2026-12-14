@@ -35,7 +35,7 @@ export function createConnectorRegistry(options: {
     }
     const manifestPath = join(options.resourcesPath, 'connector-dependencies.json')
     const metadata = await lstat(manifestPath)
-    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 65536) throw new Error('Invalid connector dependency manifest')
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 8 * 1024 * 1024) throw new Error('Invalid connector dependency manifest')
     const manifest = connectorDependenciesSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')))
     const component = manifest.components.find(item => item.id === id && item.platform === process.platform && item.arch === process.arch)
     if (!component) throw new Error('Connector component unavailable for this platform')
@@ -50,7 +50,19 @@ export function createConnectorRegistry(options: {
   const registry = new ConnectorRegistry({
     'cad-toolbox': async () => {
       const { CadgenWorkspaceRuntime } = await import('../runtime/cadgen-workspace')
-      return new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope)
+      const { findUvx } = await import('../runtime/cadgen-environment')
+      const { createCadgenAssets } = await import('../runtime/cadgen-assets')
+      const executable = () => findUvx(userDataDir)
+      const runtime = new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope, executable)
+      const asset = createCadgenAssets(userDataDir, options.request ?? (async (input, init) => {
+        const { net } = await import('electron')
+        return net.fetch(input instanceof URL ? input.href : input, init)
+      }))
+      return managed(runtime, { ensure: async (signal, progress) => {
+        signal.throwIfAborted()
+        if (!asset) throw new Error('CAD components unavailable for this platform')
+        await asset.dependency.ensure(signal, progress)
+      } })
     },
     github: async () => {
       const { GitHubWorkspaceRuntime } = await import('../runtime/github-workspace')

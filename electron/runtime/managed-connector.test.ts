@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict'
 import type { ConnectorDependencyPort } from '../domain/connector-dependencies'
 import type { ConnectorRuntimePort } from '../domain/connectors'
 import { ManagedConnector } from './managed-connector'
+import type { ConnectorWorkspaceOutput } from '../domain/connectors'
 
 const owner = { enterpriseId: 'enterprise', memberId: 'member' }
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
@@ -114,4 +115,23 @@ test('cancelling while authorization starts does not wait for the browser before
   await tick()
   await managed.disconnect(owner)
   assert.equal((await managed.state(owner)).status, 'disconnected')
+})
+
+test('managed CAD commands retain the conversation output publisher', async () => {
+  const output: ConnectorWorkspaceOutput = { publish: async name => ({ path: name, registered: true }) }
+  const runtime: ConnectorRuntimePort = {
+    state: async () => ({ id: 'cad-toolbox', status: 'connected' }),
+    connect: async () => {}, disconnect: async () => {}, cancel: () => {},
+    binding: async () => ({ revision: 'cad', servers: [], fetch, commands: [{
+      id: 'cad-toolbox', name: 'CAD', instructions: { reference: '', schema: '', execute: '' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      execute: async (_args, _workspace, _signal, _scheduled, publisher) => {
+        assert.equal(publisher, output)
+        return { text: 'ok', isError: false }
+      },
+    }] }),
+  }
+  const managed = new ManagedConnector(runtime, { ensure: async () => {} }, () => owner)
+  const binding = await managed.binding(owner)
+  assert.equal((await binding!.commands![0].execute([], '.', undefined, undefined, output)).text, 'ok')
 })

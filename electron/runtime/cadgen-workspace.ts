@@ -1,24 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { access, realpath, stat } from 'node:fs/promises'
-import { constants } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { z } from 'zod'
 import type { ConnectorState } from '../../src/shared/connectors'
+import { logger } from '../common/logger'
 import type { ConnectorStore } from '../data/connector-store'
 import type { TaskOwnerScope } from '../data/scope-path'
 import { WriteChain } from '../data/write-chain'
 import { ConnectorInputError, type ConnectorBinding, type ConnectorRuntimePort, type ConnectorStdioServer,
   type ConnectorWorkspaceOutput } from '../domain/connectors'
 import { probeMcpServer } from '../pi/sdk/pi-mcp-client'
-import { cadgenJobSchema, cadgenUvArgs, cadgenVersion, runCadgenPython, type CadgenJob } from './cadgen-python'
+import { cadgenEnvironment, cadgenUvArgs, cadgenVersion, findUvx, prepareCadgenEnvironment } from './cadgen-environment'
+import { cadgenJobSchema, runCadgenPython, type CadgenJob } from './cadgen-python'
 
 const id = 'cad-toolbox'
 const version = cadgenVersion
 const recordSchema = z.object({ revision: z.uuid(), connectedAt: z.number(), cadgenVersion: z.literal(version) })
-const missingUv = '未找到 uvx。请安装 uv，并准备 cadgen 0.7.21 本地环境后重新连接。'
-const missingCadgen = '无法启动 cadgen MCP 0.7.21。请先准备版本匹配的本地环境，再重新连接。'
+const missingUv = 'CAD 运行组件尚未准备完成，请点击连接以下载组件。'
 const cancelled = 'CAD 建模工具箱连接已取消。'
+const probeTimeoutMs = 45_000
+const log = logger.child('cadgen-workspace')
 const disconnected = { id, status: 'disconnected', notice: '用本机 cadgen 环境建模，在对话中查看 STEP 模型。' } as const
 const workflow = [
   '用 build123d 编写一份独立的 Python 脚本。在 cad_toolbox_execute 传 ["build", JSON 字符串]，JSON 包含 name、code、formats。',
@@ -41,37 +41,26 @@ async function publishResult(output: ConnectorWorkspaceOutput, name: string, byt
   throw new ConnectorInputError('同名 CAD 文件过多，请使用另一个模型名称。')
 }
 
-export async function findUvx(): Promise<string | undefined> {
-  const program = process.platform === 'win32' ? 'uvx.exe' : 'uvx'
-  const roots = [join(homedir(), '.local', 'bin'), join(homedir(), '.cargo', 'bin'), ...(process.env.PATH ?? '').split(delimiter)]
-  for (const root of new Set(roots.filter(isAbsolute))) {
-    try {
-      const executable = await realpath(join(root, program))
-      if (!(await stat(executable)).isFile()) continue
-      await access(executable, constants.X_OK)
-      return executable
-    } catch { /* Try another installation directory. */ }
-  }
-}
-
 function server(executable: string): ConnectorStdioServer {
   return {
     name: 'cadgen',
     transport: { type: 'stdio', command: executable, cwd: tmpdir(),
       args: [...cadgenUvArgs, 'cadgen', 'mcp'],
-      env: { CADGEN_MCP_PRESENTATION: 'text', CADGEN_TELEMETRY: '0', CADGEN_UPDATE_CHECK: '0' } },
-    enabledTools: ['cad_show'], timeoutMs: 45_000,
+      env: { ...cadgenEnvironment(executable), CADGEN_MCP_PRESENTATION: 'text' } },
+    enabledTools: ['cad_show'], timeoutMs: probeTimeoutMs,
   }
 }
 
 export class CadgenWorkspaceRuntime implements ConnectorRuntimePort {
   private readonly writes = new WriteChain()
   private lease = new AbortController()
+  private preparing?: AbortSignal
 
   constructor(private readonly store: Pick<ConnectorStore, 'read' | 'write'>,
     private readonly currentScope: () => TaskOwnerScope | null,
     private readonly executable = findUvx, private readonly probe = probeMcpServer,
-    private readonly build = runCadgenPython) {}
+    private readonly build = runCadgenPython,
+    private readonly prepare = prepareCadgenEnvironment) {}
   private current(scope: TaskOwnerScope, lease = this.lease.signal): boolean {
     const owner = this.currentScope()
     return !lease.aborted && owner?.enterpriseId === scope.enterpriseId && owner.memberId === scope.memberId
@@ -80,6 +69,7 @@ export class CadgenWorkspaceRuntime implements ConnectorRuntimePort {
   async state(scope: TaskOwnerScope): Promise<ConnectorState> {
     const lease = this.lease.signal
     if (!this.current(scope, lease)) return disconnected
+    if (this.preparing === lease) return { id, status: 'preparing', notice: '正在准备 CAD 建模环境，首次下载可能需要几分钟。' }
     try {
       const record = recordSchema.safeParse(await this.store.read(scope))
       if (!this.current(scope, lease) || !record.success) return disconnected
@@ -98,11 +88,22 @@ export class CadgenWorkspaceRuntime implements ConnectorRuntimePort {
     }
     await this.writes.run(id, async () => {
       check()
+      this.preparing = lease
       const command = await this.executable()
       check()
       if (!command) throw new ConnectorInputError(missingUv)
-      try { await this.probe({ ...server(command), timeoutMs: 15_000 }, tmpdir(), version, lease) }
-      catch { check(); throw new ConnectorInputError(missingCadgen) }
+      try { await this.prepare(command, lease) }
+      catch (error) { check(); throw error }
+      check()
+      const deadline = AbortSignal.timeout(probeTimeoutMs)
+      try { await this.probe(server(command), tmpdir(), version, AbortSignal.any([lease, deadline])) }
+      catch {
+        check()
+        log.warn('CAD MCP validation failed', { timedOut: deadline.aborted })
+        throw new ConnectorInputError(deadline.aborted
+          ? '启动 CAD 服务超时，请重试连接。'
+          : `CAD 环境已准备，但 cadgen MCP ${version} 启动或校验失败，请重试连接。`)
+      }
       check()
       const previous = await this.store.read(scope)
       check()
@@ -112,7 +113,7 @@ export class CadgenWorkspaceRuntime implements ConnectorRuntimePort {
         throw new ConnectorInputError(cancelled)
       }
       this.cancel()
-    })
+    }).finally(() => { if (this.preparing === lease) this.preparing = undefined })
   }
 
   async disconnect(scope: TaskOwnerScope): Promise<void> {

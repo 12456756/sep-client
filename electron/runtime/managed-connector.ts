@@ -86,7 +86,7 @@ export class ManagedConnector implements ConnectorRuntimePort {
     return { ...binding, commands: binding.commands?.map(command => ({ ...command,
       reference: async (path, source) => command.reference(path, await ready(source)),
       schema: async (path, source) => command.schema(path, await ready(source)),
-      execute: async (args, workspace, source, scheduled) => command.execute(args, workspace, await ready(source), scheduled),
+      execute: async (args, workspace, source, scheduled, output, files) => command.execute(args, workspace, await ready(source), scheduled, output, files),
     })) }
   }
   async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> { return this.runtime.localAuthorization?.(scope) }

@@ -41,7 +41,7 @@ export class ConnectorDependencies implements ConnectorDependencyPort {
   }
   private async prepare(work: Work): Promise<void> {
     const { component } = this.store
-    const signal = AbortSignal.any([work.controller.signal, AbortSignal.timeout(300000)])
+    const signal = AbortSignal.any([work.controller.signal, AbortSignal.timeout(component.id === 'cad-toolbox' ? 900000 : 300000)])
     if (await this.store.ready()) return
     signal.throwIfAborted()
     const notify = (phase: DependencyProgress['phase'], received: number): void => {

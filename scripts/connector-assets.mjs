@@ -8,6 +8,7 @@ import { zipSync } from 'fflate'
 import { prepareDingTalk } from './dingtalk-assets.mjs'
 import { prepareFeishu } from './feishu-assets.mjs'
 import { prepareWecom } from './wecom-assets.mjs'
+import { prepareCadgenBundle } from './cadgen-assets.mjs'
 
 const require = createRequire(import.meta.url)
 const execute = promisify(execFile)
@@ -91,6 +92,9 @@ export async function afterConnectorPack(context) {
       await notarizeArchive(context, join(output, component.archive))
       components.push(component)
     }
+    const cad = await prepareCadgenBundle(output, platform, arch, path => signBinary(context, path))
+    await notarizeArchive(context, join(output, cad.archive))
+    components.push(cad)
     const manifest = JSON.stringify({ schemaVersion: 1, components }, null, 2) + '\n'
     await mkdir(resources, { recursive: true })
     await writeFile(join(resources, 'connector-dependencies.json'), manifest)
