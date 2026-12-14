@@ -7,6 +7,7 @@ const connectors: Record<ConnectorId, string> = {
   tmeet: '腾讯会议|Tencent Meeting', qqmail: 'QQ邮箱|QQ 邮箱|QQMail', 'mail-assistant': '邮件助手|Mail Assistant',
   kdocs: '金山文档|KDocs', github: 'GitHub', 'cad-toolbox': 'CAD 建模工具箱|CAD Toolbox',
   yutong: '宇彤云 OS|宇彤云|Yutong',
+  wangdiantong: '旺店通旗舰版 ERP|旺店通旗舰版|旺店通|Wangdiantong',
 }
 
 export function missingScheduledConnectors(goal: string, plan: ScheduledWorkPlan, catalog?: ScheduledConnectorCatalog): ConnectorId[] {

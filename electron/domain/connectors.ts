@@ -63,6 +63,7 @@ export interface ConnectorCommandBinding {
   id: ConnectorId
   name: string
   requiresWorkspaceOutput?: boolean
+  optionalWorkspaceOutput?: boolean
   instructions: { reference: string; schema: string; execute: string }
   reference(path: string, signal?: AbortSignal): Promise<string>
   schema(path: string, signal?: AbortSignal): Promise<ConnectorCommandResult>
@@ -77,6 +78,7 @@ export interface ConnectorFileReader {
 }
 export interface ConnectorWorkspaceOutput {
   publish(filename: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
+  publishPlanned?(id: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>
 }
 export interface ScheduledExternalOperation {
   identity: readonly unknown[]; target?: string

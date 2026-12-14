@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { MailAssistantCredentials } from './mail-assistant'
 
-export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'yutong'])
+export const connectorIdSchema = z.enum(['dingtalk', 'feishu', 'wecom', 'douyin', 'tmeet', 'qqmail', 'mail-assistant', 'kdocs', 'github', 'cad-toolbox', 'yutong', 'wangdiantong'])
 export type ConnectorId = z.infer<typeof connectorIdSchema>
 export const connectorStateSchema = z.object({
   id: connectorIdSchema,
@@ -35,4 +35,14 @@ export const yutongCredentialsSchema = z.object({
   apiKey: z.string().trim().min(13).max(512).regex(/^ytos_[A-Za-z0-9_-]+$/),
 }).strict()
 export type YutongCredentials = z.infer<typeof yutongCredentialsSchema>
-export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | YutongCredentials
+const applicationField = z.string().trim().min(1).max(256).regex(/^[^\s\p{Cc}]+$/u)
+export const wangdiantongCredentialsSchema = z.object({
+  environment: z.enum(['production', 'test']).default('production'),
+  sid: applicationField,
+  appKey: applicationField,
+  appSecret: z.string().trim().max(512).regex(/^[^:\s\p{Cc}]+:[^:\s\p{Cc}]+$/u),
+}).strict()
+export type WangdiantongCredentials = z.infer<typeof wangdiantongCredentialsSchema>
+export const WANGDIANTONG_NAME = '旺店通旗舰版 ERP'
+export const WANGDIANTONG_CREDENTIALS_INVALID = '请输入环境、卖家账号、AppKey 和 secret:salt 格式的 AppSecret。'
+export type ConnectorCredentials = MailAssistantCredentials | GitHubCredentials | YutongCredentials | WangdiantongCredentials
