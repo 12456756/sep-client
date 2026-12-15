@@ -8,6 +8,8 @@ import { zipSync } from 'fflate'
 import { prepareDingTalk } from './dingtalk-assets.mjs'
 import { prepareFeishu } from './feishu-assets.mjs'
 import { prepareWecom } from './wecom-assets.mjs'
+import { databaseRelease, prepareDatabase } from './database-assets.mjs'
+import { prepareCadgenBundle } from './cadgen-assets.mjs'
 
 const require = createRequire(import.meta.url)
 const execute = promisify(execFile)
@@ -16,6 +18,7 @@ const specs = [
   { id: 'dingtalk', version: '1.0.68', binary: 'dws', prepare: prepareDingTalk },
   { id: 'feishu', version: '1.0.100', binary: 'lark-cli', prepare: prepareFeishu },
   { id: 'wecom', version: '1.3.4', binary: 'wecom-cli', prepare: prepareWecom },
+  { id: 'database', version: databaseRelease.version, binary: 'db-mcp-server', prepare: prepareDatabase },
 ]
 
 async function signBinary(context, binary) {
@@ -91,6 +94,9 @@ export async function afterConnectorPack(context) {
       await notarizeArchive(context, join(output, component.archive))
       components.push(component)
     }
+    const cad = await prepareCadgenBundle(output, platform, arch, path => signBinary(context, path))
+    await notarizeArchive(context, join(output, cad.archive))
+    components.push(cad)
     const manifest = JSON.stringify({ schemaVersion: 1, components }, null, 2) + '\n'
     await mkdir(resources, { recursive: true })
     await writeFile(join(resources, 'connector-dependencies.json'), manifest)

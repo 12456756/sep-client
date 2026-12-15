@@ -30,7 +30,7 @@ test('CAD connector delivers the script and declared artifacts through the manag
       runs++
       assert.deepEqual(job.formats, ['step', 'pdf'])
       return [{ format: 'step', bytes: Buffer.from('ISO-10303-21;') }, { format: 'pdf', bytes: Buffer.from('%PDF-1.7') }]
-    })
+    }, async () => {})
   await provider.connect(scope)
   const binding = await provider.binding(scope)
   const registered: string[] = []

@@ -12,7 +12,7 @@ import { prepareBrowserProfile, prepareBrowserProfileScope } from '../../data/br
 import { logger } from '../../common/logger'
 import { settleWithTimeout, TimeoutError, withTimeout } from '../../common/with-timeout'
 import type { McpServerConfig } from './pi-agent-runtime'
-import { createMcpRuntime, type BrowserToolFailure, type McpRuntime, type McpToolResult } from './pi-mcp-client'
+import { createMcpRuntime, type BrowserToolFailure, type McpFetches, type McpRuntime, type McpToolResult } from './pi-mcp-client'
 import { createBrowserWindowController, type BrowserWindowController } from './pi-browser-window'
 import type { BrowserHandoff, SharedBrowserOwner } from './pi-browser-owner'
 import { BROWSER_SAVE_ASSETS, BrowserPageAssets, createBrowserPageTools } from './pi-browser-page-tools'
@@ -467,7 +467,7 @@ export class BrowserModeSession {
 /** Only the built-in preset gets mode switching; explicit host MCP configurations keep their transport. */
 export async function createHostMcpRuntime(
   servers: readonly McpServerConfig[], workspaceDir: string, builtinBrowser: boolean,
-  fetches?: ReadonlyMap<string, typeof fetch>,
+  fetches?: McpFetches,
   waitForHuman?: BrowserHandoff,
   owner?: SharedBrowserOwner,
   browserArtifactTaskId?: string,

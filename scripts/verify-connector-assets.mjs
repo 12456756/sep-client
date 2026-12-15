@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const targets = ['win32-x64', 'darwin-x64', 'darwin-arm64']
-const ids = ['dingtalk', 'feishu', 'wecom']
+const ids = ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']
 
 export async function connectorArtifactPlan(source, { required = false } = {}) {
   const root = join(source, 'connector-assets')
@@ -19,12 +19,12 @@ export async function connectorArtifactPlan(source, { required = false } = {}) {
   for (const target of targets) {
     const manifestPath = join(root, `${target}.json`)
     const metadata = await lstat(manifestPath)
-    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 65536) throw new Error('Unsafe connector manifest')
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 8 * 1024 * 1024) throw new Error('Unsafe connector manifest')
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-    if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.components) || manifest.components.length !== 3) throw new Error('Invalid connector manifest')
+    if (manifest.schemaVersion !== 1 || !Array.isArray(manifest.components) || manifest.components.length !== ids.length) throw new Error('Invalid connector manifest')
     for (const id of ids) {
       const component = manifest.components.find(item => item.id === id)
-      if (!component || `${component.platform}-${component.arch}` !== target || !/^\d+\.\d+\.\d+$/.test(component.version) || !/^[a-f0-9]{64}$/.test(component.sha256) || !Number.isSafeInteger(component.bytes) || component.bytes < 1 || component.bytes > 128 * 1024 * 1024) throw new Error('Invalid connector component')
+      if (!component || `${component.platform}-${component.arch}` !== target || !/^\d+\.\d+\.\d+$/.test(component.version) || !/^[a-f0-9]{64}$/.test(component.sha256) || !Number.isSafeInteger(component.bytes) || component.bytes < 1 || component.bytes > (id === 'cad-toolbox' ? 512 : 128) * 1024 * 1024) throw new Error('Invalid connector component')
       const name = `${id}-${component.version}-${target}-${component.sha256}.zip`
       if (component.archive !== name) throw new Error('Invalid connector archive path')
       const file = join(root, name)

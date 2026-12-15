@@ -51,7 +51,7 @@ export function runtimeFeedback(error: unknown): RuntimeFailure {
       const body: unknown = JSON.parse(publicMessage)
       if (body && typeof body === 'object' && !Array.isArray(body) && 'message' in body && typeof body.message === 'string') publicMessage = body.message
     } catch { /* SDK errors may contain either plain text or a serialized error object. */ }
-    if (publicMessage.startsWith('模型请求参数无效：')) return { code: 'REQUEST_DENIED', message: gatewayInvalidRequestMessage({ message: publicMessage }) }
+    if (publicMessage.startsWith('模型请求参数无效：')) return { code: 'MODEL_INVALID_REQUEST', message: gatewayInvalidRequestMessage({ message: publicMessage }) }
     const known = (Object.keys(RUNTIME_FAILURE_MESSAGES) as RuntimeFailureCode[]).find(code => RUNTIME_FAILURE_MESSAGES[code] === publicMessage)
     if (known) return failure(known)
     if (Object.hasOwn(legacyFailures, error.message)) return failure(legacyFailures[error.message])

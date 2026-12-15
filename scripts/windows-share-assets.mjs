@@ -1,12 +1,16 @@
 import { execFile } from 'node:child_process'
 import { createHash, X509Certificate } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { SaxesParser } from 'saxes'
+import { buildWindowsWechatShareTarget } from './build-windows-wechat-share-target.mjs'
 
 const exec = promisify(execFile)
 const msixName = 'YuanjiAI.ShareTarget.msix'
+const unsignedName = 'YuanjiAI.ShareTarget.unsigned.msix'
 const certificateName = 'YuanjiAI.ShareTarget.cer'
 const publisher = 'CN=YuanjiAI Share Target Local Integration'
 const foundation = 'http://schemas.microsoft.com/appx/manifest/foundation/windows10'
@@ -63,8 +67,10 @@ async function inspectPackage(file, env, unsigned = false) {
     $s = Get-AuthenticodeSignature -LiteralPath $env:SEP_WECHAT_VERIFY_FILE
     $field = $s.GetType().GetField('win32Error', [Reflection.BindingFlags]'Instance,NonPublic')
     $code = if ($field) { '{0:X8}' -f $field.GetValue($s) } else { '' }
+    $subject = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { $null }
+    $thumbprint = if ($s.SignerCertificate) { $s.SignerCertificate.Thumbprint } else { $null }
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    @{ manifest = $manifest; status = $s.Status.ToString(); code = $code; subject = $s.SignerCertificate.Subject; thumbprint = $s.SignerCertificate.Thumbprint } | ConvertTo-Json -Compress
+    @{ manifest = $manifest; status = $s.Status.ToString(); code = $code; subject = $subject; thumbprint = $thumbprint } | ConvertTo-Json -Compress
   `
   const { stdout } = await exec(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
     env: { ...childEnv, SEP_WECHAT_VERIFY_FILE: file }, windowsHide: true, timeout: 30_000, maxBuffer: 512 * 1024,
@@ -72,26 +78,45 @@ async function inspectPackage(file, env, unsigned = false) {
   return JSON.parse(stdout)
 }
 
-export async function afterWindowsSharePack(context, { env = process.env, inspect = inspectPackage } = {}) {
+export async function afterWindowsSharePack(context, { env = process.env, inspect = inspectPackage, build = buildWindowsWechatShareTarget } = {}) {
   const source = env.SEP_WINDOWS_SHARE_TARGET_DIR?.trim()
   const unsigned = env.SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX?.trim()
-  if (context.electronPlatformName !== 'win32' || context.arch !== 1 || (!source && !unsigned)) return
+  if (context.electronPlatformName !== 'win32' || context.arch !== 1) return
   if (source && unsigned) throw new Error('Choose exactly one Windows share target signing mode')
   const destination = join(context.appOutDir, 'resources', 'windows-share-target')
-  if (unsigned) {
-    if (!isAbsolute(unsigned) || !unsigned.toLowerCase().endsWith('.msix')) throw new Error('SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX must be an absolute MSIX path')
-    const msix = await readFile(unsigned)
-    if (!msix.length || msix.length > 2 * 1024 * 1024) throw new Error('Unexpected unsigned Windows share target size')
-    const details = await inspect(unsigned, env, true)
-    if (details.status !== 'NotSigned' || details.subject) throw new Error('Local signing requires a genuinely unsigned Windows share target')
-    const version = validateWindowsShareManifest(details.manifest)
-    if (!(await readFile(unsigned)).equals(msix)) throw new Error('Windows share target changed during verification')
-    await mkdir(destination, { recursive: true })
-    await writeFile(join(destination, 'YuanjiAI.ShareTarget.unsigned.msix'), msix, { flag: 'wx' })
-    await writeFile(join(destination, 'unsigned-sha256.txt'), `${createHash('sha256').update(msix).digest('hex')}\n`, { flag: 'wx' })
-    await writeFile(join(destination, 'version.txt'), `${version}\n`, { flag: 'wx' })
-    return
+  if (source) return stageSigned(source, destination, env, inspect)
+  if (unsigned) return stageUnsigned(unsigned, destination, env, inspect)
+
+  const parent = await realpath(tmpdir())
+  const work = await mkdtemp(join(parent, 'csep-share-'))
+  try {
+    await stageUnsigned(await build(work, { env }), destination, env, inspect)
+  } finally {
+    if (dirname(work) !== parent || await realpath(work) !== work) throw new Error('Windows share build cleanup path changed')
+    await rm(work, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 })
   }
+}
+
+async function inspectUnsigned(unsigned, env, inspect) {
+  if (!isAbsolute(unsigned) || !unsigned.toLowerCase().endsWith('.msix')) throw new Error('Unsigned Windows share target must be an absolute MSIX path')
+  const msix = await readFile(unsigned)
+  if (!msix.length || msix.length > 2 * 1024 * 1024) throw new Error('Unexpected unsigned Windows share target size')
+  const details = await inspect(unsigned, env, true)
+  if (details.status !== 'NotSigned' || details.subject) throw new Error('Local signing requires a genuinely unsigned Windows share target')
+  const version = validateWindowsShareManifest(details.manifest)
+  if (!(await readFile(unsigned)).equals(msix)) throw new Error('Windows share target changed during verification')
+  return { msix, version }
+}
+
+async function stageUnsigned(unsigned, destination, env, inspect) {
+  const { msix, version } = await inspectUnsigned(unsigned, env, inspect)
+  await mkdir(destination, { recursive: true })
+  await writeFile(join(destination, unsignedName), msix, { flag: 'wx' })
+  await writeFile(join(destination, 'unsigned-sha256.txt'), `${createHash('sha256').update(msix).digest('hex')}\n`, { flag: 'wx' })
+  await writeFile(join(destination, 'version.txt'), `${version}\n`, { flag: 'wx' })
+}
+
+async function inspectSigned(source, env, inspect) {
   if (!isAbsolute(source)) throw new Error('SEP_WINDOWS_SHARE_TARGET_DIR must be absolute')
   const sourceMsix = join(source, msixName)
   const msix = await readFile(sourceMsix)
@@ -109,9 +134,38 @@ export async function afterWindowsSharePack(context, { env = process.env, inspec
   // Allow only the Windows untrusted-root result for a documented internal cert, never a bad digest or an unsigned file.
   if (signer.status !== 'Valid' && !(leaf && signer.code === '800B0109')) throw new Error('Windows share target signature verification failed')
   if (!(await readFile(sourceMsix)).equals(msix)) throw new Error('Windows share target changed during verification')
+  return { msix, certificate, version }
+}
 
+async function stageSigned(source, destination, env, inspect) {
+  const { msix, certificate, version } = await inspectSigned(source, env, inspect)
   await mkdir(destination, { recursive: true })
   await writeFile(join(destination, msixName), msix, { flag: 'wx' })
   if (certificate) await writeFile(join(destination, certificateName), certificate, { flag: 'wx' })
   await writeFile(join(destination, 'version.txt'), `${version}\n`, { flag: 'wx' })
+}
+
+export async function verifyBundledWindowsShareTarget(resourcesRoot, { env = process.env, inspect = inspectPackage } = {}) {
+  if (!isAbsolute(resourcesRoot)) throw new Error('Specify an absolute packaged resources directory')
+  const directory = join(resourcesRoot, 'windows-share-target')
+  const entries = await readdir(directory, { withFileTypes: true })
+  const signed = entries.some(entry => entry.name === msixName)
+  const allowed = signed ? [msixName, certificateName, 'version.txt'] : [unsignedName, 'unsigned-sha256.txt', 'version.txt']
+  if (entries.some(entry => !entry.isFile() || !allowed.includes(entry.name))) throw new Error('Unexpected Windows share target resource')
+  const { msix, version } = signed ? await inspectSigned(directory, env, inspect) : await inspectUnsigned(join(directory, unsignedName), env, inspect)
+  const sha256 = createHash('sha256').update(msix).digest('hex')
+  if (!signed && (await readFile(join(directory, 'unsigned-sha256.txt'), 'utf8')).trim() !== sha256) throw new Error('Bundled Windows share target SHA-256 mismatch')
+  if ((await readFile(join(directory, 'version.txt'), 'utf8')).trim() !== version) throw new Error('Bundled Windows share target version mismatch')
+  return { signed, version, bytes: msix.length, sha256 }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    const [action, resourcesRoot, ...extra] = process.argv.slice(2)
+    if (action !== '--verify' || !resourcesRoot || extra.length) throw new Error('Usage: node scripts/windows-share-assets.mjs --verify <absolute-resources-directory>')
+    console.log(JSON.stringify(await verifyBundledWindowsShareTarget(resourcesRoot)))
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
 }

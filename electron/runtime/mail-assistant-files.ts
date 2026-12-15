@@ -35,7 +35,7 @@ export function mailAssistantFileReader(workspaceDir: string, policy: ToolPolicy
             after.nlink !== 1n || permitted(input) !== path || await realpath(path) !== path) return denied()
           signal.throwIfAborted()
           assertCurrent?.()
-          return { path, bytes: buffer.subarray(0, bytesRead) }
+          return { path, bytes: buffer.subarray(0, bytesRead), displayName: policy?.attachmentNamesByPath?.get(path) }
         } finally { await handle.close() }
       } catch (error) {
         signal.throwIfAborted()

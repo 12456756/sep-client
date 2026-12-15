@@ -13,7 +13,8 @@ import { advanceModelRequestProgress, type ModelRequestProgress } from '../../do
 import { GatewayRetryWait } from './gateway-retry-wait'
 import { conversationScheduleToolInput, CREATE_SCHEDULED_TASK_TOOL } from '../../../src/shared/scheduled-creation'
 import { RUNTIME_FAILURE_MESSAGES } from '../../../src/shared/runtime-feedback'
-import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { DELETE_SCHEDULED_TASK_TOOL, SCHEDULE_MANAGEMENT_TOOLS, SCHEDULE_QUERY_TOOL, UPDATE_SCHEDULED_TASK_TOOL, type ScheduleManagementRequest } from '../../../src/shared/scheduled-management'
+import { conversationScheduleManagementTools } from './pi-conversation-schedule'
 
 const temporaryDirectories: string[] = []
 
@@ -305,7 +306,28 @@ describe('PiTaskWorker', () => {
       assert.equal(parameters.type, 'object')
       assert.deepEqual(Object.keys(parameters.properties), ['action', 'candidate', 'sourceTurns'])
       assert.equal(parameters.additionalProperties, false)
-      for (const name of SCHEDULE_MANAGEMENT_TOOLS) assert.ok(requests[0].tools?.some(tool => tool.function.name === name), name)
+      const advertisedTools = requests[0].tools
+      assert.ok(advertisedTools)
+      const schemas = new Map(advertisedTools.map(({ function: { name, parameters } }) => [name, parameters]))
+      for (const name of SCHEDULE_MANAGEMENT_TOOLS) assert.ok(schemas.has(name), name)
+      for (const [name, schema] of schemas) {
+        assert.ok(schema && typeof schema === 'object' && 'type' in schema, name)
+        assert.equal(schema.type, 'object', name)
+        for (const keyword of ['oneOf', 'anyOf', 'allOf', 'enum', 'const', 'not']) {
+          assert.ok(!Object.hasOwn(schema, keyword), `${name} has forbidden root keyword ${keyword}`)
+        }
+      }
+      const querySchema = schemas.get(SCHEDULE_QUERY_TOOL) as typeof parameters & { required: string[] }
+      assert.deepEqual(querySchema.required, ['view'])
+      assert.deepEqual(Object.keys(querySchema.properties).sort(), [
+        'creationId', 'group', 'includeDeleted', 'includeGoal', 'limit', 'offset', 'runId', 'search', 'target', 'view',
+      ])
+      assert.deepEqual(querySchema.properties.view, { type: 'string', enum: ['tasks', 'task', 'runs', 'run', 'creations', 'creation'] })
+      const updateSchema = schemas.get(UPDATE_SCHEDULED_TASK_TOOL) as typeof querySchema
+      assert.deepEqual(updateSchema.required, ['target'])
+      assert.deepEqual(Object.keys(updateSchema.properties).sort(), [
+        'configuration', 'expectedRevision', 'goal', 'inspect', 'target', 'time', 'timezone', 'title',
+      ])
       await planned.run('Run a previously scheduled job')
       assert.equal(requests.length, 2)
       assert.ok(!requests[1].tools?.some(tool => tool.function.name === CREATE_SCHEDULED_TASK_TOOL))
@@ -327,6 +349,64 @@ describe('PiTaskWorker', () => {
       server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
+  })
+
+  it('exposes a read-only query with an object schema and validates its arguments before dispatch', async () => {
+    const calls: ScheduleManagementRequest[] = []
+    const tools = conversationScheduleManagementTools(async request => {
+      calls.push(request)
+      return { status: 'ok', data: null }
+    }, true)
+    assert.ok(tools.every(({ parameters }) => 'type' in parameters && parameters.type === 'object'))
+    assert.ok(!tools.some(tool => tool.name === UPDATE_SCHEDULED_TASK_TOOL))
+    const query = tools.find(tool => tool.name === SCHEDULE_QUERY_TOOL)
+    assert.ok(query)
+    assert.ok('properties' in query.parameters)
+    for (const input of [{ view: 'run' }, { view: 'tasks', runId: 'run-id' }, { view: 'run', runId: 'run-id', target: { id: 'task-id' } }]) {
+      await assert.rejects(query.execute('query', input, undefined, undefined, undefined as never))
+    }
+    assert.deepEqual(calls, [])
+    const creationId = '3f274621-bd4e-4c5e-a268-3cdaeae7e519'
+    const inputs = [
+      { view: 'tasks', group: 'enabled', offset: 0, limit: 5 },
+      { view: 'task', target: { id: 'task-id' }, includeGoal: true },
+      { view: 'runs', target: { id: 'task-id' }, limit: 5 },
+      { view: 'run', runId: 'run-id' },
+      { view: 'creations', offset: 5, limit: 5 },
+      { view: 'creation', creationId },
+    ]
+    for (const input of inputs) await query.execute('query', input, undefined, undefined, undefined as never)
+    assert.deepEqual(calls, inputs.map(input => ({ tool: SCHEDULE_QUERY_TOOL, input })))
+  })
+
+  it('advertises a flat update object and retains strict union validation at execution', async () => {
+    const calls: ScheduleManagementRequest[] = []
+    const tools = conversationScheduleManagementTools(async request => {
+      calls.push(request)
+      return { status: 'ok', data: null }
+    })
+    const update = tools.find(tool => tool.name === UPDATE_SCHEDULED_TASK_TOOL)
+    assert.ok(update)
+    assert.ok('properties' in update.parameters)
+    const target = { id: 'task-id' }
+    const configuration = {
+      name: 'Updated task', scheduledAt: 1800000000000, timezone: 'Asia/Shanghai',
+      recurrence: { frequency: 'once', interval: 1 }, goal: 'Updated goal',
+      executor: { mode: 'general', modelId: 'test-model' }, outputDirectory: null,
+    }
+    for (const input of [
+      { target },
+      { target, inspect: true, title: 'Unexpected mixed field' },
+      { target, configuration },
+      { target, configuration, expectedRevision: 1, title: 'Unexpected mixed field' },
+      { target, title: 'Task', timezone: 'Asia/Shanghai' },
+    ]) {
+      await assert.rejects(update.execute('update', input, undefined, undefined, undefined as never))
+    }
+    assert.deepEqual(calls, [])
+    const inputs = [{ target, title: 'Updated task' }, { target, inspect: true }, { target, configuration, expectedRevision: 1 }]
+    for (const input of inputs) await update.execute('update', input, undefined, undefined, undefined as never)
+    assert.deepEqual(calls, inputs.map(input => ({ tool: UPDATE_SCHEDULED_TASK_TOOL, input })))
   })
 
   it('rebinds scheduled creation to the newest turn and revokes callbacks from a disposed session', async () => {

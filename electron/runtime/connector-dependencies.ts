@@ -14,7 +14,8 @@ interface Work {
 export class ConnectorDependencies implements ConnectorDependencyPort {
   private work?: Work
   constructor(private readonly store: ConnectorAssetStore, private readonly request: typeof fetch = fetch,
-    private readonly origin = CONNECTOR_ASSET_ORIGIN) {}
+    private readonly origin = CONNECTOR_ASSET_ORIGIN,
+    private readonly redirect: NonNullable<Parameters<typeof fetch>[1]>['redirect'] = 'error') {}
   async ensure(signal: AbortSignal, progress: (value: DependencyProgress) => void): Promise<void> {
     signal.throwIfAborted()
     if (!this.work || this.work.controller.signal.aborted) {
@@ -41,7 +42,7 @@ export class ConnectorDependencies implements ConnectorDependencyPort {
   }
   private async prepare(work: Work): Promise<void> {
     const { component } = this.store
-    const signal = AbortSignal.any([work.controller.signal, AbortSignal.timeout(300000)])
+    const signal = AbortSignal.any([work.controller.signal, AbortSignal.timeout(component.id === 'cad-toolbox' ? 900000 : 300000)])
     if (await this.store.ready()) return
     signal.throwIfAborted()
     const notify = (phase: DependencyProgress['phase'], received: number): void => {
@@ -49,7 +50,7 @@ export class ConnectorDependencies implements ConnectorDependencyPort {
       for (const listener of work.listeners) listener(work.progress)
     }
     notify('downloading', 0)
-    const response = await this.request(new URL(component.archive, this.origin), { signal, redirect: 'error', credentials: 'omit' })
+    const response = await this.request(new URL(component.archive, this.origin), { signal, redirect: this.redirect, credentials: 'omit' })
     if (!response.ok || !response.body) throw new Error('Connector download unavailable')
     const reader = response.body.getReader()
     const chunks: Uint8Array[] = []

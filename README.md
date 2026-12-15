@@ -88,11 +88,7 @@ npm run poc:04
 
 ### CAD 建模与查看器
 
-桌面客户端的「连接器」页可连接 `cadgen MCP 0.7.21`。安装 uv 后，运行一次以下命令准备固定版本的本地环境。应用连接时会使用缓存。
-
-```sh
-uvx --no-config --managed-python --python 3.13 --from cadgen==0.7.21 cadgen --help
-```
+在桌面客户端的「连接器」页连接 CAD 建模工具箱。生产客户端从 `https://sep.longdaoec.com/sep-client/stable/connector-assets/` 下载并校验 CAD 组件包，包内包含 uv、Python 3.13 和 `cadgen 0.7.21` 的全部运行依赖，随后离线准备环境并验证 CAD 服务。下载过程显示进度，支持取消和失败重试，后续连接复用本地缓存。开发启动命令会预先生成本机目标的组件包。
 
 在可写对话中选择 CAD 连接器，输入建模要求并指定 STEP 或工程图 PDF。模型生成的 Python 脚本由 `uvx` 管理的 Python 3.13 在临时目录中执行，无需安装 Docker 或单独安装 Python。脚本以当前用户权限执行，受管理模式下会请求工具确认。原始脚本和声明的产物会登记到生成它们的回复里。回复中的 STEP 使用 cadgen 的内嵌查看器，查看器不可用时使用客户端的 STEP 预览。成果列表也提供 STEP 预览。
 
@@ -157,6 +153,26 @@ npm run dev      # 开发模式 (hot reload)
 npm run build    # 构建生产版本
 npm run package  # stable 本地包，输出到 dist/local/stable
 ```
+
+#### 在开发版验证原生脚本沙箱
+
+不用打包。在 `CSEP` 目录运行以下命令。首次准备的目标须是仓库外尚不存在的绝对路径，之后直接复用。Windows 请使用普通用户的 PowerShell，不要以管理员身份运行；Electron 和 broker 都需要 Windows 中完整性级别。
+
+```powershell
+$env:SEP_NATIVE_SCRIPT_DEV_RESOURCES = Join-Path $env:LOCALAPPDATA 'CSEP-dev-native'
+npm run dev:native:prepare -- "$env:SEP_NATIVE_SCRIPT_DEV_RESOURCES"
+npm run dev
+```
+
+macOS arm64/x64：
+
+```sh
+export SEP_NATIVE_SCRIPT_DEV_RESOURCES="$HOME/Library/Caches/CSEP-dev-native"
+npm run dev:native:prepare -- "$SEP_NATIVE_SCRIPT_DEV_RESOURCES"
+npm run dev
+```
+
+彻底退出已运行的客户端后再启动。在无显式路径规则的工作区会话中，请员工用 `run_python` 执行 `print(__import__('sys').platform)`，并在启动终端确认 `script backend selected tool=run_python backend=native`。Windows 返回 `win32`，macOS 返回 `darwin`。未配置资源、资源校验失败或任务不符合原生权限规则时，支持的 Python 请求仍使用 WASI（日志 `backend=wasi`）；原生执行开始后不会改用 WASI 重跑。
 
 ---
 

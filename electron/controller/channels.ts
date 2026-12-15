@@ -69,6 +69,10 @@ export const INVOKE_CHANNELS = {
   CONNECTOR_QQ_MAIL_CONNECT: 'connector:qq-mail-connect',
   CONNECTOR_MAIL_ASSISTANT_CONNECT: 'connector:mail-assistant-connect',
   CONNECTOR_GITHUB_CONNECT: 'connector:github-connect',
+  CONNECTOR_DATABASE_CONNECT: 'connector:database-connect',
+  CONNECTOR_DATABASE_PICK_FILE: 'connector:database-pick-file',
+  CONNECTOR_YUTONG_CONNECT: 'connector:yutong-connect',
+  CONNECTOR_WANGDIANTONG_CONNECT: 'connector:wangdiantong-connect',
   CONNECTOR_DISCONNECT: 'connector:disconnect',
   DOUYIN_RESOLVE_SHARE: 'connector:douyin-resolve-share',
   WECHAT_STATE: 'connector:wechat-state',
@@ -217,6 +221,7 @@ export const INVOKE_CHANNELS = {
   WORKSPACE_SELECT_DEFAULT_DIRECTORY: 'workspace:select-default-directory',
   WORKSPACE_CLEAR_DEFAULT_DIRECTORY: 'workspace:clear-default-directory',
   WINDOW_SET_THEME: 'window:set-theme',
+  WINDOW_RENDER_FAILURE: 'window:render-failure',
   WINDOW_CLOSE: 'window:close-command',
 } as const
 

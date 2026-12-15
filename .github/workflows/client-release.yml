@@ -203,6 +203,19 @@ jobs:
           export SEP_PYTHON_DEV_RESOURCES="$PWD/${paths[0]}"
           node scripts/python-runtime-packaging.mjs --smoke "$SEP_PYTHON_DEV_RESOURCES"
           npx --no-install tsx --test --test-name-pattern 'Python' electron/runtime/python-runtime.test.ts electron/pi/sdk/pi-coding-agent-adapter.test.ts
+      - name: Exercise bundled native Python sandbox (macOS)
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          shopt -s nullglob
+          product=$(node -p 'require("./package.json").build.productName')
+          paths=(dist/local/stable/mac*/"$product.app"/Contents/Resources)
+          test "${#paths[@]}" = 1
+          test "$(node -p 'process.arch')" = "$TARGET_ARCH"
+          export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$PWD/${paths[0]}"
+          test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz"
+          npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
       - name: Exercise the signed FFmpeg binaries from the macOS app
         shell: bash
         env:
@@ -309,6 +322,8 @@ jobs:
       - name: Check bundled Bash corresponding sources
         run: node scripts/bash-runtime-packaging.mjs --check-sources
       - run: npm run package:ci:stable:win
+      - name: Verify bundled Windows WeChat share target
+        run: node scripts/windows-share-assets.mjs --verify "${{ github.workspace }}/dist/local/stable/win-unpacked/resources"
       - name: Exercise bundled Python (Windows)
         env:
           SEP_PYTHON_DEV_RESOURCES: ${{ github.workspace }}/dist/local/stable/win-unpacked/resources

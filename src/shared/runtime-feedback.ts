@@ -10,6 +10,7 @@ export const RUNTIME_FAILURE_MESSAGES = {
   NETWORK_ERROR: '网络连接失败，请检查网络后重试',
   AUTH_REQUIRED: '登录验证未通过，请重新登录',
   REQUEST_DENIED: '模型服务拒绝了本次请求，请检查模型权限和工作设置；如需授权，请联系平台管理员。',
+  MODEL_INVALID_REQUEST: '模型请求参数未通过校验，请联系平台管理员。',
   RATE_LIMITED: '模型请求过于频繁，请稍后重试',
   MODEL_CONCURRENCY_LIMIT: '当前同时运行的模型请求已达上限，请等待其他请求完成后重试。',
   MODEL_QUOTA_EXCEEDED: '模型使用额度不足，请更换模型或联系平台管理员。',

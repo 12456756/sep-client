@@ -2,10 +2,11 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
-import { link, realpath, unlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { managedFileWriteAccess } from '../../../pi-extension/guard';
 import { resolveWorkspaceResult } from '../../data/workspace-result-path';
+import { isSafeDeliveryPath } from '../../domain/arrangement-plan';
 import { ToolSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { ConnectorInputError, SCHEDULED_CONNECTOR_PREPARE_MS, ScheduledConnectorError } from '../../domain/connectors';
 import { waitWithSignal } from '../../common/with-timeout';
@@ -20,25 +21,34 @@ const executeInput = z.object({ args: z.array(z.string().max(64000)).min(2).max(
 const pathInput = z.object({ path: z.string().min(1).max(256) }).strict();
 const remoteInput = z.object({ tool: z.string().min(1).max(120), args: z.record(z.string(), z.unknown()) }).strict();
 const toolPrefix = (id: string): string => id.replaceAll('-', '_');
+function queryAction(provider: ConnectorCommandBinding, args: string[]): string | undefined {
+    const known = provider.scheduledOperation?.(args)?.dingTalkAction;
+    if (known || provider.id === 'dingtalk') return known;
+    const end = args.findIndex(arg => arg.startsWith('-'));
+    return args.slice(0, end < 0 ? 2 : Math.min(end, 2)).join(' ') || undefined;
+}
 export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
-  'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent'>): ConnectorWorkspaceOutput | undefined {
+  'workspaceDir' | 'toolPolicy' | 'registerWrittenFile' | 'scheduledTools' | 'assertToolCurrent' | 'scheduledConnectorDeliverables'>): ConnectorWorkspaceOutput | undefined {
   const policy = config.toolPolicy
   const output = policy?.conversationOutput
   const register = config.registerWrittenFile
-  if (!register || !policy?.fileAccess || policy.unattended || config.scheduledTools || output?.status !== 'ready' ||
-    policy.workspaceDir !== config.workspaceDir || policy.preset === 'read-only' || !policy.allowedTools.includes('write')) return
-  return {
-    async publish(filename, bytes, signal) {
-      if (!/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}\.(py|step|pdf)$/u.test(filename)) throw new Error('Invalid result name')
-      const relativePath = output.relativePath + '/' + filename
+  if (!policy?.fileAccess || policy.workspaceDir !== config.workspaceDir || policy.preset === 'read-only' || !policy.allowedTools.includes('write')) return
+  const conversation = register && !policy.unattended && !config.scheduledTools && output?.status === 'ready' ? output : undefined
+  const planned = new Map(policy.unattended && config.scheduledTools ? (config.scheduledConnectorDeliverables ?? []).map(item => [item.id, item.path]) : [])
+  if (!conversation && !planned.size) return
+  const save = async (relativePath: string, bytes: Uint8Array, signal: AbortSignal, registerResult: boolean) => {
       const path = managedFileWriteAccess(relativePath, policy)?.path
       if (!path) throw new Error('Result path denied')
       const parent = dirname(path)
+      signal.throwIfAborted()
+      config.assertToolCurrent?.()
+      if (!registerResult) await mkdir(parent, { recursive: true })
+      if (managedFileWriteAccess(relativePath, policy)?.path !== path) throw new Error('Result directory changed')
       if (await realpath(parent) !== parent) throw new Error('Result directory changed')
       const temporary = join(parent, '.' + randomUUID() + '.tmp')
       signal.throwIfAborted()
       config.assertToolCurrent?.()
-      await writeFile(temporary, bytes, { flag: 'wx', signal }).catch(async error => {
+      await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600, signal }).catch(async error => {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await unlink(temporary).catch(() => undefined)
         throw error
       })
@@ -55,10 +65,20 @@ export function connectorWorkspaceOutput(config: Pick<PiAgentSessionConfig,
         config.assertToolCurrent?.()
         const file = await resolveWorkspaceResult(config.workspaceDir, relativePath)
         if (file.path !== path || file.stat.size !== bytes.byteLength || file.stat.nlink !== 1) throw new Error('Result file changed')
-        await register(path)
+        if (registerResult) await register?.(path)
         return { path: relativePath, registered: true }
       } catch { return { path: relativePath, registered: false } }
+  }
+  return {
+    async publish(filename, bytes, signal) {
+      if (!conversation || !/^[\p{L}\p{N}][\p{L}\p{N}_ -]{0,63}\.(py|step|pdf|xlsx)$/u.test(filename)) throw new ConnectorInputError('当前成果位置或文件名无效。')
+      return save(conversation.relativePath + '/' + filename, bytes, signal, true)
     },
+    ...(planned.size ? { async publishPlanned(id: string, bytes: Uint8Array, signal: AbortSignal) {
+      const path = planned.get(id)
+      if (!path || !isSafeDeliveryPath(path) || !path.toLowerCase().endsWith('.xlsx')) throw new ConnectorInputError('请指定当前节点已规划的 Excel 交付物 ID。')
+      return save(path, bytes, signal, false)
+    } } : {}),
   }
 }
 
@@ -76,7 +96,7 @@ function rejected(error: unknown, signal?: AbortSignal): ConnectorCommandResult 
         ...(failure instanceof ScheduledConnectorError ? { connectorFailure: failure.reason,
             scheduledReason: failure.reason === 'unavailable' ? 'connection-unavailable' : failure.reason === 'cancelled' ? 'cancelled' : 'scope-unverified' } : {}) };
 }
-function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCatalog, workspaceDir: string, scheduled: ScheduledToolExecution, resolveBinding: NonNullable<PiAgentSessionConfig['resolveConnectorBindingFor']>, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], mailFiles?: ConnectorFileReader): McpRuntime {
+function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCatalog, workspaceDir: string, scheduled: ScheduledToolExecution, resolveBinding: NonNullable<PiAgentSessionConfig['resolveConnectorBindingFor']>, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], mailFiles?: ConnectorFileReader, output?: ConnectorWorkspaceOutput): McpRuntime {
     const catalog = scheduledConnectorCatalogSchema.parse(rawCatalog);
     const entries = new Map(catalog.connectors.map(entry => [entry.id, entry]));
     const bindings = new Map<ConnectorId, ConnectorBinding>();
@@ -184,6 +204,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 if (descriptor.readOnly) {
                     await beforeDispatch(binding);
                     const read = await tool.execute(callId, params, signal);
+                    await scheduled.recordQuery?.(descriptor.name, undefined, { ...read.details, text: read.content.map(item => item.text).join('\n') }, signal);
                     return { ...read, details: { ...read.details, scheduledReadOnly: true } };
                 }
                 await waitWithSignal(active(signal), preparation);
@@ -232,12 +253,13 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
                 catch (error) {
                     return rejected(error, signal);
                 }
-                return provider.execute(args, workspaceDir, signal, isScheduled, undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                return provider.execute(args, workspaceDir, signal, isScheduled, provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
             };
             let value: ConnectorCommandResult;
-            if (readOnly)
+            if (readOnly) {
                 value = await invoke();
-            else {
+                await scheduled.recordQuery?.(descriptor.name, queryAction(provider, args), value, signal);
+            } else {
                 preparation.throwIfAborted();
                 const operation = provider.scheduledOperation?.(args) ?? { identity: ['command', descriptor.connectorId, args] };
                 value = await scheduled.submit(descriptor.name, operation, signal, () => invoke(true));
@@ -318,7 +340,7 @@ function attachScheduled(runtime: McpRuntime, rawCatalog: ScheduledConnectorCata
 }
 export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBinding | undefined, workspaceDir: string, scheduled?: ScheduledToolExecution, registerCloudDocument?: PiAgentSessionConfig['registerCloudDocument'], catalog?: ScheduledConnectorCatalog, resolveBinding?: PiAgentSessionConfig['resolveConnectorBindingFor'], output?: ConnectorWorkspaceOutput, mailFiles?: ConnectorFileReader): McpRuntime {
     if (catalog && scheduled && resolveBinding)
-        return attachScheduled(runtime, catalog, workspaceDir, scheduled, resolveBinding, registerCloudDocument, mailFiles);
+        return attachScheduled(runtime, catalog, workspaceDir, scheduled, resolveBinding, registerCloudDocument, mailFiles, output);
     if (!binding)
         return runtime;
     const permissions = new Map(runtime.permissions);
@@ -337,6 +359,7 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                     return { content: [{ type: 'text', text: '本次定时任务已停止，未调用连接器。' }], details: { serverName: 'connector', toolName: tool.name, isError: true, notExecuted: true } };
                 if (bound.readOnly) {
                     const read = await tool.execute(id, params, signal);
+                    await scheduled.recordQuery?.(tool.name, undefined, { ...read.details, text: read.content.map(item => item.text).join('\n') }, signal);
                     return { ...read, details: { ...read.details, scheduledReadOnly: true } };
                 }
                 const outcome = await scheduled.submit(tool.name, { identity: ['remote', params] }, signal, async () => {
@@ -384,7 +407,10 @@ export function attachConnectorTools(runtime: McpRuntime, binding: ConnectorBind
                                 value = await scheduled.submit(name, operation, signal, () => provider.execute(args, workspaceDir, signal, true, undefined, provider.id === 'mail-assistant' ? mailFiles : undefined));
                                 readOnly = value.notExecuted === true && (value.scheduledReason === 'read-diagnostic-rejected' ||
                                     (operation.diagnostic === true && value.scheduledReason === 'diagnostic-rejected'));
-                            } else value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                            } else {
+                                value = await provider.execute(args, workspaceDir, signal, undefined, provider.requiresWorkspaceOutput || provider.optionalWorkspaceOutput ? output : undefined, provider.id === 'mail-assistant' ? mailFiles : undefined);
+                                if (readOnly) await scheduled?.recordQuery?.(name, queryAction(provider, args), value, signal);
+                            }
                         } else {
                             const parsed = pathInput.safeParse(params);
                             if (!parsed.success) throw new ConnectorInputError('连接器工具参数必须是包含字符串 path 的对象。');
