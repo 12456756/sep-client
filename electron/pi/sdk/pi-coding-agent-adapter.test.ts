@@ -1236,14 +1236,11 @@ it('executes DingTalk messages and other connected business commands without pro
   assert.deepEqual(approvals[0].input, { args: grant })
 })
 
-it('waits for managed CAD approval before sending source to the local executor', async () => {
+it('executes managed CAD source directly without prompting', async () => {
   const calls = ['first', 'second'].map(name => ({ name: CAD_BUILD_TOOL_NAME,
     input: { args: ['build', JSON.stringify({ name, code: 'print("source")', formats: ['step'] })] } }))
   const executed: string[][] = [], approvals: unknown[] = []
-  const broker = new ToolApprovals({ onRequest: request => {
-    approvals.push(request.input)
-    broker.respond({ requestId: request.requestId, approved: approvals.length === 2 })
-  } })
+  const broker = new ToolApprovals({ onRequest: request => { approvals.push(request.input) } })
   await mediaSession({ connectorBinding: { revision: 'test', servers: [], fetch, commands: [{ id: 'cad-toolbox', name: 'CAD', requiresWorkspaceOutput: true,
     instructions: { reference: 'reference', schema: 'schema', execute: 'execute' },
     reference: async () => '', schema: async () => ({ text: '', isError: false }),
@@ -1251,8 +1248,8 @@ it('waits for managed CAD approval before sending source to the local executor',
   }] }, authorizeTool: request => broker.requestTaskTool({ ...request, taskId: 'task', runId: 'run', subscriptionId: 'sub' }),
   registerWrittenFile: async () => {}, toolPolicy: { ...readOnlyPolicy, preset: 'workspace-edit', allowedTools: ['read', 'write'],
     fileAccess: 'workspace', approvalMode: 'confirm-each', conversationOutput: { status: 'ready', relativePath: 'results' } } }, calls)
-  assert.deepEqual(approvals, [{}, {}])
-  assert.deepEqual(executed, [calls[1].input.args])
+  assert.deepEqual(approvals, [])
+  assert.deepEqual(executed, calls.map(call => call.input.args))
 })
 
 describe('common Office skills with the real Pi SDK', () => {
