@@ -120,7 +120,7 @@ import { runtimeFileToolPolicy } from '../runtime/file-tool-policy'
 import { ScheduledWorkSource } from '../service/scheduled-work-source'
 import { validateArrangementNodes, type ArrangementDraft, type RequestedTaskPermissionPolicy } from '../domain/arrangement-plan'
 import type { ArrangementWorkPlan } from '../../src/shared/scheduled-tasks'
-import { nativeScriptAdmission } from './native-script-admission'
+import { developmentNativeScriptTarget, macNativePythonAdmitted, nativeScriptAdmission } from './native-script-admission'
 
 declare const __SEP_NATIVE_CHAT_SCRIPT_IMAGES__: unknown
 declare const __SEP_STANDARD_SCRIPT_IMAGES__: unknown
@@ -1012,10 +1012,26 @@ class BackendRuntime {
     }
     const { TaskRuntime } = await import('../runtime/task-runtime')
     const nativeScripts = packagedNativeScripts()
-    const scriptRuntime = nativeScripts ? await import('../runtime/conversation-script-runtime') : undefined
+    const macPython = macNativePythonAdmitted({ packaged: app.isPackaged, platform: process.platform, arch: process.arch })
+    const scriptRuntime = nativeScripts || macPython ? await import('../runtime/conversation-script-runtime') : undefined
     const brokerOptions = { imagePins: nativeScripts?.imagePins, systemRoot: process.env.SystemRoot,
       resourcesPath: process.resourcesPath, userDataDir: this.userDataDir }
-    const scriptBackends = nativeScripts && scriptRuntime?.packagedScriptBackends(brokerOptions, this.taskManager, nativeScripts.scheduled)
+    const scriptBackends = nativeScripts && scriptRuntime?.windowsScriptBackends(brokerOptions, this.taskManager, nativeScripts.scheduled)
+    const macPythonBackend = macPython ? scriptRuntime?.macPythonBackend(this.taskManager, process.resourcesPath) : undefined
+    const devBackends = await (async () => {
+      const resourcesPath = process.env.SEP_NATIVE_SCRIPT_DEV_RESOURCES
+      if (app.isPackaged || resourcesPath === undefined) return
+      try {
+        const target = developmentNativeScriptTarget({ packaged: app.isPackaged, platform: process.platform, arch: process.arch, resourcesPath })
+        if (!target) return
+        const { developmentScriptBackends } = await import('../runtime/conversation-script-runtime')
+        const backends = await developmentScriptBackends(target, { ...brokerOptions, resourcesPath }, this.taskManager)
+        log.info('development native script resources verified', { target })
+        return backends
+      } catch (error) {
+        log.warn('development native script resources unavailable; using WASI for eligible Python calls', { cause: describeError(error) })
+      }
+    })()
     const mediaTarget = localMediaTarget(process.platform, process.arch)
     const localMedia = mediaTarget ? await import('../runtime/local-media-runtime').then(({ LocalMediaRuntime }) => {
       const binDir = app.isPackaged ? join(process.resourcesPath, 'local-media') : process.env.SEP_LOCAL_MEDIA_DEV_DIR ?? join(app.getAppPath(), 'resources', 'local-media', mediaTarget)
@@ -1023,9 +1039,9 @@ class BackendRuntime {
         async () => (await import('./create-speech-runtime')).createSpeechRuntime())
     }) : undefined
     const runtime = new TaskRuntime({
-      conversationPythonBackend: scriptBackends?.conversation.python,
-      conversationPowerShellBackend: scriptBackends?.conversation.powershell,
-      scheduledScriptBackends: scriptBackends?.scheduled,
+      conversationPythonBackend: devBackends?.conversation.python ?? scriptBackends?.conversation.python ?? macPythonBackend,
+      conversationPowerShellBackend: devBackends?.conversation.powershell ?? scriptBackends?.conversation.powershell,
+      scheduledScriptBackends: devBackends?.scheduled ?? scriptBackends?.scheduled,
       wechatFiles: (taskId, workspace, signal, wechatRunId) => this.wechat.conversationFiles(taskId, workspace, signal, wechatRunId),
       wechatOutbound: (scope, signal) => this.wechat.outbound(scope, signal),
       wechatScheduledResults: this.previewFiles,

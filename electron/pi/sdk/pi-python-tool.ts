@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { RUN_POWERSHELL_TOOL, RUN_PYTHON_TOOL } from '../../../src/shared/python-tool'
 import { NATIVE_EXECUTION_FIXTURE_OPERATIONS, type NativeExecutionFixture } from '../../domain/native-execution-fixture'
 import { redactText } from '../../common/redact'
+import { logger } from '../../common/logger'
 import { boundOriginal, canRequestManagedFileWrite, externalFileCandidate, isManagedReadException, managedFilePath, managedPythonOutputPath, managedWriteTarget } from '../../../pi-extension/guard'
 import { prepareOfficeInputBytes } from '../../runtime/original-document-formats'
 import { PYTHON_CODE_LIMIT, PYTHON_FILE_LIMIT, PYTHON_TIMEOUT_SECONDS, pythonGuestFilename, readPythonFile, runPython } from '../../runtime/python-runtime'
@@ -21,6 +22,7 @@ import { prepareScriptInputDirectory, type SkillDirectoryAlias } from './pi-sche
 import type { ScriptInputDirectory } from '../../data/python-file-tree'
 
 const purposeLimit = 240
+const log = logger.child('script-tool')
 const running = new Set<string>()
 const maxInputs = 16
 const filePath = z.string().min(1).max(1024)
@@ -219,6 +221,7 @@ function scriptFileTool(config: PiAgentSessionConfig, executable: string, execut
         }
         let exported: PythonExportResult = { status: exporter ? 'failed' : 'not_requested', files: [] }
         checkLifetime()
+        if (process.defaultApp) log.info('script backend selected', { tool: isPython ? RUN_PYTHON_TOOL : RUN_POWERSHELL_TOOL, backend: execute === runPython ? 'wasi' : 'native' })
         const { binaryFile, status, exitCode, stdout, stderr, truncated } = await execute(executable, code!, signal, {
           inputs: files, inputDirectories: directories, binaryOutput: replaceOriginal?.name,
           visitOutputs: exporter && (async root => {

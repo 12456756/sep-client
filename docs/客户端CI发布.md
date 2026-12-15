@@ -12,7 +12,9 @@ Windows x64、macOS x64/arm64 构建的组件随平台产物合并，发布前�
 
 官网 Windows x64 构建仍运行 `npm run package:ci:stable:win`；命令经 `scripts/stable-native-script-build.mjs win` 下载并校验锁定版本的 Python 嵌入式发行包、编译 Windows 脚本 broker，在系统临时目录生成资源及 SHA-256 清单。清单随主进程构建写入 `app.asar`；`afterPack` 将匹配的资源复制到 `resources/native-chat-sandbox/` 并核验完整目录，`afterSign` 再核验一次。正式签名版 `npm run package:stable` 使用相同资源准备和检查逻辑，但仍先执行发布预检，并保留现有签名、签名验收、更新清单验签、校验和及版本说明步骤；本接入不触发发布或自动更新策略变化。
 
-正式资源不包含验收专用 Python 扩展包。该原生脚本后端只进入 Windows x64 正式构建；其他平台和未嵌入正式资源清单的构建继续使用原有运行路径。普通聊天、定时任务及文件审批由客户端权限策略决定，不在构建步骤中额外授权。
+macOS 的 Apple 芯片和 Intel 安装包都随包分发原生 Python 与 WASI，无需试验开关。符合准入规则的暂存型 Python 任务优先选原生沙箱；完全访问、显式路径规则及仍可用 Python 的定时自动执行保留原 WASI 路径。macOS 不新增 PowerShell；原生执行一旦选中，失败不会回退重跑。打包、签名后及运行前校验锁定归档。发布 CI 在产物上传前从实际包体分别测试 WASI 和原生沙箱，独立的 `mac-native-python-check.yml` 也可运行内核隔离测试。
+
+Windows x64 正式原生资源不包含验收专用 Python 扩展包；没有嵌入正式资源清单的 Windows 构建继续使用原有运行路径。普通聊天、定时任务及文件审批由客户端权限策略决定，不在构建步骤中额外授权。
 
 触发方式：
 
