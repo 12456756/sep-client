@@ -4,10 +4,9 @@ import { extname, join } from 'node:path'
 import { z } from 'zod'
 import { logger } from '../common/logger'
 import { ConnectorInputError } from '../domain/connectors'
+import { cadgenEnvironment, cadgenUvArgs } from './cadgen-environment'
 import { PYTHON_CODE_LIMIT, readPythonFile, runPythonProcess } from './python-runtime'
 
-export const cadgenVersion = '0.7.21'
-export const cadgenUvArgs = ['--offline', '--no-config', '--managed-python', '--python', '3.13', '--from', 'cadgen==' + cadgenVersion]
 const outputLimit = 24 * 1024 * 1024
 const outputFiles = {
   step: { extensions: ['.step', '.stp'], header: 'ISO-10303-21;' },
@@ -85,10 +84,7 @@ export async function runCadgenPython(job: CadgenJob, signal: AbortSignal, uvx: 
   const cwd = await mkdtemp(join(await realpath(tmpdir()), 'csep-cadgen-'))
   try {
     await writeFile(join(cwd, 'source.py'), job.code, { flag: 'wx', signal })
-    const env: NodeJS.ProcessEnv = { TEMP: cwd, TMP: cwd, TMPDIR: cwd, CADGEN_TELEMETRY: '0', CADGEN_UPDATE_CHECK: '0' }
-    for (const name of ['PATH', 'SystemRoot', 'WINDIR', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'XDG_DATA_HOME']) {
-      if (process.env[name]) env[name] = process.env[name]
-    }
+    const env = { ...cadgenEnvironment(uvx), TEMP: cwd, TMP: cwd, TMPDIR: cwd }
     const bootstrap = (process.platform === 'win32' ? windowsBootstrap : '') + (job.formats.includes('pdf') ? drawingBootstrap : '')
     const script = bootstrap ? ['-c', bootstrap + runSource] : ['source.py']
     const result = await runPythonProcess(uvx, [...cadgenUvArgs, 'python', '-I', '-B', '-X', 'utf8', ...script],

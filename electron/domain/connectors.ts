@@ -74,7 +74,7 @@ export interface ConnectorCommandBinding {
 }
 /** Host-bound file access; a connector never grants itself local read permissions. */
 export interface ConnectorFileReader {
-  read(path: string, maxBytes: number, signal: AbortSignal): Promise<{ path: string; bytes: Buffer }>
+  read(path: string, maxBytes: number, signal: AbortSignal): Promise<{ path: string; bytes: Buffer; displayName?: string }>
 }
 export interface ConnectorWorkspaceOutput {
   publish(filename: string, bytes: Uint8Array, signal: AbortSignal): Promise<{ path: string; registered: boolean }>

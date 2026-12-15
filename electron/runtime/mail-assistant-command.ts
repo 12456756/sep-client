@@ -20,8 +20,16 @@ export const mailCommands = {
   'message.get': z.object(single).strict(),
   'message.send': z.object({ to: recipients, cc: recipients.optional(), subject: z.string().min(1).max(300).regex(safeLine), text: body, attachments: mailAttachmentsSchema.optional() }).strict().refine(v => v.to.length + (v.cc?.length ?? 0) <= 20),
   'message.reply': z.object({ ...single, to: recipients.describe('Expected Reply-To, or From when no Reply-To exists'), text: body, attachments: mailAttachmentsSchema.optional() }).strict(),
+  'message.forward': z.object({
+    ...single, to: recipients.describe('Forward the original text and all attachments to these user-specified recipients'),
+    text: body.optional().describe('Optional note above the forwarded message'),
+  }).strict(),
 } as const
 export type MailRequest = { [K in keyof typeof mailCommands]: { method: K; data: z.infer<typeof mailCommands[K]> } }[keyof typeof mailCommands]
+
+export function isMailWrite(request: MailRequest): request is Extract<MailRequest, { method: 'message.send' | 'message.reply' | 'message.forward' }> {
+  return request.method === 'message.send' || request.method === 'message.reply' || request.method === 'message.forward'
+}
 
 function method(path: string): keyof typeof mailCommands {
   const value = path.replaceAll(' ', '.')

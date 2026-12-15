@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { createServer } from 'node:net'
 import { ImapFlow } from 'imapflow'
+import { zipSync } from 'fflate'
 import nodemailer from 'nodemailer'
 import type { SendMailOptions } from 'nodemailer'
 import { simpleParser } from 'mailparser'
@@ -166,11 +167,172 @@ test('mail send and reply compile verified buffers into MIME without forwarding 
   assert.equal(messages.length, 2)
 })
 
+test('forward uses the original Excel bytes after a short IMAP range, without local file access or inherited recipients', async t => {
+  const mime = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' })
+  const filename = 'excel表格分析功能测试.xlsx'
+  const content = Buffer.alloc(2 * 1024 * 1024, 0xbc)
+  const original = (await mime.sendMail({
+    from: 'author@example.com', to: credentials.email, cc: 'private@example.com', replyTo: 'reply@example.com',
+    subject: filename, text: '请查收表格', attachments: [{ filename, content }],
+  })).message
+  assert.ok(Buffer.isBuffer(original))
+  const sources: unknown[] = []
+  const sent: Buffer[] = []
+  let mode: 'normal' | 'short' | 'wrong-uid' | 'offline' | 'uncertain' = 'normal'
+  const api = new MailApi({
+    imap: () => Object.assign(new ImapFlow({ logger: false }), {
+      connect: async () => {}, mailboxOpen: async () => ({ uidValidity: 7n, exists: 1 }),
+      fetchOne: async (uid: number, fields: { source?: unknown }) => {
+        if (mode === 'offline') throw new Error('disconnected')
+        if (!fields.source) return { uid, size: original.length }
+        sources.push(fields.source)
+        if (mode === 'wrong-uid') return { uid: uid + 1, source: original }
+        return { uid, source: fields.source === true && mode !== 'short' ? original : original.subarray(0, 128) }
+      },
+    }),
+    smtp: () => Object.assign(nodemailer.createTransport({ host: 'smtp.example.com' }), {
+      sendMail: async (options: SendMailOptions) => {
+        assert.equal(options.disableFileAccess, true)
+        assert.equal(options.disableUrlAccess, true)
+        assert.deepEqual(options.to, ['target@example.com'])
+        assert.equal(options.cc, undefined)
+        assert.equal(options.bcc, undefined)
+        const compiled = await mime.sendMail(options)
+        assert.ok(Buffer.isBuffer(compiled.message))
+        sent.push(compiled.message)
+        if (mode === 'uncertain') throw new Error('disconnected')
+        return { messageId: compiled.messageId, accepted: ['target@example.com'], rejected: [] }
+      },
+    }),
+  })
+  let record: unknown
+  const runtime = new MailAssistantWorkspaceRuntime({ currentScope: () => owner,
+    store: { read: async () => record, write: async (_scope, value) => { record = value } },
+    api: { verify: async () => {}, execute: api.execute.bind(api) },
+  })
+  t.after(() => runtime.cancel())
+  await runtime.connect(owner, credentials)
+  const command = (await runtime.binding(owner))!.commands![0]
+  const id = { uid: 2197, uid_validity: '7' }
+  const data = { ...id, to: ['target@example.com'], text: '转给你参考' }
+  const args = argv('message.forward', data)
+  assert.match(mailSchema('message'), /message.forward/)
+  assert.doesNotThrow(() => JSON.parse(mailSchema('message.forward')))
+  for (const extra of [{ attachments: [] }, { from: 'spoof@example.com' }, { to: [] }, { uid_validity: undefined }]) {
+    assert.throws(() => mailRequest(argv('message.forward', { ...data, ...extra })))
+  }
+  assert.equal(command.evaluateCommand?.(args)?.kind, 'approval')
+  assert.equal(command.scheduledOperation?.(args)?.action, 'message.forward')
+  assert.notDeepEqual(command.scheduledOperation?.(args)?.replayIdentity,
+    command.scheduledOperation?.(argv('message.forward', { ...data, uid: 2198 }))?.replayIdentity)
+  const preview = await command.execute(argv('message.get', id), '.')
+  assert.equal(preview.isError, false)
+  assert.match(preview.text, /excel表格分析功能测试.xlsx/)
+  assert.equal(preview.text.includes('"content":'), false)
+  assert.deepEqual(sources, [{ start: 0, maxLength: original.length + 1 }, true])
+  const result = await command.execute(args, '.')
+  assert.deepEqual(result.delivery, { action: 'message.forward', target: data.to[0], confirmation: 'submitted' })
+  assert.equal(sent.length, 1)
+  const parsed = await simpleParser(sent[0])
+  assert.equal(parsed.subject, `Fwd: ${filename}`)
+  assert.equal(parsed.from?.value[0].address, credentials.email)
+  assert.equal(parsed.replyTo, undefined)
+  assert.equal(parsed.inReplyTo, undefined)
+  assert.match(parsed.text!, /转给你参考[\s\S]*author@example.com[\s\S]*请查收表格/)
+  assert.equal(parsed.attachments.length, 1)
+  assert.equal(parsed.attachments[0].filename, filename)
+  assert.deepEqual(parsed.attachments[0].content, content)
+  const stale = await command.execute(argv('message.forward', { ...data, uid_validity: '8' }), '.')
+  assert.equal(stale.notExecuted, true)
+  for (mode of ['short', 'wrong-uid', 'offline'] as const) {
+    const failure = await command.execute(args, '.')
+    assert.equal(failure.notExecuted, true)
+    assert.equal(failure.executionUncertain, undefined)
+    assert.match(failure.text, /邮件未发送/)
+  }
+  assert.equal(sent.length, 1)
+  mode = 'uncertain'
+  const uncertain = await command.execute(args, '.')
+  assert.equal(uncertain.executionUncertain, true)
+  assert.equal(uncertain.notExecuted, undefined)
+  assert.equal(sent.length, 2)
+})
+
+test('forward recovers a legacy source workbook name only with matching structure and a complete full fetch', async () => {
+  const mime = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'windows' })
+  const subject = 'excel表格分析功能测试.xlsx'
+  const xml = Buffer.from('<xml/>')
+  const workbook = Buffer.from(zipSync({ '[Content_Types].xml': xml, 'xl/workbook.xml': xml, '_rels/.rels': xml }))
+  let original = Buffer.alloc(0)
+  let truncateFull = false
+  const sent: SendMailOptions[] = []
+  const api = new MailApi({
+    imap: () => Object.assign(new ImapFlow({ logger: false }), {
+      connect: async () => {}, mailboxOpen: async () => ({ uidValidity: 7n }),
+      fetchOne: async (uid: number, fields: { source?: unknown }) => {
+        const size = original.length - 6002
+        if (!fields.source) return { uid, size }
+        return { uid, source: fields.source === true ? (truncateFull ? original.subarray(0, -10) : original) : original.subarray(0, size + 1) }
+      },
+    }),
+    smtp: () => Object.assign(nodemailer.createTransport({ host: 'smtp.example.com' }), {
+      sendMail: async (options: SendMailOptions) => {
+        sent.push(options)
+        return { messageId: '<sent@example.com>', accepted: ['target@example.com'] }
+      },
+    }),
+  })
+  const forward = () => api.execute(credentials, mailRequest(argv('message.forward', {
+    uid: 1, uid_validity: '7', to: ['target@example.com'],
+  })), AbortSignal.timeout(5000))
+  for (const [filename, content, expected] of [
+    ['source', workbook, subject], ['source', xml, 'source'], ['其他.xlsx', workbook, '其他.xlsx'],
+  ] as const) {
+    const compiled = await mime.sendMail({ subject, text: 'x'.repeat(7000), attachments: [{ filename, content }] })
+    assert.ok(Buffer.isBuffer(compiled.message))
+    original = Buffer.from(compiled.message)
+    await forward()
+    assert.equal(sent.at(-1)?.attachments?.[0].filename, expected)
+    assert.deepEqual(sent.at(-1)?.attachments?.[0].content, content)
+  }
+  truncateFull = true
+  await assert.rejects(forward(), /未能完整读取/)
+  assert.equal(sent.length, 3)
+})
+
+test('forward refuses oversize messages and excess attachment counts before SMTP', async () => {
+  const mime = nodemailer.createTransport({ streamTransport: true, buffer: true })
+  const original = (await mime.sendMail({ subject: 'files', text: 'body',
+    attachments: Array.from({ length: 11 }, (_, i) => ({ filename: `${i}.txt`, content: 'x' })),
+  })).message
+  assert.ok(Buffer.isBuffer(original))
+  let size = original.length
+  let reads = 0
+  const api = new MailApi({
+    imap: () => Object.assign(new ImapFlow({ logger: false }), {
+      connect: async () => {}, mailboxOpen: async () => ({ uidValidity: 7n, exists: 1 }),
+      fetchOne: async (uid: number, fields: { source?: unknown }) => {
+        if (!fields.source) return { uid, size }
+        reads++
+        return { uid, source: original }
+      },
+    }),
+    smtp: () => assert.fail('invalid forward must not reach SMTP'),
+  })
+  const forward = () => api.execute(credentials, mailRequest(argv('message.forward', {
+    to: ['target@example.com'], uid: 1, uid_validity: '7',
+  })), AbortSignal.timeout(5000))
+  await assert.rejects(forward(), /附件超过 10 个/)
+  size = 24 * 1024 * 1024 + 1
+  await assert.rejects(forward(), /超过 24 MiB/)
+  assert.equal(reads, 1)
+})
+
 for (const mode of ['interactive', 'scheduled', 'scheduled-catalog'] as const) {
   test(`mail attachment inspection, approval and content checks through ${mode} tools`, async t => {
     const root = await mkdtemp(join(await realpath(tmpdir()), 'csep-mail-flow-'))
     t.after(() => rm(root, { recursive: true, force: true }))
-    const path = join(root, 'report.txt')
+    const path = join(root, 'source')
     await writeFile(path, 'before')
     let record: unknown
     let submissions = 0
@@ -186,7 +348,8 @@ for (const mode of ['interactive', 'scheduled', 'scheduled-catalog'] as const) {
     await runtime.connect(owner, credentials)
     const binding = (await runtime.binding(owner))!
     const policy: ToolPolicy = { workspaceDir: root, fileAccess: 'workspace', allowedTools: ['read'], allowedPaths: [], deniedPaths: [],
-      commandPolicy: 'disabled', approvalMode: 'confirm-each', unattended: mode !== 'interactive' }
+      commandPolicy: 'disabled', approvalMode: 'confirm-each', unattended: mode !== 'interactive',
+      attachmentNamesByPath: new Map([[path, 'report.txt']]) }
     const files = mailAssistantFileReader(root, policy)
     let receipt: ScheduledDeliveryReceipt | undefined
     const scheduled: ScheduledToolExecution = { issue: async () => undefined, submit: async (_tool, _operation, _signal, invoke) => {
@@ -205,6 +368,10 @@ for (const mode of ['interactive', 'scheduled', 'scheduled-catalog'] as const) {
     const file = JSON.parse(inspected.content[0].text) as MailAttachment
     assert.equal(file.size, 6)
     assert.equal(file.filename, 'report.txt')
+    const stale = await execute.execute('stale-name', { args: argv('message.send', {
+      to: ['recipient@example.com'], subject: 'Report', text: 'Body', attachments: [{ ...file, filename: 'source' }],
+    }) }, undefined)
+    assert.equal(stale.details.notExecuted, true)
     const args = argv('message.send', { to: ['recipient@example.com'], subject: 'Report', text: 'Body', attachments: [file] })
     assert.equal(binding.commands![0].scheduledOperation!(args)?.action, 'message.send')
     const decision = tools.evaluateConnectorCommand?.('mail_assistant_execute', { args })

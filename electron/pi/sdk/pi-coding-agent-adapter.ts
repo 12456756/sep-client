@@ -1054,6 +1054,15 @@ export function buildExtensions(config: PiAgentSessionConfig, mcp: McpRuntime, p
         await config.reportPolicyEvent?.('scheduled_operation_failed', { toolName })
         return { block: true, reason: '工具或参数不支持无人值守执行，未执行。' }
       }
+      if (registeredMcp && toolName === 'database_execute') {
+        const decision = mcp.evaluateConnectorCommand?.(toolName, event.input)
+        if (decision?.kind === 'read') return { block: false }
+        if (decision?.kind !== 'approval' || toolPolicy?.preset === 'read-only' || toolPolicy?.unattended) {
+          return { block: true, reason: '当前连接、运行权限或参数不允许写入数据库。' }
+        }
+        const approved = await authorize(toolName, event.input, { toolName, input: {}, registeredTool: true, summary: decision.summary })
+        return approved ? { block: false } : { block: true, reason: '数据库写入未获批准。' }
+      }
       if (toolName === OFFICE_TOOL_NAME && mcp.builtinOffice) {
         const decision = evaluateOfficeCommand(event.input, officeTaskPolicy(config))
         if (!decision.allowed) {
