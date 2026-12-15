@@ -70,8 +70,10 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
     const shortCall = verifying || operation === 'health'
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(shortCall ? 15_000 : 35_000)])
     const mysqlDescribe = operation === 'describe' && (credentials.type === 'mysql' || credentials.type === 'mariadb')
-    const serverOperation = mysqlDescribe ? 'query' : operation
-    const readOnly = credentials.readOnly || serverOperation === 'query' && !verifying
+    const oracleDescribe = operation === 'describe' && credentials.type === 'oracle'
+    const serverOperation = mysqlDescribe || oracleDescribe ? 'query' : operation
+    // Oracle enforces read-only by rejecting write-capable accounts, unlike other engines.
+    const readOnly = credentials.readOnly || serverOperation === 'query' && !verifying && credentials.type !== 'oracle'
     const base = { id: 'active', read_only: readOnly, max_rows: 200, connect_timeout: 8, query_timeout: 25 }
     const env: Record<string, string> = {}
     let connection
@@ -94,9 +96,17 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
       }
       const encodedTable = Buffer.from(table, 'utf8').toString('hex')
       params.query = `SELECT COLUMN_NAME AS column_name, COLUMN_TYPE AS data_type, IS_NULLABLE AS is_nullable, COLUMN_DEFAULT AS column_default, COLUMN_KEY AS column_key, EXTRA AS extra FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = CONVERT(0x${encodedTable} USING utf8mb4) ORDER BY ORDINAL_POSITION`
+    } else if (oracleDescribe) {
+      const segments = input.split('.')
+      if (segments.length > 2 || segments.some(segment => !/^[A-Za-z][A-Za-z0-9_$#]*$/.test(segment))) {
+        throw new ConnectorInputError('请输入 Oracle 表名，可包含 schema。')
+      }
+      const table = segments.pop()!.toUpperCase()
+      const owner = segments.length ? `'${segments[0]!.toUpperCase()}'` : "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+      params.query = `SELECT column_name AS "column_name", data_type AS "data_type", data_length AS "data_length", nullable AS "is_nullable", data_default AS "column_default" FROM all_tab_columns WHERE owner = ${owner} AND table_name = '${table}' ORDER BY column_id`
     } else if (operation === 'query') params.query = input
     if (operation === 'execute') params.statement = input
-    if (operation === 'describe' && !mysqlDescribe) params.table = input
+    if (operation === 'describe' && !mysqlDescribe && !oracleDescribe) params.table = input
     return this.directories.run(scope, async directory => {
       this.assertCurrent(scope, deadline)
       env.DISABLE_LOGGING = 'true'
@@ -128,7 +138,9 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
       const { connectedAt, credentials } = record.data
       return { id, status: 'connected', connectedAt, readOnly: credentials.readOnly,
         accountLabel: databaseTypeNames[credentials.type], unavailable: !this.executable,
-        notice: credentials.readOnly ? '只读查询已启用。' : '执行写入 SQL 时需要确认。' }
+        notice: credentials.readOnly ? '只读查询已启用。'
+          : credentials.type === 'oracle' ? '执行 Oracle SQL 查询和写入时都需要确认。定时查询请使用只读账号。'
+            : '执行写入 SQL 时需要确认。' }
     } catch { return { id, status: 'error', error: '无法读取数据库连接状态。' } }
   }
 
@@ -172,9 +184,11 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
   async localAuthorization(scope: TaskOwnerScope): Promise<LocalConnectorAuthorization | undefined> {
     const record = await this.readBindingRecord(scope)
     if (!record) return undefined
-    return { revision: record.revision, command: { ...commandDefinition, instructions: { ...instructions,
-      execute: '只读访问已连接的数据库。args 为 [操作, 参数]。query 接收只读 SQL，describe 接收表名，schema 和 health 接收空字符串。',
-    } } }
+    const oracleWritable = record.credentials.type === 'oracle' && !record.credentials.readOnly
+    const execute = oracleWritable
+      ? 'Oracle 可写账号查询和写入 SQL 均需确认，不能在定时任务中查询；定时查询请连接只读账号。'
+      : '只读访问已连接的数据库。args 为 [操作, 参数]。query 接收只读 SQL，describe 接收表名，schema 和 health 接收空字符串。'
+    return { revision: record.revision, command: { ...commandDefinition, instructions: { ...instructions, execute } } }
   }
 
   private readBindingRecord(scope: TaskOwnerScope) {
@@ -190,15 +204,23 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
     const binding = await this.readBindingRecord(scope)
     if (!binding) return
     const { credentials, revision, lease } = binding
+    const oracleWritable = credentials.type === 'oracle' && !credentials.readOnly
+    const commandInstructions = oracleWritable ? { ...instructions,
+      execute: `${instructions.execute} Oracle 可写账号的 query 也需要确认；定时查询请使用只读账号。`,
+    } : instructions
     const command: ConnectorCommandBinding = {
       ...commandDefinition,
-      reference: async () => instructions.execute,
-      schema: async () => ({ text: JSON.stringify(credentials.readOnly ? { ...tools, execute: undefined } : tools), isError: false }),
+      instructions: commandInstructions,
+      reference: async () => commandInstructions.execute,
+      schema: async () => ({ text: JSON.stringify({ ...tools,
+        ...(oracleWritable ? { query: 'SQL，需要确认' } : {}),
+        ...(credentials.readOnly ? { execute: undefined } : {}),
+      }), isError: false }),
       evaluateCommand: args => {
         const parsed = commandSchema.safeParse(args)
         if (!parsed.success) return
         const [operation, input] = parsed.data
-        if (operation !== 'execute') return { kind: 'read' }
+        if (operation !== 'execute' && !(oracleWritable && operation === 'query')) return { kind: 'read' }
         if (!credentials.readOnly && input.trim()) return {
           kind: 'approval', summary: { kind: 'database-write', database: databaseTypeNames[credentials.type], statement: input },
         }
@@ -209,6 +231,9 @@ export class DatabaseWorkspaceRuntime implements ConnectorRuntimePort {
         const [operation, input] = parsed.data
         const signal = source ? AbortSignal.any([lease, source]) : lease
         this.assertCurrent(scope, signal)
+        if (scheduled && oracleWritable && operation === 'query') {
+          throw new ConnectorInputError('Oracle 可写账号的 SQL 需要确认，定时查询请连接只读账号。')
+        }
         if (operation === 'execute' && (credentials.readOnly || scheduled)) throw new ConnectorInputError('当前连接或运行模式仅允许只读查询。')
         if ((operation === 'query' || operation === 'execute' || operation === 'describe') && !input.trim()) {
           throw new ConnectorInputError('请输入 SQL 或表名。')
