@@ -26,9 +26,13 @@ Windows x64 正式原生资源不包含验收专用 Python 扩展包；没有嵌
 
 ### Windows 微信分享组件
 
-默认构建不附带微信分享组件。Windows x64 打包时可显式选择两种方式之一：
+Windows x64 默认随包提供微信分享组件，无需配置 MSIX 路径。Windows x64 发布流水线使用 `npm run package:ci:stable:win` 构建；macOS 沿用原生分享扩展，不下载 Windows SDK。
 
-- 本机临时签名：设置 `SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX` 为来自受控构建的未签名 MSIX 绝对路径。随包只复制候选 MSIX、版本和 SHA-256 校验值，不能直接安装未签名候选。用户在「设置 → 微信分享」明确确认后才下载锁定的 Jsign 和 Azul Zulu JRE（合计约 46 MB，版本及 SHA-256 在客户端代码中），只签候选组件，不安装 Java，不上传私钥。临时的 14 天自签证书私钥和签名工具用完即清理；临时签名包和公钥等待手动确认证书，超时、取消或安装后清理。
+Windows x64 的 `afterPack` 从 NuGet 获取锁定版本的 Microsoft.Windows.SDK.BuildTools 和 Contracts，核对大小及 SHA-256 后，用系统 .NET Framework 编译器和 MakeAppx 从 `scripts/windows-share-target/` 生成未签名 MSIX。SDK 与中间文件不随包分发。构建或校验失败会终止打包。Windows CI 上传前执行 `node scripts/windows-share-assets.mjs --verify <resources 绝对路径>`，复核 `win-unpacked/resources/windows-share-target/` 中的包身份、签名状态、版本和未签名包摘要。
+
+默认采用本机临时签名。需要替换自动构建时，以下两个环境变量只能指定一个：
+
+- 未签名包覆盖：设置 `SEP_WINDOWS_SHARE_TARGET_UNSIGNED_MSIX` 为来自受控构建的未签名 MSIX 绝对路径。与默认构建一样，随包只复制候选 MSIX、版本和 SHA-256 校验值，不能直接安装未签名候选。用户在「设置 → 微信分享」明确确认后才下载锁定的 Jsign 和 Azul Zulu JRE（合计约 46 MB，版本及 SHA-256 在客户端代码中），只签候选组件，不安装 Java，不上传私钥。临时的 14 天自签证书私钥和签名工具用完即清理；临时签名包和公钥等待手动确认证书，超时、取消或安装后清理。
 - 预签名：设置 `SEP_WINDOWS_SHARE_TARGET_DIR` 为存放 `YuanjiAI.ShareTarget.msix` 和可选 `YuanjiAI.ShareTarget.cer` 的绝对目录。MSIX 须单独签名；客户端 EXE 签名不代替此步骤。自签包须随附匹配的 DER 公钥，不得随包提供私钥。当前身份与 `scripts/windows-share-target/AppxManifest.xml` 一致；正式签名若使用不同的 Publisher，须同步调整安装与卸载的身份校验并验证迁移。
 
 NSIS 安装时只复制资源；用户登录后从设置明确确认才安装或更新。自签证书须由用户通过 Windows 证书向导，经管理员确认加入「本地计算机 → 受信任的人」，不要加入根证书存储。客户端不自行添加或删除证书；用户已经手动加入的信任不会因取消启用或关闭入口而撤销，管理员可按指纹移除。「关闭入口」只移除分享组件；覆盖升级保留入口，常规当前用户卸载尝试清理指向本安装路径的分享协议及其包。不启用分享或下载、信任失败，不影响主客户端其他功能。首次分发前须在无旧组件的 Windows x64 机器验收安装、升级、卸载及真实微信点击分享。
