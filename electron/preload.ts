@@ -352,6 +352,7 @@ const electronAPI = {
   selectDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_SELECT_DEFAULT_DIRECTORY),
   clearDefaultWorkspaceDirectory: () => ipcRenderer.invoke(INVOKE_CHANNELS.WORKSPACE_CLEAR_DEFAULT_DIRECTORY),
   setWindowTheme: theme => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_SET_THEME, theme),
+  reportRenderFailure: kind => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_RENDER_FAILURE, kind),
   windowClose: command => ipcRenderer.invoke(INVOKE_CHANNELS.WINDOW_CLOSE, command),
   onWindowCloseRequested: callback => {
     windowCloseListeners.add(callback);

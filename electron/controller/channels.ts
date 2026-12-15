@@ -219,6 +219,7 @@ export const INVOKE_CHANNELS = {
   WORKSPACE_SELECT_DEFAULT_DIRECTORY: 'workspace:select-default-directory',
   WORKSPACE_CLEAR_DEFAULT_DIRECTORY: 'workspace:clear-default-directory',
   WINDOW_SET_THEME: 'window:set-theme',
+  WINDOW_RENDER_FAILURE: 'window:render-failure',
   WINDOW_CLOSE: 'window:close-command',
 } as const
 

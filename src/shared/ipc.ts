@@ -424,6 +424,7 @@ export interface ElectronAPI {
   windowChrome: WindowChromeRuntime
   onWindowExpandedChanged: (callback: (expanded: boolean) => void) => () => void
   setWindowTheme: (theme: WindowTheme) => Promise<IpcCommandResult>
+  reportRenderFailure?: (kind: 'TypeError' | 'RangeError' | 'ReferenceError' | 'Error') => Promise<IpcCommandResult>
   windowClose: (command: WindowCloseCommand) => Promise<IpcCommandResult & { data?: WindowCloseBehavior }>
   onWindowCloseRequested: (callback: (requestId: number) => void) => () => void
   listSkillLibrary: (input?: SkillLibraryQuery) => Promise<IpcCommandResult & { data?: SkillLibraryItem[]; skippedCount?: number; updatedAt?: number; retryAt?: number }>
