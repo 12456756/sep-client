@@ -345,6 +345,8 @@ export interface ElectronAPI {
   connectGitHub(credentials: import('./connectors').GitHubCredentials): Promise<{ success: boolean; error?: IpcError }>
   connectDatabase(credentials: import('./connectors').DatabaseCredentials): Promise<{ success: boolean; error?: IpcError }>
   pickDatabaseFile(): Promise<{ success: boolean; data?: string; error?: IpcError }>
+  connectYutong(credentials: import('./connectors').YutongCredentials): Promise<{ success: boolean; error?: IpcError }>
+  connectWangdiantong(credentials: import('./connectors').WangdiantongCredentials): Promise<{ success: boolean; error?: IpcError }>
   disconnectConnector(id: import('./connectors').ConnectorId): Promise<{ success: boolean; error?: IpcError }>
   resolveDouyinShare(url: string): Promise<IpcCommandResult & { data?: { id: string } }>
   getSkillImportState: () => Promise<IpcCommandResult & { data?: import('./skill-import-contracts').SkillImportStateView }>

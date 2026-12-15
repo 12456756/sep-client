@@ -55,6 +55,7 @@ export async function preparePullBundle({ source, prepared, output, env = proces
   await readClientRelease(prepared, plan)
   await verifyUpdateDirectory(source, { requireAllPlatforms: true })
   assert.deepEqual(await connectorArtifactPlan(source, { required: true }), plan.connectorArtifacts)
+  assert.equal(plan.connectorArtifacts.length, 15)
   for (const item of plan.artifacts) {
     assert(item.name === basename(item.name) && /^[A-Za-z0-9.-]+$/.test(item.name), 'unsafe release file name')
     assert.equal(item.destination, `${directory}/${item.name}`)

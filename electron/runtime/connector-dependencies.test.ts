@@ -96,3 +96,42 @@ test('archive extraction accepts only bounded, declared flat files', async t => 
   assert.throws(() => connectorDependencySchema.parse({ ...component, files: [{ ...component.files[0], name: '../escape' }] }))
   assert.throws(() => connectorDependencySchema.parse({ ...component, files: [component.files[0], component.files[0]] }))
 })
+
+test('pinned wheel entries install as flat files and reject altered executable bytes', async t => {
+  const { root, component } = await fixture(t)
+  const tool = strToU8('uv launcher')
+  const license = strToU8('uv license')
+  const path = 'uv-0.13.12.data/scripts/uvx.exe'
+  const archive = zipSync({ [path]: tool, 'uv.dist-info/licenses/LICENSE-MIT': license, 'ignored.txt': strToU8('extra') })
+  const store = new ConnectorAssetStore(root, {
+    ...component, id: 'cad-toolbox', binary: 'uvx.exe', bytes: archive.length, sha256: sha256(archive),
+    files: [
+      { name: 'uvx.exe', archivePath: path, executable: true, bytes: tool.length, sha256: sha256(tool) },
+      { name: 'LICENSE-MIT', archivePath: 'uv.dist-info/licenses/LICENSE-MIT', bytes: license.length, sha256: sha256(license) },
+    ],
+  }, true)
+  await store.install(archive, new AbortController().signal)
+  assert.equal(await store.ready(), true)
+  assert.equal(await readFile(store.path('uvx.exe'), 'utf8'), 'uv launcher')
+  await writeFile(store.path('uvx.exe'), 'altered')
+  assert.equal(await store.ready(), false)
+})
+
+test('CAD runtime downloads only from the company component origin and installs nested Python files', async t => {
+  const { root, component } = await fixture(t)
+  const contents = { 'uvx.exe': strToU8('uv launcher'), LICENSE: strToU8('license'),
+    'python/python.exe': strToU8('python'), 'wheels/cadgen.whl': strToU8('wheel') }
+  const archive = zipSync(contents)
+  const store = new ConnectorAssetStore(root, { ...component, id: 'cad-toolbox', binary: 'uvx.exe',
+    archive: 'cad-runtime.zip', bytes: archive.length, sha256: sha256(archive),
+    files: Object.entries(contents).map(([name, bytes]) => ({ name, bytes: bytes.length, sha256: sha256(bytes) })),
+  })
+  const dependency = new ConnectorDependencies(store, async (url, init) => {
+    assert.equal(new URL(String(url)).origin, 'https://sep.longdaoec.com')
+    assert.equal(init?.redirect, 'error')
+    return new Response(archive)
+  })
+  await dependency.ensure(new AbortController().signal, () => {})
+  assert.equal(await store.ready(), true)
+  assert.equal(await readFile(store.path('python/python.exe'), 'utf8'), 'python')
+})

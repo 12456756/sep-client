@@ -71,6 +71,8 @@ export const INVOKE_CHANNELS = {
   CONNECTOR_GITHUB_CONNECT: 'connector:github-connect',
   CONNECTOR_DATABASE_CONNECT: 'connector:database-connect',
   CONNECTOR_DATABASE_PICK_FILE: 'connector:database-pick-file',
+  CONNECTOR_YUTONG_CONNECT: 'connector:yutong-connect',
+  CONNECTOR_WANGDIANTONG_CONNECT: 'connector:wangdiantong-connect',
   CONNECTOR_DISCONNECT: 'connector:disconnect',
   DOUYIN_RESOLVE_SHARE: 'connector:douyin-resolve-share',
   WECHAT_STATE: 'connector:wechat-state',

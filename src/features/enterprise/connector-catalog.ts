@@ -5,8 +5,10 @@ import tmeetLogo from '../../assets/tencent-meeting.ico';
 import qqMailLogo from '../../assets/qq-mail.ico';
 import kdocsLogo from '../../assets/kdocs.png';
 import githubLogo from '../../assets/github.png';
+import yutongLogo from '../../assets/yutong-logo.png';
+import wangdiantongLogo from '../../assets/wangdiantong-logo.png';
 import douyinLogo from '../../assets/douyin.svg';
-import type { ConnectorId } from '../../shared/connectors';
+import { WANGDIANTONG_NAME, type ConnectorId } from '../../shared/connectors';
 
 export interface ConnectorDefinition {
   id: ConnectorId;
@@ -27,6 +29,22 @@ export const CONNECTOR_CATALOG: readonly ConnectorDefinition[] = [
       { name: '只读查询', description: '查询数据库中的记录。' },
       { name: 'SQL 写入', description: '关闭只读模式后，写入语句需逐次确认。' },
     ],
+  },
+  {
+    id: 'wangdiantong', name: WANGDIANTONG_NAME, category: '电商 ERP',
+    description: '旗舰版 OpenAPI，支持电商业务查询、报表与单据操作。', authorizationAvailable: true,
+    logoUrl: wangdiantongLogo,
+    capabilities: [
+      { name: '业务查询', description: '查询货品、分仓库存、订单、发货、采购、调拨和售后。' },
+      { name: '报表与定时任务', description: '生成库存预警、发货日报和 Excel 明细。' },
+      { name: '单据操作', description: '创建采购、采购入库和调拨单，维护订单备注。' },
+    ],
+  },
+  {
+    id: 'yutong', name: '宇彤云 OS', category: '企业管理',
+    description: '只读查询当前员工有权访问的部门', authorizationAvailable: true,
+    logoUrl: yutongLogo,
+    capabilities: [{ name: '部门查询', description: '查看部门列表，或按部门名称关键词筛选。' }],
   },
   {
     id: 'cad-toolbox', name: 'CAD 建模工具箱', category: 'CAD',

@@ -1,14 +1,18 @@
 import { ImapFlow } from 'imapflow'
+import { unzipSync } from 'fflate'
 import nodemailer from 'nodemailer'
 import type SMTPTransport from 'nodemailer/lib/smtp-transport'
-import { simpleParser } from 'mailparser'
-import { mailServerPreset, type MailAssistantCredentials, type MailServers } from '../../src/shared/mail-assistant'
+import { simpleParser, type ParsedMail } from 'mailparser'
+import { createHash } from 'node:crypto'
+import { MAIL_ATTACHMENT_MAX_BYTES, MAIL_ATTACHMENT_MAX_COUNT, mailAttachmentNameSchema, mailServerPreset, type MailAssistantCredentials, type MailServers } from '../../src/shared/mail-assistant'
 import { logger } from '../common/logger'
 import { transportKind } from '../common/transport-error'
 import { mailCommands, type MailRequest } from './mail-assistant-command'
 
 const log = logger.child('mail-assistant')
-const MAX_SOURCE = 2 * 1024 * 1024
+// Allow for base64 and MIME overhead on top of the decoded attachment budget.
+const MAX_SOURCE = 24 * 1024 * 1024
+const MAX_HTML = 2 * 1024 * 1024
 const MAX_UID = 0xffffffff
 const messageId = /^<[^<>\s\p{Cc}]{1,990}>$/u
 const untrustedCertificateCodes = new Set([
@@ -16,9 +20,10 @@ const untrustedCertificateCodes = new Set([
   'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_UNTRUSTED',
 ])
 const mailTimeoutCodes = new Set(['CONNECT_TIMEOUT', 'GREETING_TIMEOUT', 'UPGRADE_TIMEOUT', 'ETIMEOUT'])
+export interface MailPreparedAttachment { filename: string; content: Buffer }
 
 export class MailError extends Error {
-  constructor(readonly kind: 'auth' | 'network' | 'mail' | 'uncertain', message: string) { super(message); this.name = 'MailError' }
+  constructor(readonly kind: 'auth' | 'network' | 'mail' | 'uncertain', message: string, readonly notExecuted = false) { super(message); this.name = 'MailError' }
 }
 export function mailFailure(error: unknown): MailError {
   if (error instanceof MailError) return error
@@ -64,13 +69,69 @@ function servers(credentials: MailAssistantCredentials): MailServers {
   return configured
 }
 
+// Inspect only the ZIP directory, never decompress an incoming workbook.
+function isWorkbook(content: Buffer): boolean {
+  if (content.length < 4 || content.readUInt32LE() !== 0x04034b50) return false
+  const entries = new Set<string>()
+  try {
+    unzipSync(content, { filter: entry => {
+      if (entries.size >= 2048 || entries.has(entry.name)) throw new Error('Invalid workbook directory')
+      entries.add(entry.name)
+      return false
+    } })
+  } catch { return false }
+  return entries.has('[Content_Types].xml') && entries.has('xl/workbook.xml') &&
+    entries.has('_rels/.rels') && !entries.has('xl/vbaProject.bin')
+}
+
+function prepareForward(parsed: ParsedMail, data: Extract<MailRequest, { method: 'message.forward' }>['data']) {
+  if (parsed.textConversionError || (!parsed.text && parsed.html)) {
+    throw new MailError('mail', '原邮件正文无法完整转换为纯文本，请在邮箱中转发。')
+  }
+  if (parsed.attachments.length > MAIL_ATTACHMENT_MAX_COUNT) throw new MailError('mail', '原邮件附件超过 10 个，请在邮箱中转发。')
+  let remaining = MAIL_ATTACHMENT_MAX_BYTES
+  const attachments = parsed.attachments.map((part, index) => {
+    const name = mailAttachmentNameSchema.safeParse(part.filename || `attachment-${index + 1}`)
+    if (!name.success || !Buffer.isBuffer(part.content) || part.content.length !== part.size) {
+      throw new MailError('mail', '原邮件附件名称或内容异常，请在邮箱中转发。')
+    }
+    remaining -= part.content.length
+    if (remaining < 0) throw new MailError('mail', '原邮件附件合计超过 15 MiB，请在邮箱中转发。')
+    const candidate = parsed.subject?.trim()
+    const restore = parsed.attachments.length === 1 && name.data === 'source' && candidate &&
+      /^.+\.xlsx$/i.test(candidate) && mailAttachmentNameSchema.safeParse(candidate).success && isWorkbook(part.content)
+    return { filename: restore ? candidate : name.data, content: part.content }
+  })
+  const original = parsed.subject || '（无主题）'
+  const subject = /^fwd?:/i.test(original) ? original : `Fwd: ${original}`
+  const header = [
+    '---------- 转发邮件 ----------',
+    parsed.from?.text && `发件人：${parsed.from.text}`,
+    parsed.date && `日期：${parsed.date.toUTCString()}`,
+    `主题：${original}`,
+  ].filter(Boolean).join('\n')
+  const text = [data.text, header, parsed.text].filter(Boolean).join('\n\n')
+  const validated = mailCommands['message.send'].safeParse({ to: data.to, subject, text })
+  if (!validated.success) throw new MailError('mail', '转发主题或正文超出发送限制，请在邮箱中转发。')
+  return { outgoing: validated.data, attachments }
+}
+
+function hasClosingMultipartBoundary(source: Buffer, parsed: ParsedMail): boolean {
+  const type = parsed.headers.get('content-type')
+  if (!type || typeof type !== 'object' || !('params' in type) || typeof type.value !== 'string' ||
+    !/^multipart\//i.test(type.value) || !type.params || typeof type.params !== 'object' || !('boundary' in type.params)) return false
+  const boundary = type.params.boundary
+  if (typeof boundary !== 'string' || !/^[\x20-\x7e]{1,200}$/.test(boundary)) return false
+  return source.subarray(-512).toString('latin1').trimEnd().endsWith(`\r\n--${boundary}--`)
+}
+
 export class MailApi {
   constructor(private readonly clients = {
     imap: (credentials: MailAssistantCredentials) => {
       const { host, port, security } = servers(credentials).imap
       const user = !credentials.servers && host === 'imap.mail.me.com' ? credentials.email.slice(0, credentials.email.lastIndexOf('@')) : credentials.email
       return new ImapFlow({ host, port, secure: security === 'tls', doSTARTTLS: security === 'starttls',
-        clientInfo: { name: 'CSEP', vendor: 'Longdao' },
+        clientInfo: { name: 'CSEP', vendor: 'Longdao' }, maxLiteralSize: MAX_SOURCE,
         auth: { user, pass: credentials.authorizationCode }, logger: false, disableAutoIdle: true,
         tls: { rejectUnauthorized: true }, connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 30000,
       })
@@ -128,20 +189,42 @@ export class MailApi {
         : '邮箱服务拒绝打开文件夹，请确认文件夹存在且允许访问。')
     }
   }
-  private async source(client: ImapFlow, uid: number) {
+  private async source(client: ImapFlow, uid: number, signal: AbortSignal) {
     const metadata = await client.fetchOne(uid, { uid: true, size: true, envelope: true, flags: true }, { uid: true })
+    signal.throwIfAborted()
     if (!metadata || metadata.uid !== uid) throw new MailError('mail', '未找到邮件，请重新查询邮件列表。')
     if (typeof metadata.size !== 'number' || !Number.isSafeInteger(metadata.size) || metadata.size < 1) throw new MailError('mail', '未能确认邮件大小，请稍后重试。')
-    if (metadata.size > MAX_SOURCE) throw new MailError('mail', '邮件超过 2 MB，暂不能读取正文或回复，请在邮箱中处理。')
-    const full = await client.fetchOne(uid, { uid: true, source: { start: 0, maxLength: MAX_SOURCE + 1 } }, { uid: true })
-    if (!full || full.uid !== uid || !full.source || full.source.length !== metadata.size || full.source.length > MAX_SOURCE) throw new MailError('mail', '未能完整读取邮件，请稍后重试。')
-    const parsed = await simpleParser(full.source, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true, maxHtmlLengthToParse: MAX_SOURCE })
-    return { metadata, parsed }
+    if (metadata.size > MAX_SOURCE) throw new MailError('mail', '邮件原文超过 24 MiB，请在邮箱中处理。')
+    // Some servers return an empty or shortened literal for a partial BODY.PEEK[].
+    // Retry the read once without a range. Never combine potentially overlapping fragments.
+    for (const source of [{ start: 0, maxLength: metadata.size + 1 }, true] as const) {
+      signal.throwIfAborted()
+      const full = await client.fetchOne(uid, { uid: true, source }, { uid: true })
+      signal.throwIfAborted()
+      if (full && full.uid !== uid) throw new MailError('mail', '返回的邮件标识不一致，请重新查询邮件列表。')
+      const bytes = full && full.source
+      if (Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= MAX_SOURCE &&
+        (bytes.length === metadata.size || source === true)) {
+        let parsed: ParsedMail
+        try {
+          parsed = await simpleParser(bytes, { skipHtmlToText: false, skipTextToHtml: true, skipImageLinks: true, maxHtmlLengthToParse: MAX_HTML })
+        } catch { throw new MailError('mail', '无法解析原邮件，请在邮箱中处理。') }
+        if (bytes.length === metadata.size) return { metadata, parsed }
+        // A server may underreport RFC822.SIZE. Require a complete outer MIME delimiter.
+        if (bytes.length > metadata.size && hasClosingMultipartBoundary(bytes, parsed)) {
+          log.warn('mail source size mismatch', { expectedBytes: metadata.size, receivedBytes: bytes.length })
+          return { metadata, parsed }
+        }
+      }
+      log.warn('mail source incomplete', { mode: source === true ? 'full' : 'range', expectedBytes: metadata.size, receivedBytes: bytes ? bytes.length : null })
+      if (bytes && bytes.length > MAX_SOURCE) break
+    }
+    throw new MailError('mail', '未能完整读取原邮件及附件，请在邮箱中检查原邮件。')
   }
-  private async send(credentials: MailAssistantCredentials, data: { to: string[]; cc?: string[]; subject: string; text: string; inReplyTo?: string; references?: string[] }, signal: AbortSignal): Promise<unknown> {
+  private async send(credentials: MailAssistantCredentials, data: { to: string[]; cc?: string[]; subject: string; text: string; inReplyTo?: string; references?: string[] }, signal: AbortSignal, attachments: MailPreparedAttachment[]): Promise<unknown> {
     return this.smtp(credentials, signal, async client => {
       try {
-        const options = { ...data, from: credentials.email, disableFileAccess: true, disableUrlAccess: true, signal }
+        const options = { ...data, attachments, from: credentials.email, disableFileAccess: true, disableUrlAccess: true, signal }
         const info = await client.sendMail(options)
         const submitted = [...data.to, ...(data.cc ?? [])]
         const accepted = submitted.filter(address => Array.isArray(info.accepted) && info.accepted.includes(address))
@@ -157,9 +240,21 @@ export class MailApi {
       }
     })
   }
-  async execute(credentials: MailAssistantCredentials, request: MailRequest, signal: AbortSignal): Promise<unknown> {
+  async execute(credentials: MailAssistantCredentials, request: MailRequest, signal: AbortSignal, attachments: MailPreparedAttachment[] = []): Promise<unknown> {
+    if (request.method === 'attachment.inspect') throw new MailError('mail', '请通过邮件助手的任务文件权限检查附件。')
+    if (request.method === 'message.send' || request.method === 'message.reply') {
+      const declared = request.data.attachments ?? []
+      if (declared.length !== attachments.length || declared.some((file, index) => {
+        const prepared = attachments[index]
+        return !Buffer.isBuffer(prepared.content) || prepared.filename !== file.filename || prepared.content.length !== file.size ||
+          createHash('sha256').update(prepared.content).digest('hex') !== file.sha256
+      })) throw new MailError('mail', '附件未经验证或内容已变化，请重新检查并确认发送。')
+    }
     if (request.method === 'identity.whoami') return { email: credentials.email, transport: 'IMAP/SMTP' }
-    if (request.method === 'message.send') return this.send(credentials, request.data, signal)
+    if (request.method === 'message.send') {
+      const { to, cc, subject, text } = request.data
+      return this.send(credentials, { to, cc, subject, text }, signal, attachments)
+    }
     const result = await this.imap(credentials, signal, async client => {
       if (request.method === 'folder.list') {
         const folders = await client.list()
@@ -202,8 +297,9 @@ export class MailApi {
         const cursor = sorted.length > page.limit ? ids.at(-1)! : low
         return { folder: page.folder, uid_validity: validity, messages: messages.sort((a, b) => b.uid - a.uid).map(v => ({ uid: v.uid, subject: v.envelope?.subject?.slice(0, 1000), from: v.envelope?.from?.slice(0, 20), to: v.envelope?.to?.slice(0, 20), date: v.envelope?.date, unread: !v.flags?.has('\\Seen'), size: v.size })), next_before_uid: cursor > 1 ? cursor : null, scanned_uid_range: [low, high] }
       }
-      const { metadata, parsed } = await this.source(client, request.data.uid)
+      const { metadata, parsed } = await this.source(client, request.data.uid, signal)
       signal.throwIfAborted()
+      if (request.method === 'message.forward') return prepareForward(parsed, request.data)
       if (request.method === 'message.reply') {
         const targets = (metadata.envelope?.replyTo?.length ? metadata.envelope.replyTo : metadata.envelope?.from)?.map(v => v.address)
         const subject = /^re:/i.test(parsed.subject ?? '') ? parsed.subject! : `Re: ${parsed.subject ?? ''}`
@@ -212,18 +308,21 @@ export class MailApi {
         const expected = [...new Set(validated.data.to)].sort()
         if (JSON.stringify(expected) !== JSON.stringify([...new Set(request.data.to)].sort())) throw new MailError('mail', '回复地址与确认的收件地址不一致，请重新读取原邮件并确认收件人。')
         const refs = [typeof parsed.references === 'string' ? parsed.references : parsed.references ?? []].flat().filter(v => messageId.test(v)).slice(-19)
-        return { reply: { ...validated.data, inReplyTo: parsed.messageId, references: [...refs, parsed.messageId] } }
+        return { outgoing: { ...validated.data, inReplyTo: parsed.messageId, references: [...refs, parsed.messageId] }, attachments }
       }
       const text = parsed.text ?? ''
       return { folder: data.folder, uid_validity: validity, uid: metadata.uid, subject: parsed.subject, from: metadata.envelope?.from, reply_to: metadata.envelope?.replyTo, to: metadata.envelope?.to, date: metadata.envelope?.date,
         text: text.slice(0, 100000), text_truncated: text.length > 100000,
         attachments: parsed.attachments.slice(0, 100).map(v => ({ filename: v.filename, content_type: v.contentType, size: v.size })), attachments_truncated: parsed.attachments.length > 100,
       }
+    }).catch(error => {
+      if (request.method !== 'message.forward' && request.method !== 'message.reply') throw error
+      const failure = mailFailure(error)
+      throw new MailError(failure.kind === 'auth' ? 'auth' : 'mail', `邮件未发送。${failure.message}`, true)
     })
-    if (request.method === 'message.reply') {
-      const reply = result as { reply: Parameters<MailApi['send']>[1] }
+    if ('outgoing' in result && result.outgoing) {
       signal.throwIfAborted()
-      return this.send(credentials, reply.reply, signal)
+      return this.send(credentials, result.outgoing, signal, result.attachments)
     }
     return result
   }

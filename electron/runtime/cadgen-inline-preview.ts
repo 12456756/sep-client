@@ -8,8 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { z } from 'zod'
 import { isStepFile, type CadPreviewToolRequest, type CadPreviewToolResult } from '../../src/shared/result-files'
 import type { OpenResultFile } from '../data/result-file-store'
-import { cadgenUvArgs, cadgenVersion } from './cadgen-python'
-import { findUvx } from './cadgen-workspace'
+import { cadgenEnvironment, cadgenUvArgs, cadgenVersion, findUvx } from './cadgen-environment'
 
 const hostOrigin = 'https://cad-preview.invalid'
 const modelRoutes = new Set(['/__cad/asset', '/__cad/catalog', '/__cad/preview', '/__cad/artifact'])
@@ -44,8 +43,9 @@ export interface CadgenInlineSession {
   close(): Promise<void>
 }
 
-export async function openCadgenInlinePreview(file: OpenResultFile, signal: AbortSignal, assert: () => void): Promise<CadgenInlineSession | undefined> {
-  const executable = await findUvx()
+export async function openCadgenInlinePreview(file: OpenResultFile, signal: AbortSignal, assert: () => void,
+  executablePath: () => Promise<string | undefined> = findUvx): Promise<CadgenInlineSession | undefined> {
+  const executable = await executablePath()
   if (!executable) return
   const active = AbortSignal.any([signal, AbortSignal.timeout(15_000)])
   active.throwIfAborted()
@@ -53,7 +53,7 @@ export async function openCadgenInlinePreview(file: OpenResultFile, signal: Abor
   const name = file.name && isStepFile(file.name) && /^[^\\/:*?"<>|\0]{1,180}$/.test(file.name) && basename(file.name) === file.name ? file.name : 'model.step'
   const path = join(folder, name)
   const transport = new StdioClientTransport({ command: executable, args: [...cadgenUvArgs, 'cadgen', 'mcp'], cwd: folder,
-    env: { CADGEN_MCP_PRESENTATION: 'inline', CADGEN_TELEMETRY: '0', CADGEN_UPDATE_CHECK: '0', PYTHONUTF8: '1' },
+    env: { ...cadgenEnvironment(executable), CADGEN_MCP_PRESENTATION: 'inline', PYTHONUTF8: '1' },
     stderr: 'pipe', maxBufferSize: 10 * 1024 * 1024 })
   transport.stderr?.on('data', () => {})
   const client = new Client({ name: 'csep-cad-preview', version: '1.0.0' })

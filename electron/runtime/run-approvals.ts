@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ToolAuthorizationRequest } from '../../src/shared/types'
 import type { ToolApprovalResponse } from '../../src/shared/ipc'
-import { CAD_BUILD_TOOL_NAME, isDetectedBrowserHandoff, NATIVE_FIXTURE_EXTERNAL_WRITE, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
+import { isDetectedBrowserHandoff, NATIVE_FIXTURE_EXTERNAL_WRITE, toolApprovalTimeoutMs } from '../../src/shared/tool-approval'
 import { MAIL_ASSISTANT_TOOL } from '../../src/shared/mail-assistant'
 import { LOCAL_MEDIA_TOOL } from '../../src/shared/local-media-progress'
 import { MEDIA_QUOTE_CONFIRMATION } from '../../src/shared/media-quote-confirmation'
@@ -34,7 +34,6 @@ function canExecuteDirectly(input: ApprovalInput): boolean {
   if (input.toolName === 'mcp__playwright__browser_set_mode') return false
   // Validated mailbox reads bypass this gate in the SDK adapter; sends and replies require consent.
   if (input.toolName === MAIL_ASSISTANT_TOOL) return false
-  if (input.toolName === CAD_BUILD_TOOL_NAME) return false
   if (input.toolName === 'database_execute') return false
   if (input.summary?.kind === 'browser-snapshot' && input.summary.savesFile) return false
   if (input.summary?.kind === 'browser-navigate' && !input.summary.origin) return false

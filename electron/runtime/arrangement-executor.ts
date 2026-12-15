@@ -782,6 +782,11 @@ export class ArrangementExecutor {
       const scheduledTextDeliveryPrompt = scheduledTextDeliverables.length
         ? `\n【定时文本交付绑定】${JSON.stringify(scheduledTextDeliverables)}。对这些 ID，优先调用 ${SCHEDULED_TEXT_DELIVERY_TOOL}，只提交 deliverableId 和完整 content。客户端负责在本次运行目录按计划路径保存，不要拼接绝对路径。使用工具返回的相对路径核验和提交；仅当文件超出工具限制或用户明确要求不同的文件名时，才用支持的工具和工作区相对路径保存。`
         : ''
+      const scheduledConnectorDeliverables = plan.scheduledOrigin && toolPolicy.preset !== 'read-only' && toolPolicy.allowedTools.includes('write')
+        ? (executionNode.deliverables ?? []).filter(file => (!file.artifact || file.artifact.source === 'workspace') &&
+            file.artifact?.kind !== 'image' && file.artifact?.kind !== 'video' && file.contentPolicy !== 'empty' &&
+            file.format.toLowerCase() === 'xlsx' && matchesDeliveryPath(file, file.path, true)).map(({ id, path }) => ({ id, path }))
+        : []
       if (!scheduledFileNode) diagnosticPhase = 'media-setup'
       if (requiresMediaBridge && !localOnly) mediaSession = await this.options.arrangementMedia!.prepareNode({
         taskId, arrangementRunId, nodeRunId, attempt: checkpoint.attempt, planHash: plan.planHash, node,
@@ -962,12 +967,14 @@ export class ArrangementExecutor {
           ...(localOnly ? { mcpServers: [], disableSkills: true, disablePython: true } : {}),
           arrangementNodeId: node.id,
           scheduledTextDeliverables,
+          scheduledConnectorDeliverables,
           ...(structured ? {
             useNativeSystemPrompt: true,
             modelRequestAwareness: false,
             transformSystemPrompt: translatePiNativeSystemPrompt,
              fixedSystemPrompt: buildArrangementNodeSystemPrompt(plan, executionNode, dependencies, employee, knowledgeContext) +
                 scheduledOutputRequirementsPrompt(outputRequirements) + scheduledTextDeliveryPrompt +
+              (scheduledConnectorDeliverables.length ? '\n如用旺店通 report 生成计划中的 Excel，传入对应的 deliverableId，不传文件名；以工具返回路径提交。' : '') +
               (mediaSession ? `\n【已授权媒体输入与原任务】\n${mediaSession.inputPrompt}\n媒体最终文件由主进程根据 mediaDeliverables 自动保存，勿自行写入或覆盖计划中的媒体路径。不要等待或轮询媒体任务；恢复时使用原任务，不重新生成。` : ''),
           } : { systemPrompt: employee.systemPrompt }),
           mediaTools: mediaEvidence ? mediaEvidence.wrap(mediaTools) : mediaTools,

@@ -4,6 +4,7 @@ import type { ConnectorDependencyPort } from '../domain/connector-dependencies'
 import type { ConnectorRuntimePort } from '../domain/connectors'
 import { ConnectorInputError } from '../domain/connectors'
 import { ManagedConnector } from './managed-connector'
+import type { ConnectorWorkspaceOutput } from '../domain/connectors'
 
 const owner = { enterpriseId: 'enterprise', memberId: 'member' }
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
@@ -18,7 +19,7 @@ function fixture(dependency: ConnectorDependencyPort) {
     }] }),
   }
   const managed = new ManagedConnector(runtime, dependency, () => current)
-  return { managed, counts: () => ({ connects, disconnects, calls }), switchAccount: () => { current = null; managed.cancel() } }
+  return { managed, counts: () => ({ connects, disconnects, calls }), markConnected: () => { connects++ }, switchAccount: () => { current = null; managed.cancel() } }
 }
 
 test('state queries and tool discovery do not prepare dependencies; actual tools do', async () => {
@@ -50,6 +51,24 @@ test('connect exposes progress, deduplicates clicks, then continues authorizatio
   complete(); await tick()
   assert.equal(counts().connects, 1)
   assert.equal((await managed.state(owner)).status, 'connected')
+})
+
+test('CAD command preparation exposes download progress while retaining the connected state', async () => {
+  let finish!: () => void
+  const { managed, markConnected } = fixture({ ensure: async (_signal, progress) => {
+    progress({ phase: 'downloading', received: 45, total: 100 })
+    await new Promise<void>(resolve => { finish = resolve })
+  } })
+  markConnected()
+  const binding = await managed.binding(owner)
+  const command = binding!.commands![0].reference('guide')
+  await tick()
+  const state = await managed.state(owner)
+  assert.equal(state.status, 'connected')
+  assert.deepEqual(state.dependency, { phase: 'downloading', received: 45, total: 100 })
+  finish()
+  await command
+  assert.equal((await managed.state(owner)).dependency, undefined)
 })
 
 test('cancel and account switch prevent authorization without deleting existing credentials', async () => {
@@ -177,4 +196,23 @@ test('awaited database preparation rejects a failed download and a cancelled att
   const cancelled = assert.rejects(managed.connect(owner), /连接已取消/)
   await managed.disconnect(owner)
   await cancelled
+})
+
+test('managed CAD commands retain the conversation output publisher', async () => {
+  const output: ConnectorWorkspaceOutput = { publish: async name => ({ path: name, registered: true }) }
+  const runtime: ConnectorRuntimePort = {
+    state: async () => ({ id: 'cad-toolbox', status: 'connected' }),
+    connect: async () => {}, disconnect: async () => {}, cancel: () => {},
+    binding: async () => ({ revision: 'cad', servers: [], fetch, commands: [{
+      id: 'cad-toolbox', name: 'CAD', instructions: { reference: '', schema: '', execute: '' },
+      reference: async () => '', schema: async () => ({ text: '', isError: false }),
+      execute: async (_args, _workspace, _signal, _scheduled, publisher) => {
+        assert.equal(publisher, output)
+        return { text: 'ok', isError: false }
+      },
+    }] }),
+  }
+  const managed = new ManagedConnector(runtime, { ensure: async () => {} }, () => owner)
+  const binding = await managed.binding(owner)
+  assert.equal((await binding!.commands![0].execute([], '.', undefined, undefined, output)).text, 'ok')
 })

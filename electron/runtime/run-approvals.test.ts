@@ -21,6 +21,29 @@ test('interactive execution bypasses generic tool approval without creating pend
   assert.equal(approvals.size, 0)
 })
 
+test('registered CAD scripts execute without a dialog or external confirmation', async () => {
+  const approvals = new ToolApprovals({ onRequest: () => assert.fail('unexpected CAD approval dialog'),
+    onResolved: () => assert.fail('unexpected pending CAD approval resolution') })
+  const request = { ...handoff, toolName: CAD_BUILD_TOOL_NAME, input: {}, registeredTool: true as const }
+  const confirm = async () => assert.fail('unexpected external CAD confirmation')
+  assert.equal(await approvals.requestTaskTool(request, undefined, false, confirm), true)
+  assert.equal(await approvals.requestTaskTool(request, undefined, false, confirm), true)
+  const controller = new AbortController()
+  controller.abort()
+  assert.equal(await approvals.requestTaskTool(request, undefined, false, confirm, controller.signal), false)
+  assert.equal(approvals.size, 0)
+})
+
+test('unattended CAD execution keeps the existing approval policy', async () => {
+  let requestId = ''
+  const approvals = new ToolApprovals({ onRequest: request => { requestId = request.requestId } })
+  const pending = approvals.requestTaskTool({ ...handoff, toolName: CAD_BUILD_TOOL_NAME, input: {}, registeredTool: true }, undefined, true)
+  try {
+    assert.equal(approvals.getPending(requestId)?.toolName, CAD_BUILD_TOOL_NAME)
+  } finally { approvals.denyAll() }
+  assert.equal(await pending, false)
+})
+
 test('task tool approval denies pending work when its caller is cancelled', async () => {
   let requestId = ''
   const approvals = new ToolApprovals({ onRequest: request => { requestId = request.requestId } })
@@ -42,7 +65,7 @@ test('existing consent and unattended execution do not inherit the interactive t
     { toolName: ORIGINAL_DOCUMENT_REPLACE_TOOL, input: {}, registeredTool: true },
     { toolName: 'bash', input: {} },
     { toolName: 'media_generate_image', input: {} },
-    { toolName: CAD_BUILD_TOOL_NAME, input: {}, registeredTool: true },
+    { toolName: CAD_BUILD_TOOL_NAME, input: {} },
     { toolName: 'dingtalk_execute', input: { args: ['--format=json', 'pat', 'grant'] }, registeredTool: true },
     { toolName: 'mail_assistant_execute', input: {}, registeredTool: true, summary: { kind: 'mail-send', from: 'me@example.com', to: ['recipient@example.com'], body: 'Hello' } },
     { toolName: 'database_execute', input: {}, registeredTool: true, summary: { kind: 'database-write', database: 'SQLite', statement: 'DELETE FROM ledger' } },

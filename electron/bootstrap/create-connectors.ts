@@ -30,7 +30,7 @@ export function createConnectorRegistry(options: {
   const packagedAssets = async (id: 'dingtalk' | 'feishu' | 'wecom' | 'database') => {
     const manifestPath = join(options.resourcesPath, 'connector-dependencies.json')
     const metadata = await lstat(manifestPath)
-    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 65536) throw new Error('Invalid connector dependency manifest')
+    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > 8 * 1024 * 1024) throw new Error('Invalid connector dependency manifest')
     const manifest = connectorDependenciesSchema.parse(JSON.parse(await readFile(manifestPath, 'utf8')))
     const component = manifest.components.find(item => item.id === id && item.platform === process.platform && item.arch === process.arch)
     if (!component) throw new Error('Connector component unavailable for this platform')
@@ -60,11 +60,31 @@ export function createConnectorRegistry(options: {
     },
     'cad-toolbox': async () => {
       const { CadgenWorkspaceRuntime } = await import('../runtime/cadgen-workspace')
-      return new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope)
+      const { findUvx } = await import('../runtime/cadgen-environment')
+      const { createCadgenAssets } = await import('../runtime/cadgen-assets')
+      const executable = () => findUvx(userDataDir)
+      const runtime = new CadgenWorkspaceRuntime(new ConnectorStore(userDataDir, encryption, 'cad-toolbox'), currentScope, executable)
+      const asset = createCadgenAssets(userDataDir, options.request ?? (async (input, init) => {
+        const { net } = await import('electron')
+        return net.fetch(input instanceof URL ? input.href : input, init)
+      }))
+      return managed(runtime, { ensure: async (signal, progress) => {
+        signal.throwIfAborted()
+        if (!asset) throw new Error('CAD components unavailable for this platform')
+        await asset.dependency.ensure(signal, progress)
+      } })
     },
     github: async () => {
       const { GitHubWorkspaceRuntime } = await import('../runtime/github-workspace')
       return new GitHubWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'github'), currentScope, request: options.request })
+    },
+    yutong: async () => {
+      const { YutongWorkspaceRuntime } = await import('../runtime/yutong-workspace')
+      return new YutongWorkspaceRuntime({ store: new ConnectorStore(userDataDir, encryption, 'yutong'), currentScope, request: options.request })
+    },
+    wangdiantong: async () => {
+      const { WangdiantongWorkspace } = await import('../runtime/wangdiantong-workspace')
+      return new WangdiantongWorkspace({ store: new ConnectorStore(userDataDir, encryption, 'wangdiantong'), currentScope, request: options.request })
     },
     kdocs: async () => {
       const { KdocsWorkspaceRuntime } = await import('../runtime/kdocs-workspace')

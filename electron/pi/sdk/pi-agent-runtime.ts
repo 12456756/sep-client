@@ -97,6 +97,7 @@ export interface PiAgentSessionConfig {
   toolPolicy?: import('../../../pi-extension/guard').ToolPolicy
   /** Host-owned, resolved delivery paths for this scheduled node only. */
   scheduledTextDeliverables?: readonly import('../../domain/arrangement-delivery').ScheduledTextDeliverable[]
+  scheduledConnectorDeliverables?: readonly { id: string; path: string }[]
   registerWrittenFile?: (path: string, external?: import('../../../src/shared/result-files').ExternalResultReceipt) => Promise<void>
   registerCloudDocument?: (document: import('../../../src/shared/cloud-document-result').CloudDocumentResult, signal?: AbortSignal) => Promise<void>
   /** Host publisher only. Never expose either callback as a model tool. */

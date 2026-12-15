@@ -9,8 +9,9 @@ import type { RegisteredToolPermissions } from '../../../pi-extension/guard'
 import { logger } from '../../common/logger'
 import { redactText } from '../../common/redact'
 import { withTimeout } from '../../common/with-timeout'
+import type { ConnectorBinding, ConnectorToolAdapter } from '../../domain/connectors'
 import type { McpServerConfig } from './pi-agent-runtime'
-import { parseMcpServers } from './pi-mcp-config'
+import { parseMcpServers, YUTONG_HTTP_ENDPOINT } from './pi-mcp-config'
 import { utf8ChildEnvironment } from './pi-text-encoding'
 
 const log = logger.child('pi-mcp')
@@ -68,13 +69,13 @@ function resultFor(config: McpServerConfig, name: string, result: CallToolResult
   }
 }
 
-function createTool(config: McpServerConfig, client: Client, tool: Tool) {
+function createTool(config: McpServerConfig, client: Client, tool: Tool, adapter?: ConnectorToolAdapter) {
   const name = mcpToolName(config.name, tool.name)
   return {
     name, label: `${config.name}: ${tool.name}`,
-    description: safeText(tool.description ?? `调用 ${config.name} MCP 服务上的 ${tool.name} 工具。`, config),
+    description: safeText(adapter?.description ?? tool.description ?? `调用 ${config.name} MCP 服务上的 ${tool.name} 工具。`, config),
     promptSnippet: `来自 ${config.name} 的 MCP 工具：${tool.name}。`,
-    parameters: Type.Unsafe<Record<string, unknown>>(tool.inputSchema),
+    parameters: Type.Unsafe<Record<string, unknown>>(adapter?.inputSchema ?? tool.inputSchema),
     // External effects are not assumed safe to run concurrently.
     executionMode: 'sequential' as const,
     async execute(_toolCallId: string, params: Record<string, unknown>, signal: AbortSignal | undefined): Promise<McpToolResult> {
@@ -84,13 +85,16 @@ function createTool(config: McpServerConfig, client: Client, tool: Tool) {
       let dispatched = false
       try {
         if (signal?.aborted) throw new Error('MCP tool call cancelled.')
+        if (adapter && !adapter.validate(params)) throw new Error('连接器工具参数无效。')
         signal?.addEventListener('abort', onAbort, { once: true })
         dispatched = true
         const result = await client.callTool({ name: tool.name, arguments: params }, undefined, {
           signal: controller.signal, timeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           maxTotalTimeout: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         })
-        return resultFor(config, tool.name, result as CallToolResult)
+        if (!adapter) return resultFor(config, tool.name, result as CallToolResult)
+        const { isError, text } = adapter.result(result)
+        return resultFor(config, tool.name, { isError, content: [{ type: 'text', text }] })
       } catch (error) {
         const message = signal?.aborted ? 'MCP tool call cancelled.' : error instanceof Error ? error.message : 'Unknown MCP error'
         // Returned as a tool result, never retried here. The Pi extension sets isError.
@@ -204,9 +208,9 @@ async function closeConnection(connection: Connection): Promise<void> {
   }
 }
 
-export async function probeMcpServer(config: McpServerConfig, workspaceDir: string, expectedVersion: string, signal: AbortSignal): Promise<void> {
+export async function probeMcpServer(config: McpServerConfig, workspaceDir: string, expected: string | { name: string; fetch: typeof fetch }, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
-  const connection = makeConnection(config, workspaceDir)
+  const connection = makeConnection(config, workspaceDir, typeof expected === 'string' ? undefined : expected.fetch)
   const timeout = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => closing ??= closeConnection(connection)
@@ -215,8 +219,9 @@ export async function probeMcpServer(config: McpServerConfig, workspaceDir: stri
   try {
     await withTimeout(connection.client.connect(connection.transport, { timeout }), timeout, 'MCP connect')
     signal.throwIfAborted()
-    if (connection.client.getServerVersion()?.version !== expectedVersion) throw new Error('Unexpected MCP server version.')
-    const tools = await discover(connection)
+    const info = connection.client.getServerVersion()
+    if (typeof expected === 'string' ? info?.version !== expected : info?.name !== expected.name) throw new Error('Unexpected MCP server identity.')
+    const tools = await discover(connection, signal)
     if (config.enabledTools?.some(name => !tools.some(tool => tool.name === name))) throw new Error('Required MCP tools are unavailable.')
     signal.throwIfAborted()
   } finally {
@@ -225,9 +230,15 @@ export async function probeMcpServer(config: McpServerConfig, workspaceDir: stri
   }
 }
 
-export async function createMcpRuntime(servers: readonly McpServerConfig[], workspaceDir: string, fetches?: ReadonlyMap<string, typeof fetch>, localConnections?: ReadonlyMap<string, LocalMcpConnection>,
+export type McpFetches = ReadonlyMap<string, typeof fetch | Pick<ConnectorBinding, 'fetch' | 'remoteToolAdapters' | 'remotePlainHttpEndpoints'>>
+
+export async function createMcpRuntime(servers: readonly McpServerConfig[], workspaceDir: string, fetches?: McpFetches, localConnections?: ReadonlyMap<string, LocalMcpConnection>,
   preparation?: { signal: AbortSignal; directory?: ReadonlyMap<string, Tool[]>; expectedVersion?: string }): Promise<McpRuntime> {
-  const configs = parseMcpServers(servers)
+  const yutong = fetches?.get('yutong')
+  const allowYutongHttp = typeof yutong === 'object' && typeof yutong.fetch === 'function' &&
+    yutong.remotePlainHttpEndpoints?.yutong === YUTONG_HTTP_ENDPOINT && !!yutong.remoteToolAdapters?.yutong?.queryDepartments &&
+    !localConnections?.has('yutong')
+  const configs = parseMcpServers(servers, allowYutongHttp)
   const connections: Connection[] = []
   const tools: McpRuntime['tools'] = []
   const permissions = new Map<string, 'confirm-each' | 'auto-approve'>()
@@ -248,7 +259,9 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
       preparation?.signal.throwIfAborted()
       if (!config.enabledTools?.length) continue
       const local = localConnections?.get(config.name)
-      const request = fetches?.get(config.name)
+      const source = fetches?.get(config.name)
+      const request = typeof source === 'function' ? source : source?.fetch
+      const adapters = typeof source === 'object' ? source.remoteToolAdapters?.[config.name] : undefined
       const connection: Connection = local ? { config, ...local } : makeConnection(config, workspaceDir, preparation ? boundedFetch(request) : request)
       connections.push(connection)
       const timeout = config.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -261,7 +274,7 @@ export async function createMcpRuntime(servers: readonly McpServerConfig[], work
       const missing = config.enabledTools.filter(name => !discovered.some(tool => tool.name === name))
       if (missing.length) throw new Error(`MCP ${config.name}: configured tools missing: ${missing.join(', ')}`)
       for (const tool of discovered.filter(item => config.enabledTools?.includes(item.name))) {
-        const definition = createTool(config, connection.client, tool)
+        const definition = createTool(config, connection.client, tool, adapters && Object.hasOwn(adapters, tool.name) ? adapters[tool.name] : undefined)
         if (permissions.has(definition.name)) throw new Error(`MCP tool name collision: ${definition.name}`)
         permissions.set(definition.name, config.autoApproveTools?.includes(tool.name) ? 'auto-approve' : 'confirm-each')
         tools.push(definition)

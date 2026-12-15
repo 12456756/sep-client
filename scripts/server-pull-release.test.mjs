@@ -57,7 +57,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
   const connectors = []
   for (const [platform, arch] of [['win32', 'x64'], ['darwin', 'x64'], ['darwin', 'arm64']]) {
     const components = []
-    for (const id of ['dingtalk', 'feishu', 'wecom', 'database']) {
+    for (const id of ['dingtalk', 'feishu', 'wecom', 'cad-toolbox', 'database']) {
       const bytes = Buffer.from(`${id}-${platform}-${arch}`), hash = createHash('sha256').update(bytes).digest('hex')
       const name = `${id}-1.0.0-${platform}-${arch}-${hash}.zip`
       await writeFile(join(source, 'connector-assets', name), bytes)
@@ -77,7 +77,7 @@ test('bundle includes only verified installers, connectors and prepared manifest
   const result = await preparePullBundle({ source, prepared, output, env })
   assert.equal(result.version, version)
   assert.equal(result.artifacts.length, 10)
-  assert.equal(result.connectorArtifacts.length, 12)
+  assert.equal(result.connectorArtifacts.length, 15)
   assert.equal(result.downloads.length, 5)
   assert.equal(result.commit, env.GITHUB_SHA)
   assert.equal(result.runAttempt, '2')
