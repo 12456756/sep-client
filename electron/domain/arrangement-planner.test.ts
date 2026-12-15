@@ -56,6 +56,15 @@ describe('authorized candidate node binding', () => {
   })
 })
 
+it('allows fileless nodes only in scheduled planning and preserves dependencies', () => {
+  const node = { id: 'first', subscriptionId: authorized.subscriptionId, modelId: 'model-a', title: '查询',
+    instruction: '查询库存', expectedOutput: '库存数量', dependsOn: [], deliverables: [] }
+  const raw = JSON.stringify({ title: '库存提醒', nodes: [node, { ...node, id: 'second', dependsOn: ['first'], instruction: '按条件通知' }] })
+  assert.throws(() => parseArrangementPlannerOutput(raw, draft, [authorized]))
+  const result = parseArrangementPlannerOutput(raw, draft, [authorized], undefined, true)
+  assert.deepEqual(result.nodes.map(item => [item.deliverables, item.dependsOn]), [[[], []], [[], ['first']]])
+})
+
 it('keeps advisory assessment only for scheduled plans without changing executable nodes', () => {
   const scheduledDraft = { ...draft, goal: '生成接待报告并发送给张三' }
   const nodes = [{ id: 'node-1', stepId: 'step-1', subscriptionId: authorized.subscriptionId, modelId: 'model-a',

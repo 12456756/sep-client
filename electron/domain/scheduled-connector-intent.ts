@@ -19,7 +19,8 @@ export function missingScheduledConnectors(goal: string, plan: ScheduledWorkPlan
     const namespace = `c${createHash('sha256').update(`${id}:${id}`).digest('hex').slice(0, 18)}`
     const tool = new RegExp(`(?:^|[^a-z0-9_])(?:${prefix}_(?:execute|schema|reference|discover|call)|mcp__(?:${prefix}|${namespace})__[a-z0-9_]+)(?![a-z0-9_])`, 'i')
     const explicitUse = new RegExp(`(?:^|[，。；、：;:\\n])\\s*(?:请\\s*)?(?:使用|通过|调用|use\\s+|via\\s+)(?:已授权的|已连接的|已绑定的)?\\s*(?:${connectors[id]})(?:连接器|工具|\\b|(?=[^a-z\\d]|$))`, 'i')
-    return plan.assessmentItems?.some(item => item.kind === 'external' && item.tool && tool.test(item.tool)) ||
+    return plan.completionRequirements?.some(item => tool.test(item.tool)) ||
+      plan.assessmentItems?.some(item => item.kind === 'external' && item.tool && tool.test(item.tool)) ||
       instructions.some(text => tool.test(text) || explicitUse.test(text))
   })
 }

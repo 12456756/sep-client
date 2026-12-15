@@ -766,12 +766,12 @@ class BackendRuntime {
       tasks: this.taskManager, metadata: this.taskMetadataStore, attachments: this.attachments })
     const validateScheduledEmployee = (subscriptionId: string, modelId: string) => this.employees.validateScheduled(subscriptionId, modelId)
     const authorizeScheduledModel = (modelId: string) => this.employees.authorizeScheduledModel(modelId)
-    const employeePlanner = async (input: import('../../src/shared/scheduled-tasks').ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: (attempt: 1 | 2) => void) => {
+    const employeePlanner = async (input: import('../../src/shared/scheduled-tasks').ModelScheduledInput, employee: unknown, signal: AbortSignal, modelGrantId?: string, report?: import('../../src/shared/scheduled-creation').ReportCorrection) => {
       const { PiEmployeePlanner } = await import('../runtime/pi-employee-planner')
       return new PiEmployeePlanner({ gatewayUrl: config.SEP_GATEWAY_URL, workspaceRoot: join(userDataDir, 'scheduled-planning'),
         getRefreshToken: () => this.authSession.getRefreshToken(), onAuthenticationRequired: () => this.invalidateAuthentication() }).plan(input, employee, signal, modelGrantId, report)
     }
-    const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal, report?: (attempt: 1 | 2) => void): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
+    const arrangeScheduledWork = async (input: import('../../src/shared/scheduled-tasks').ScheduleInput, signal: AbortSignal, report?: import('../../src/shared/scheduled-creation').ReportCorrection): Promise<ArrangementWorkPlan | { status: 'blocked'; reasons: string[] }> => {
       const scope = this.currentScope()
       if (!scope) throw new AppError('AUTH_REQUIRED')
       const authorized = await this.employees.refresh()
@@ -800,7 +800,7 @@ class BackendRuntime {
       if (generated.unresolvedSteps?.length || !generated.nodes.length) return {
         status: 'blocked', reasons: generated.unresolvedSteps?.map(step => step.reason) ?? ['规划没有生成可执行工作步骤。'],
       }
-      validateArrangementNodes(generated.nodes)
+      validateArrangementNodes(generated.nodes, true)
       const bySubscription = new Map(catalog.map(employee => [employee.subscriptionId, employee]))
       for (const node of generated.nodes) {
         const employee = bySubscription.get(node.subscriptionId)
@@ -809,6 +809,7 @@ class BackendRuntime {
       return { status: 'ready', kind: 'arrangement', title: generated.title,
         nodes: generated.nodes.map(node => ({ ...node, deliverables: node.deliverables ?? [], requiresUserConfirmation: node.requiresUserConfirmation ?? false })),
         ...(generated.assessmentItems ? { assessmentItems: generated.assessmentItems } : {}),
+        ...(generated.completionRequirements ? { completionRequirements: generated.completionRequirements } : {}),
         intentAnalysis: generated.intentAnalysis ?? null }
     }
     this.scheduledOperations = new ScheduledOperations(scheduledStorage, () => this.currentScope())

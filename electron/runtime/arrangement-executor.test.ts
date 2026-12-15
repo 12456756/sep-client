@@ -8,6 +8,7 @@ import { TaskManager } from './task-manager'
 import { TaskRuntime } from './task-runtime'
 import { TaskRunStore } from '../data/task-run-store'
 import type { WorkPlan } from '../domain/arrangement-plan'
+import { createArrangementExecutionState } from '../domain/arrangement-execution'
 import type { ArrangementCheckpointStorePort } from '../data/arrangement-checkpoint-store'
 import type { EmployeeRuntimeConfig, TaskWorkerPort } from './run-types'
 import type { TaskOwnerScope } from '../data/scope-path'
@@ -1061,6 +1062,34 @@ describe('TaskRuntime arrangement controls', () => {
     assert.deepEqual(searches, ['Internal policy for this node'])
     assert.equal(prepared, 1)
     assert.equal(workers, 1)
+  })
+
+  it('restores an accepted fileless scheduled node and passes its summary to the next worker', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'scheduled-fileless-'))
+    directories.push(root)
+    const arrangement = twoNodePlan('task')
+    arrangement.scheduledOrigin = { definitionId: 'def', occurrenceId: 'run' }
+    arrangement.mode = 'auto'
+    arrangement.nodes = arrangement.nodes.map(node => ({ ...node, objective: node.title, deliverables: [] }))
+    const state = createArrangementExecutionState(arrangement.nodes)
+    state.nodes[0].delivery = { validationAttempts: 1, issues: [], finalFiles: [], summary: '库存 150', acceptedRunId: 'prior-run' }
+    let workers = 0
+    const executor = new ArrangementExecutor({
+      scope: null, taskManager: new TaskManager(root), taskRunStore: null, checkpointStore: null,
+      workspaceRoot: root, arrangementSubscriptionId: employee.subscriptionId,
+      getRefreshToken: () => 'fixture', onAuthenticationRequired() {}, async onApprovalRequest() { return true },
+      async onEvent() {}, async authorizeEmployee() { return employee },
+      createWorker: options => ({ async run() {
+        workers++
+        assert.match(options.context.fixedSystemPrompt ?? '', /库存 150/)
+        const text = JSON.stringify({ nodeId: 'node-b', summary: '无需通知', finalDeliverables: [] })
+        assert.equal(await options.onResponseSettled?.({ text, stopReason: 'stop' }), undefined)
+      }, async abort() {}, async dispose() {} }),
+    })
+    const result = await executor.execute(arrangement, 'task', 'run', state)
+    assert.equal(result.status, 'completed')
+    assert.equal(workers, 1)
+    assert.ok(result.state.nodes[1].delivery?.acceptedRunId)
   })
 
   it('does not launch a queued node retry when explicit stop wins the race', async () => {

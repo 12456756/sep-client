@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { resultSaveIntentSchema } from '../../src/shared/result-files'
 import { ModelOutputJsonError, parseModelOutputJson } from '../common/model-output-json'
-import { arrangementMediaArtifactIdSchema, arrangementMediaMimeByFormat, arrangementNodeWorkContractSchema, isSafeDeliveryPath, type ArrangementNode } from './arrangement-plan'
+import { arrangementMediaArtifactIdSchema, arrangementMediaMimeByFormat, arrangementNodeWorkContractSchema, scheduledNodeWorkContractSchema, isSafeDeliveryPath, type ArrangementNode } from './arrangement-plan'
 
 export const deliveryIssueSchema = z.object({
   code: z.string().min(1).max(80),
@@ -57,7 +57,10 @@ const submissionSchema = z.object({
     artifactId: arrangementMediaArtifactIdSchema,
   }).strict()).max(32).optional(),
 }).strict()
-const scheduledSubmissionSchema = submissionSchema.extend({ externalWorkBlocked: z.literal(true).optional() })
+const scheduledSubmissionSchema = submissionSchema.extend({
+  finalDeliverables: z.array(submissionSchema.shape.finalDeliverables.element).max(32),
+  externalWorkBlocked: z.literal(true).optional(),
+})
 export type DeliverySubmission = z.infer<typeof scheduledSubmissionSchema>
 export type DeliverySubmissionResult = { ok: true; submission: DeliverySubmission } | { ok: false; issues: DeliveryIssue[] }
 
@@ -69,6 +72,7 @@ export const nodeDeliveryProgressSchema = z.object({
   correctionStopped: z.literal(true).optional(),
   finalFiles: z.array(finalDeliveryFileSchema).max(32),
   summary: z.string().max(4_000).optional(),
+  acceptedRunId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u).optional(),
   pendingSubmission: scheduledSubmissionSchema.optional(),
   mediaPhase: z.enum(['waiting-media', 'materializing', 'delivered']).optional(),
   mediaWaitStartedAt: z.number().int().nonnegative().optional(),
@@ -94,11 +98,12 @@ export function matchesDeliveryPath(planned: PlannedDelivery, actual: string, sc
   return isSafeDeliveryPath(actual) && directory(actual) === directory(planned.path) && deliveryPathKey(actual).endsWith(`.${planned.format.toLowerCase()}`)
 }
 
-export function deliveryPlanIssues(nodes: readonly ArrangementNode[]): DeliveryIssue[] {
+export function deliveryPlanIssues(nodes: readonly ArrangementNode[], scheduled = false): DeliveryIssue[] {
+  const contract = scheduled ? scheduledNodeWorkContractSchema : arrangementNodeWorkContractSchema
   const paths = new Set<string>()
   const issues: DeliveryIssue[] = []
   for (const node of nodes) {
-    if (!node.objective?.trim() || !node.deliverables?.length || !arrangementNodeWorkContractSchema.safeParse(node).success) {
+    if (!node.objective?.trim() || !node.deliverables || !contract.safeParse(node).success) {
       issues.push({ code: 'MISSING_DELIVERY_CONTRACT', message: `节点 ${node.id} 缺少完整目标或文件交付要求，请补齐规划后启动。` })
       continue
     }
@@ -123,7 +128,7 @@ export function deliveryPlanIssues(nodes: readonly ArrangementNode[]): DeliveryI
 export function parseDeliverySubmission(node: ArrangementNode, text: string, stopReason?: string, scheduled = false): DeliverySubmissionResult {
   const issue = (code: string, message: string, submissionStage?: DeliveryIssue['submissionStage']): DeliverySubmissionResult =>
     ({ ok: false, issues: [{ code, message, ...(submissionStage ? { submissionStage } : {}) }] })
-  if (!node.deliverables?.length) return issue('MISSING_DELIVERY_CONTRACT', '节点缺少规定的交付物清单，不能确认最终成果。')
+  if (!node.deliverables || (!node.deliverables.length && (!scheduled || node.mediaRequirements?.some(item => item.required !== false)))) return issue('MISSING_DELIVERY_CONTRACT', '节点缺少规定的交付物清单，不能确认最终成果。')
   if (stopReason === 'length') return issue('OUTPUT_TRUNCATED', '本轮回复达到输出上限，请缩短结束 JSON，不要省略交付文件。')
   if (stopReason && stopReason !== 'stop') return issue('NODE_NOT_SETTLED', '本轮没有正常结束，不能确认节点完成。')
   let value: unknown
@@ -278,7 +283,7 @@ function buildSubmissionCorrection(issues: readonly DeliveryIssue[], node: Arran
     : ['DELIVERY_MANIFEST_MISMATCH', 'MISSING_DELIVERY'].includes(replyIssue.code) ? 'manifest' : undefined)
   const descriptions = {
     json: '你的最终回复不是合法的 JSON，当前提交未通过检查。\n字段、节点 ID、交付清单和实际文件检查尚未执行。\n\n请将最终回复改为一个完整、合法的 JSON 对象：\n使用英文双引号，不添加注释，不使用 Markdown 代码围栏，\n不在 JSON 前后添加解释文字，不在最后一个字段后添加逗号。',
-    fields: '你的最终回复已成功解析为 JSON，但字段检查未通过。\n\n请修正下面列出的字段。nodeId 必须是字符串，summary 必须是非空字符串，\nfinalDeliverables 必须是非空数组，每项只能包含 id、path 两个字符串字段。\n需要媒体资产映射时，使用规定的 mediaDeliverables 字段。\n不要增加提交结构之外的字段。\n节点 ID、交付清单匹配和实际文件检查尚未执行。',
+    fields: `你的最终回复已成功解析为 JSON，但字段检查未通过。\n\n请修正下面列出的字段。nodeId 必须是字符串，summary 必须是非空字符串，\nfinalDeliverables 必须是${scheduled && !node.deliverables?.length ? '空数组 []' : '非空数组，每项只能包含 id、path 两个字符串字段'}。\n需要媒体资产映射时，使用规定的 mediaDeliverables 字段。\n不要增加提交结构之外的字段。\n节点 ID、交付清单匹配和实际文件检查尚未执行。`,
     node: '你的最终回复已通过 JSON 解析和字段检查，但 nodeId 不属于当前节点。\n\n请将 nodeId 修改为下面列出的正确值，不要修改节点计划或执行其他节点的工作。\n交付清单匹配和实际文件检查尚未执行。',
     manifest: `你的最终回复已通过 JSON、字段和节点 ID 检查，但交付清单不符合计划。\n\n补齐遗漏的交付物 ID，删除重复和计划外项目。${scheduled ? '普通文件填写实际保存的相对路径；目录和格式必须符合计划。' : '路径须与规定清单完全一致。'}\n不要修改交付计划，也不要把过程文件加入最终清单。\n实际文件检查尚未执行；清单错误不代表文件生成失败。`,
   }

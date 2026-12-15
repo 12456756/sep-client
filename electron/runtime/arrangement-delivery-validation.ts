@@ -71,7 +71,7 @@ export class ArrangementDeliveryValidation {
     try {
       await this.waitForMedia()
       const priorIssues = this.progress.issues
-      await this.save({ ...this.progress, validationAttempts: this.progress.validationAttempts + 1, finalFiles: [], summary: undefined })
+      await this.save({ ...this.progress, validationAttempts: this.progress.validationAttempts + 1, finalFiles: [], summary: undefined, acceptedRunId: undefined })
       this.stage = 'submission'
       let parsed = parseDeliverySubmission(this.options.node, response.text, response.stopReason, this.options.scheduled)
       if (!parsed.ok && this.options.mediaSession && (!response.stopReason || response.stopReason === 'stop')) {
@@ -181,7 +181,7 @@ export class ArrangementDeliveryValidation {
       const order = new Map(this.options.node.deliverables?.map((file, index) => [file.id, index]))
       finalFiles.sort((left, right) => order.get(left.id)! - order.get(right.id)!)
     }
-    await this.save({ ...this.progress, issues: [], finalFiles, summary: submission.summary, pendingSubmission: undefined, executionBlocker: undefined,
+    await this.save({ ...this.progress, issues: [], finalFiles, summary: submission.summary, acceptedRunId: this.options.nodeRunId, pendingSubmission: undefined, executionBlocker: undefined,
       ...(this.options.mediaSession ? { mediaPhase: 'delivered' as const,
         materializeMs: checked.validationStartedAt - checked.materializeStartedAt, deliveryMs: Date.now() - checked.validationStartedAt } : {}) })
   }

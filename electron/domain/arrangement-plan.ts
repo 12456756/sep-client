@@ -167,7 +167,7 @@ export function isSafeDeliveryPath(value: string): boolean {
 // Match the filename stem only, not directory names or the last extension.
 export const scheduledFilenamePattern = /yyyyMMdd(?:-HHmm)?(?=[^\\/]*\.[A-Za-z0-9_+-]+$)/g
 
-export const arrangementNodeWorkContractSchema = z.object({
+const nodeWorkContract = z.object({
   knowledge: knowledgeSelectionSchema.optional(),
   objective: deliveryText.optional(),
   knowledgeQuery: z.string().trim().min(1).max(1_000).optional(),
@@ -183,7 +183,7 @@ export const arrangementNodeWorkContractSchema = z.object({
     artifact: arrangementDeliverableArtifactSchema.optional(),
   }).strict().refine(value => value.path.toLowerCase().endsWith(`.${value.format.toLowerCase()}`))
     .refine(value => !value.contentPolicy || value.format.toLowerCase() === 'txt' && (!value.artifact || value.artifact.source === 'workspace' && ['document', 'data', 'other'].includes(value.artifact.kind))))
-    .min(1).max(32).optional(),
+    .max(32).optional(),
   mediaRequirements: z.array(arrangementMediaRequirementSchema).min(1).superRefine((requirements, context) => {
     const requirementIds = new Set<string>()
     for (const requirement of requirements) {
@@ -201,6 +201,14 @@ export const arrangementNodeWorkContractSchema = z.object({
       message: 'AI-generated media deliverables must use real media job output.' })
     if (file.artifact && file.artifact.kind !== kind) context.addIssue({ code: 'custom', path: ['deliverables', index, 'artifact', 'kind'],
       message: 'AI-generated media deliverable kind must match its format.' })
+  }
+})
+
+const deliveryList = nodeWorkContract.shape.deliverables.unwrap()
+export const arrangementNodeWorkContractSchema = nodeWorkContract.safeExtend({ deliverables: deliveryList.min(1).optional() })
+export const scheduledNodeWorkContractSchema = nodeWorkContract.safeExtend({ deliverables: deliveryList }).superRefine((node, context) => {
+  if (!node.deliverables.length && node.mediaRequirements?.some(item => item.required !== false)) {
+    context.addIssue({ code: 'custom', path: ['deliverables'], message: '必需的媒体成果不能省略交付物。' })
   }
 })
 
@@ -370,7 +378,7 @@ export function effectivePermissionPolicy(
   }
 }
 
-export function validateArrangementDraft(draft: ArrangementDraft): void {
+export function validateArrangementDraft(draft: ArrangementDraft, scheduled = false): void {
   if (draft.knowledge !== undefined && !knowledgeSelectionSchema.safeParse(draft.knowledge).success) throw new AppError('INVALID_ARGUMENT')
   for (const node of draft.nodes) {
     if (node.knowledge !== undefined && !knowledgeSelectionSchema.safeParse(node.knowledge).success) throw new AppError('INVALID_ARGUMENT')
@@ -394,10 +402,10 @@ export function validateArrangementDraft(draft: ArrangementDraft): void {
     return
   }
   if (draft.nodes.length === 0) throw new AppError('INVALID_ARGUMENT')
-  validateArrangementNodes(draft.nodes)
+  validateArrangementNodes(draft.nodes, scheduled)
 }
 
-export function validateArrangementNodes(nodes: readonly ArrangementNode[]): void {
+export function validateArrangementNodes(nodes: readonly ArrangementNode[], scheduled = false): void {
   const invalid = (path: Array<string | number>, expectation: string): AppError => new AppError('INVALID_ARGUMENT', {
     details: { correctionIssues: [{ path: path.join('.'), code: 'custom', expectation }] },
   })
@@ -408,7 +416,7 @@ export function validateArrangementNodes(nodes: readonly ArrangementNode[]): voi
     if (!node.subscriptionId || !node.modelId || !node.title.trim() || !node.instruction.trim()) {
       throw new AppError('INVALID_ARGUMENT')
     }
-    if (!arrangementNodeWorkContractSchema.safeParse(node).success) throw new AppError('INVALID_ARGUMENT')
+    if (!(scheduled ? scheduledNodeWorkContractSchema : arrangementNodeWorkContractSchema).safeParse(node).success) throw new AppError('INVALID_ARGUMENT')
     ids.add(node.id)
     byId.set(node.id, node)
   }
@@ -426,6 +434,7 @@ export function validateArrangementNodes(nodes: readonly ArrangementNode[]): voi
       if (!dependencies.has(source.nodeId)) throw invalid([...field, 'nodeId'], 'inputFrom.nodeId 必须同时出现在当前节点 dependsOn 中。')
       const sourceNode = byId.get(source.nodeId)
       if (!sourceNode) throw invalid([...field, 'nodeId'], '媒体来源节点不存在，请引用真实前置节点。')
+      if (scheduled && !sourceNode.deliverables?.length) throw invalid([...field, 'nodeId'], '媒体来源节点必须提供文件。')
       if (source.deliverableId) {
         const deliverable = sourceNode.deliverables?.find(item => item.id === source.deliverableId)
         if (!deliverable) throw invalid([...field, 'deliverableId'], 'deliverableId 必须属于 inputFrom.nodeId 指定的前置节点。')

@@ -147,7 +147,7 @@ class EmployeeReplacementRequiredError extends Error {
 }
 
 export function buildArrangementNodePrompt(plan: WorkPlan, node: ArrangementNode, dependencies: readonly { node: ArrangementNode; output?: string | null; files?: readonly (FinalDeliveryFile & { readPath?: string })[] }[], knowledgeContext = ''): string {
-  if (plan.mode === 'auto' || node.deliverables?.length || node.mediaRequirements?.length) {
+  if (plan.mode === 'auto' || plan.scheduledOrigin || node.deliverables?.length || node.mediaRequirements?.length) {
     const mediaDeliverables = (node.deliverables ?? []).filter(file =>
       (file.artifact?.kind === 'image' || file.artifact?.kind === 'video') && file.artifact.source === 'media-output',
     )
@@ -284,7 +284,7 @@ export class ArrangementExecutor {
     this.validationCancellation = new AbortController()
     const state = await this.loadState(plan, taskId, arrangementRunId, requestedState)
     if (plan.mode === 'auto') {
-      const issues = deliveryPlanIssues(plan.nodes)
+      const issues = deliveryPlanIssues(plan.nodes, !!plan.scheduledOrigin)
       if (issues.length) {
         logger.child('arrangement-executor').error('invalid delivery plan', { taskId, arrangementRunId, issues })
         const error = RUNTIME_FAILURE_MESSAGES.DELIVERY_FAILED
@@ -535,7 +535,7 @@ export class ArrangementExecutor {
     const paths = this.options.scope && this.options.taskRunStore
       ? this.options.taskRunStore.getPaths(this.options.scope, taskId, nodeRunId)
       : null
-    const structured = plan.mode === 'auto' || !!node.deliverables?.length
+    const structured = plan.mode === 'auto' || !!plan.scheduledOrigin || !!node.deliverables?.length
     const outputRequirements = plan.scheduledOrigin?.outputRequirements?.filter(rule => rule.nodeId === node.id) ?? []
     const fileOptions = { taskDirectory: paths?.taskDir, allowWorkspaceChanges: true, repairSnapshots: true,
       inspectContent: outputRequirements.length
@@ -628,7 +628,7 @@ export class ArrangementExecutor {
           })
           dependency.files = resolved.files.map((file, index) => ({ ...file, readPath: resolved.readPaths[index] }))
         }
-        if (delivery.finalFiles.length) {
+        if (delivery.finalFiles.length || plan.scheduledOrigin && !node.deliverables?.length && delivery.acceptedRunId && !delivery.issues.length && !delivery.executionBlocker) {
           const recorded = parseRecordedDeliverySubmission(node, delivery.finalFiles, delivery.summary ?? 'verified', !!plan.scheduledOrigin)
           const resolved = recorded.ok ? await resolveDeliveryFiles(workspaceDir, delivery.finalFiles, signal, fileOptions) : null
           const issues = !recorded.ok ? recorded.issues : resolved?.issues ?? []
@@ -648,7 +648,7 @@ export class ArrangementExecutor {
               await this.options.taskRunStore.create(this.options.scope, {
                 taskId, runId: nodeRunId, subscriptionId: node.subscriptionId, modelId: node.modelId,
                 runtimeKey: `${node.subscriptionId}:${node.modelId}`, workspaceDir, prompt,
-                arrangementNodeId: node.id, resumedFromRunId: delivery.finalFiles[0]!.nodeRunId,
+                arrangementNodeId: node.id, resumedFromRunId: delivery.finalFiles[0]?.nodeRunId ?? delivery.acceptedRunId,
               })
               created = true
               await this.options.taskRunStore.finish(this.options.scope, taskId, nodeRunId, 'completed')
