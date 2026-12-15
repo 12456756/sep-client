@@ -385,7 +385,7 @@ export class PiArrangementPlanner implements ArrangementPlannerPort {
       disableTools: true,
       jsonObjectResponse: !systemRules, // Replacement can also legitimately return null.
       transformSystemPrompt: systemRules ? () => systemRules : scheduledDelivery
-        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt).replace('每个执行节点必须至少包含一项具体交付物。', '定时编排节点允许无文件，deliverables 返回 []。').replace('每节点 deliverables 为 1 至 32 项', '每节点 deliverables 为 0 至 32 项')}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}\n${scheduledCompletionPlanningRule}`
+        ? prompt => `${transformArrangementPlannerSystemPrompt(prompt)}\n\n【定时编排补充协议】\n${scheduledDeliveryPlanningRules(scheduledDelivery.fullFileAccess)}\n${scheduledAssessmentPlanningRule}\n${scheduledCompletionPlanningRule}`
         : transformArrangementPlannerSystemPrompt,
       toolPolicy: {
         ...PLANNER_POLICY,

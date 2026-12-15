@@ -100,6 +100,7 @@ const arrangementWorkPlanSchema = z.object({
     title: z.string().trim().min(1).max(160), objective: z.string().trim().min(1).max(4000).optional(),
     instruction: z.string().trim().min(1).max(16000), expectedOutput: z.string().trim().min(1).max(4000),
     deliverables: scheduledNodeWorkContractSchema.shape.deliverables,
+    textResultOnly: scheduledNodeWorkContractSchema.shape.textResultOnly,
     mediaRequirements: scheduledNodeWorkContractSchema.shape.mediaRequirements,
     dependsOn: z.array(z.string().min(1).max(128)).max(32), skillIds: z.array(z.string().max(128)).max(64),
     requiresUserConfirmation: z.boolean(), stepId: z.string().max(128).optional(),

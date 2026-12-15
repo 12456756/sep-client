@@ -171,6 +171,7 @@ const nodeWorkContract = z.object({
   knowledge: knowledgeSelectionSchema.optional(),
   objective: deliveryText.optional(),
   knowledgeQuery: z.string().trim().min(1).max(1_000).optional(),
+  textResultOnly: z.literal(true).optional(),
   deliverables: z.array(z.object({
     id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
     name: deliveryText,
@@ -193,6 +194,12 @@ const nodeWorkContract = z.object({
   }).optional(),
   inputRefs: z.array(nodeInputRefSchema).max(attachmentImportLimits.maxFiles).optional(),
 }).superRefine((node, context) => {
+  if (node.textResultOnly && (node.deliverables?.length !== 0 || node.mediaRequirements?.length)) {
+    context.addIssue({ code: 'custom', path: ['textResultOnly'], message: '纯文字成果必须明确不交付文件且没有媒体需求。' })
+  }
+  if (node.deliverables?.length === 0 && node.mediaRequirements?.some(item => item.required !== false)) {
+    context.addIssue({ code: 'custom', path: ['deliverables'], message: '必需的媒体成果不能省略交付物。' })
+  }
   for (const [index, file] of (node.deliverables ?? []).entries()) {
     const kind = arrangementMediaKindForFormat(file.format) ??
       (file.artifact?.kind === 'image' || file.artifact?.kind === 'video' ? file.artifact.kind : undefined)
@@ -205,12 +212,9 @@ const nodeWorkContract = z.object({
 })
 
 const deliveryList = nodeWorkContract.shape.deliverables.unwrap()
-export const arrangementNodeWorkContractSchema = nodeWorkContract.safeExtend({ deliverables: deliveryList.min(1).optional() })
-export const scheduledNodeWorkContractSchema = nodeWorkContract.safeExtend({ deliverables: deliveryList }).superRefine((node, context) => {
-  if (!node.deliverables.length && node.mediaRequirements?.some(item => item.required !== false)) {
-    context.addIssue({ code: 'custom', path: ['deliverables'], message: '必需的媒体成果不能省略交付物。' })
-  }
-})
+export const arrangementNodeWorkContractSchema = nodeWorkContract
+export const plannedArrangementNodeWorkContractSchema = nodeWorkContract.safeExtend({ deliverables: deliveryList })
+export const scheduledNodeWorkContractSchema = plannedArrangementNodeWorkContractSchema
 
 export type ArrangementDeliverable = NonNullable<z.infer<typeof arrangementNodeWorkContractSchema>['deliverables']>[number]
 
@@ -226,6 +230,8 @@ export interface ArrangementNode {
   knowledgeQuery?: string
   instruction: string
   expectedOutput: string
+  /** The text itself is the result, not a claim that external work succeeded. */
+  textResultOnly?: true
   deliverables?: ArrangementDeliverable[]
   mediaRequirements?: ArrangementMediaRequirement[]
   dependsOn: string[]
@@ -426,6 +432,14 @@ export function validateArrangementNodes(nodes: readonly ArrangementNode[], sche
       if (dependency === node.id || !byId.has(dependency) || dependencies.has(dependency)) throw invalid(['nodes', index, 'dependsOn', dependencyIndex], '依赖必须引用已存在的其他有效节点，不能自引用或重复。')
       dependencies.add(dependency)
     }
+    for (const [refIndex, ref] of (node.inputRefs ?? []).entries()) {
+      if (ref.kind !== 'deliverable') continue
+      const field = ['nodes', index, 'inputRefs', refIndex]
+      if (!dependencies.has(ref.nodeId)) throw invalid([...field, 'nodeId'], '文件输入必须引用 dependsOn 中的前置节点。')
+      if (!byId.get(ref.nodeId)?.deliverables?.some(file => file.id === ref.deliverableId)) {
+        throw invalid([...field, 'deliverableId'], '文件输入必须引用前置节点实际规划的交付物。')
+      }
+    }
     for (const [requirementIndex, requirement] of (node.mediaRequirements ?? []).entries()) {
       const source = requirement.inputFrom
       if (!source) continue
@@ -434,7 +448,7 @@ export function validateArrangementNodes(nodes: readonly ArrangementNode[], sche
       if (!dependencies.has(source.nodeId)) throw invalid([...field, 'nodeId'], 'inputFrom.nodeId 必须同时出现在当前节点 dependsOn 中。')
       const sourceNode = byId.get(source.nodeId)
       if (!sourceNode) throw invalid([...field, 'nodeId'], '媒体来源节点不存在，请引用真实前置节点。')
-      if (scheduled && !sourceNode.deliverables?.length) throw invalid([...field, 'nodeId'], '媒体来源节点必须提供文件。')
+      if (sourceNode.deliverables?.length === 0 || (scheduled && !sourceNode.deliverables)) throw invalid([...field, 'nodeId'], '媒体来源节点必须提供文件。')
       if (source.deliverableId) {
         const deliverable = sourceNode.deliverables?.find(item => item.id === source.deliverableId)
         if (!deliverable) throw invalid([...field, 'deliverableId'], 'deliverableId 必须属于 inputFrom.nodeId 指定的前置节点。')

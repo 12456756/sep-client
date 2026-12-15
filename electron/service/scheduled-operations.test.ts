@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import * as assert from 'node:assert/strict'
-import { ScheduledOperations } from './scheduled-operations'
+import { ScheduledOperations, scheduledOperationIssue } from './scheduled-operations'
 import { scheduledCompletionIssue } from '../../src/shared/scheduled-assessment'
 import type { ScheduledRepository } from '../data/scheduled-task-store'
 import type { ScheduledDefinition, ScheduledOccurrence } from '../../src/shared/scheduled-tasks'
@@ -107,4 +107,22 @@ test('a submitted attachment must match the approved snapshot and is not confirm
   assert.equal(verify('a'.repeat(64))?.action, 'warn')
   run.operations = []
   assert.equal(verify('a'.repeat(64))?.action, 'fail')
+})
+
+test('a copied text contract never settles a required or unconfirmed operation', () => {
+  const run = {
+    plan: { kind: 'arrangement', source: { taskId: 'source' }, nodes: [{ textResultOnly: true, deliverables: [] }] },
+    operations: [],
+  } as unknown as ScheduledOccurrence
+  assert.equal(scheduledOperationIssue(run, true), undefined)
+  run.plan.completionRequirements = [{ kind: 'query', id: 'stock', tool: 'inventory' }]
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OUTCOME_MISSING')
+  run.plan.completionRequirements = [{ kind: 'action', id: 'send', tool: 'mail', action: 'send', target: 'user' }]
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OUTCOME_MISSING')
+  run.operations = [{ key: 'a'.repeat(64), tool: 'mail', status: 'succeeded', delivery: {
+    action: 'send', target: 'user', confirmation: 'submitted',
+  } }]
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OPERATION_SUBMITTED')
+  run.operations[0]!.status = 'unknown'
+  assert.equal(scheduledOperationIssue(run, true)?.code, 'SCHEDULED_OPERATION_UNKNOWN')
 })

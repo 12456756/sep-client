@@ -63,7 +63,10 @@ export function scheduledCompletionIssue(run: ScheduledOccurrence, execution?: E
   }
   if (noFiles && !requirements.length && !run.wechatIntent) {
     const actions = run.plan.assessmentItems?.filter(item => item.kind === 'external') ?? []
-    if (!successes.length) return missing('未找到已成功执行的业务操作或查询。')
+    const textOnly = run.plan.kind === 'arrangement' && !!run.plan.source && run.plan.nodes.length > 0 &&
+      run.plan.nodes.every(node => node.textResultOnly === true && node.deliverables?.length === 0 && !node.mediaRequirements?.length)
+    // The callers check the accepted node result separately. A text contract never satisfies an external requirement.
+    if (!successes.length && (!textOnly || actions.length)) return missing('未找到已成功执行的业务操作或查询。')
     for (const item of actions) {
       const match = successes.find(operation => !used.has(operation.key) && (!item.tool || operation.tool === item.tool) &&
         (!item.action || (operation.delivery?.action ?? operation.dingTalkAction) === item.action) &&

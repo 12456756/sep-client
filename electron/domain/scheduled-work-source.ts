@@ -31,7 +31,7 @@ export function validateScheduledSource(plan: WorkPlan, scope: TaskOwnerScope): 
   if (!sourcePlanSchema.safeParse(plan).success) throw new AppError('INVALID_ARGUMENT', { message: '此工作没有可复用的完整编排计划，或使用了不支持的只读权限。' })
   if (plan.owner.memberId !== scope.memberId || plan.owner.enterpriseId !== scope.enterpriseId) throw new AppError('PERMISSION_DENIED')
   validateArrangementNodes(plan.nodes, true)
-  if (plan.mode === 'auto' && deliveryPlanIssues(plan.nodes, true).length) throw new AppError('INVALID_ARGUMENT', { message: '原编排计划缺少有效的目标或交付约定，不能直接启用定时执行。' })
+  if (plan.mode === 'auto' && deliveryPlanIssues(plan.nodes).length) throw new AppError('INVALID_ARGUMENT', { message: '原编排计划缺少有效的目标或交付约定，不能直接启用定时执行。' })
   const byId = new Map(plan.nodes.map(node => [node.id, node]))
   for (const node of plan.nodes) {
     if (!Array.isArray(node.dependsOn) || !Array.isArray(node.skillIds) || !Array.isArray(node.deliverables)) throw new AppError('INVALID_ARGUMENT', { message: '工作步骤缺少依赖配置或交付清单，不能直接设为定时任务。' })

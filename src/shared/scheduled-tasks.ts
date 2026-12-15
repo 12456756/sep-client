@@ -291,6 +291,7 @@ export interface ArrangementWorkPlan {
   nodes: Array<{
     id: string; subscriptionId: string; modelId: string; title: string; objective?: string; instruction: string
     expectedOutput: string; deliverables: ArrangementDeliverable[]; dependsOn: string[]; skillIds: string[]
+    textResultOnly?: true
     requiresUserConfirmation: boolean; stepId?: string; mediaRequirements?: ArrangementMediaRequirement[]
   }>
   intentAnalysis: { summary: string; steps: Array<{ id: string; title: string; requiredCapabilities: string[]; requiredCapabilityIds?: string[]; dependsOn: string[] }> } | null
