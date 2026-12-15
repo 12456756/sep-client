@@ -788,6 +788,24 @@ export class ScheduledTaskService {
     await this.dispatcher.recover(scope)
     log.info('========== [SCHEDULED TASK] RECOVERY SCAN COMPLETE ==========')
   }
+  /** Only the immediately following shutdown may be undone, once, for the same session. */
+  captureUpdateRecovery(): (recoverCreations: () => Promise<void>) => Promise<void> {
+    const owner = this.options.scope.currentScope()
+    const stoppedGeneration = this.generation + 1
+    const initialState: string = this.timer.state
+    const eligible = () => {
+      const current = this.options.scope.currentScope()
+      return initialState === 'running' && owner && current?.memberId === owner.memberId && current.enterpriseId === owner.enterpriseId &&
+        this.generation === stoppedGeneration && this.timer.state === 'stopped'
+    }
+    let used = false
+    return async recoverCreations => {
+      if (used || !eligible()) return
+      used = true
+      await recoverCreations()
+      if (eligible()) await this.resume(undefined, 'stopped')
+    }
+  }
   async resume(guard?: () => void, expectedState?: ScheduledSnapshot['schedulerState']): Promise<void> {
     const scope = this.scope()
     guard?.()
