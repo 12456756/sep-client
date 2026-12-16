@@ -38,15 +38,29 @@ jobs:
           start=$(date '+%Y-%m-%d %H:%M:%S')
           live_log=$(mktemp "$RUNNER_TEMP/python-sandbox-log.XXXXXX")
           file_log=$(mktemp "$RUNNER_TEMP/python-file-log.XXXXXX")
+          open_log=$(mktemp "$RUNNER_TEMP/python-open-log.XXXXXX")
           sudo -n /usr/bin/log stream --level debug --style compact --predicate "$predicate" >"$live_log" 2>&1 &
           log_pid=$!
-          sudo -n /usr/bin/fs_usage -w -f filesys -t 30 python3.12 >"$file_log" 2>&1 &
+          sudo -n /usr/bin/fs_usage -w -f filesys -t 60 python3.12 >"$file_log" 2>&1 &
           file_pid=$!
+          sudo -n /usr/sbin/dtrace -q -Z -n '
+            syscall::open:entry, syscall::open_nocancel:entry, syscall::open_extended:entry
+            /execname == "python3.12" && arg0 != 0/
+            { self->path = copyinstr(arg0); }
+            syscall::open:return, syscall::open_nocancel:return, syscall::open_extended:return
+            /self->path != NULL && (errno == 1 || errno == 13)/
+            { printf("%d %s errno=%d %s\n", pid, probefunc, errno, self->path); }
+            syscall::open:return, syscall::open_nocancel:return, syscall::open_extended:return
+            /self->path != NULL/
+            { self->path = 0; }
+            tick-60s { exit(0); }
+          ' >"$open_log" 2>&1 &
+          open_pid=$!
           report_denials() {
             local status=$?
             trap - EXIT
             sleep 2
-            for pid in "$log_pid" "$file_pid"; do
+            for pid in "$log_pid" "$file_pid" "$open_pid"; do
               sudo -n /bin/kill -TERM "$pid" 2>/dev/null || true
               wait "$pid" 2>/dev/null || true
             done
@@ -62,6 +76,9 @@ jobs:
             echo '::endgroup::'
             echo '::group::Python startup shared-cache file activity'
             grep -Ei 'dyld_shared_cache|cryptex|/System/Volumes/Preboot|/private/preboot|/usr/lib/dyld' "$file_log" | head -n 80 || true
+            echo '::endgroup::'
+            echo '::group::Failed Python open calls with requested paths'
+            head -n 80 "$open_log"
             echo '::endgroup::'
             exit "$status"
           }
