@@ -26,4 +26,26 @@ jobs:
           export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
           mkdir -p "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
           node scripts/mac-native-python-assets.mjs "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES"
+          probe=$(mktemp -d "$RUNNER_TEMP/mac-python-probe.XXXXXX")
+          tar -xzf "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz" -C "$probe"
+          python="$probe/python/bin/python3.12"
+          file "$python"
+          /usr/bin/codesign --verify --strict --verbose=2 "$python" || true
+          /usr/bin/otool -L "$python"
+          # Fixed CI probe against the pinned interpreter, with no task inputs.
+          "$python" -I -S -B -c 'import sys, zlib; print(sys.version)' || echo "Interpreter startup exit: $?"
           npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
+      - name: Report native Python termination diagnostics
+        if: failure()
+        run: |
+          /usr/bin/log show --last 5m --info --style compact \
+            --predicate 'eventMessage CONTAINS[c] "python3.12" AND (process == "kernel" OR process == "amfid" OR process == "sandboxd")' \
+            | tail -n 60 || true
+          for dir in "$HOME/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports; do
+            test -d "$dir" || continue
+            find "$dir" -maxdepth 1 -type f -name 'python3.12*.ips' -mmin -10 -exec \
+              jq -c 'select(.termination or .exception) | {
+                exception: (.exception | {type, signal}),
+                termination: (.termination | {namespace, code, indicator})
+              }' {} \; || true
+          done
