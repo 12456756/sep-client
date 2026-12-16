@@ -32,17 +32,7 @@ jobs:
           file "$python"
           /usr/bin/codesign --verify --strict --verbose=2 "$python" || true
           /usr/bin/otool -L "$python"
-          # Fixed CI probe against the pinned interpreter, with no task inputs.
-          "$python" -I -S -B -c 'import sys, zlib; print(sys.version)' || echo "Interpreter startup exit: $?"
           mkdir "$probe/work" "$probe/scratch"
-          (
-            cd "$probe/work"
-            /usr/bin/env -i PATH= LC_ALL=C HOME="$probe/scratch" TMPDIR="$probe/scratch" \
-              "$python" -I -S -B -X utf8 - <<'PY' || echo "Minimal environment startup exit: $?"
-          import sys
-          print("Minimal environment startup:", sys.version)
-          PY
-          )
           # Unified logging may not persist denials at info/debug level.
           predicate='(subsystem == "com.apple.sandbox.reporting" AND category == "violation") OR ((eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "Sandbox:") AND (eventMessage CONTAINS[c] "python3.12" OR eventMessage CONTAINS[c] "csep-mac-python-" OR process == "python3.12"))'
           start=$(date '+%Y-%m-%d %H:%M:%S')
@@ -70,10 +60,20 @@ jobs:
             echo '::group::Python filesystem permission errors'
             grep -E '\[ *(1|13) *\]|^fs_usage:|^sudo:' "$file_log" | tail -n 60 || true
             echo '::endgroup::'
+            echo '::group::Python startup shared-cache file activity'
+            grep -Ei 'dyld_shared_cache|cryptex|/System/Volumes/Preboot|/private/preboot|/usr/lib/dyld' "$file_log" | head -n 80 || true
+            echo '::endgroup::'
             exit "$status"
           }
           trap report_denials EXIT
           sleep 1
+          # Fixed control: match the broker environment and args without the sandbox.
+          (
+            cd "$probe/work"
+            printf '%s\n' 'import os, sys; print("Unsandboxed control:", os.getpid(), sys.version)' |
+              /usr/bin/env -i PATH= LC_ALL=C HOME="$probe/scratch" TMPDIR="$probe/scratch" \
+                "$python" -I -S -B -X utf8 -
+          )
           npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
       - name: Report native Python termination diagnostics
         if: failure()
@@ -86,7 +86,7 @@ jobs:
             find "$dir" -maxdepth 1 -type f -name 'python3.12*.ips' -mmin -10 -exec \
               jq -c 'select(.termination or .exception) | {
                 exception: (.exception | {type, signal}),
-                termination: (.termination | {namespace, code, indicator}),
+                termination: (.termination | {namespace, code, indicator, reasons}),
                 frames: (. as $report | (.threads[.faultingThread // 0].frames // [])[:12]
                   | map({symbol, image: ($report.usedImages[.imageIndex // -1].name // null)}))
               }' {} \; || true
