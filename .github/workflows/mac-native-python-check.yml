@@ -43,6 +43,28 @@ jobs:
           print("Minimal environment startup:", sys.version)
           PY
           )
+          # Unified logging may not persist denials at info/debug level.
+          predicate='(eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "Sandbox:") AND (eventMessage CONTAINS[c] "python3.12" OR eventMessage CONTAINS[c] "csep-mac-python-" OR process == "python3.12")'
+          start=$(date '+%Y-%m-%d %H:%M:%S')
+          live_log=$(mktemp "$RUNNER_TEMP/python-sandbox-log.XXXXXX")
+          sudo -n /usr/bin/log stream --level debug --style compact --predicate "$predicate" >"$live_log" 2>&1 &
+          log_pid=$!
+          report_denials() {
+            local status=$?
+            trap - EXIT
+            sleep 2
+            sudo -n /bin/kill -TERM "$log_pid" 2>/dev/null || true
+            wait "$log_pid" 2>/dev/null || true
+            echo '::group::Live Python sandbox denials'
+            tail -n 80 "$live_log"
+            echo '::endgroup::'
+            echo '::group::Persisted Python sandbox denials'
+            sudo -n /usr/bin/log show --start "$start" --info --debug --style compact --predicate "$predicate" | tail -n 80 || true
+            echo '::endgroup::'
+            exit "$status"
+          }
+          trap report_denials EXIT
+          sleep 1
           npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
       - name: Report native Python termination diagnostics
         if: failure()
