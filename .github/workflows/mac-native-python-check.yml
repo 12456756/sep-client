@@ -34,6 +34,15 @@ jobs:
           /usr/bin/otool -L "$python"
           # Fixed CI probe against the pinned interpreter, with no task inputs.
           "$python" -I -S -B -c 'import sys, zlib; print(sys.version)' || echo "Interpreter startup exit: $?"
+          mkdir "$probe/work" "$probe/scratch"
+          (
+            cd "$probe/work"
+            /usr/bin/env -i PATH= LC_ALL=C HOME="$probe/scratch" TMPDIR="$probe/scratch" \
+              "$python" -I -S -B -X utf8 - <<'PY' || echo "Minimal environment startup exit: $?"
+          import sys
+          print("Minimal environment startup:", sys.version)
+          PY
+          )
           npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
       - name: Report native Python termination diagnostics
         if: failure()
@@ -46,6 +55,8 @@ jobs:
             find "$dir" -maxdepth 1 -type f -name 'python3.12*.ips' -mmin -10 -exec \
               jq -c 'select(.termination or .exception) | {
                 exception: (.exception | {type, signal}),
-                termination: (.termination | {namespace, code, indicator})
+                termination: (.termination | {namespace, code, indicator}),
+                frames: (. as $report | (.threads[.faultingThread // 0].frames // [])[:12]
+                  | map({symbol, image: ($report.usedImages[.imageIndex // -1].name // null)}))
               }' {} \; || true
           done
