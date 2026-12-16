@@ -92,6 +92,24 @@ jobs:
                 "$python" -I -S -B -X utf8 -
           )
           npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
+      - name: Compare exact Cryptex root read permission in CI only
+        if: failure()
+        run: |
+          export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
+          test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz"
+          broker=electron/runtime/mac-python-broker.ts
+          git diff --exit-code -- "$broker"
+          trap 'git restore --worktree -- "$broker"' EXIT
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const broker = 'electron/runtime/mac-python-broker.ts'
+          const source = readFileSync(broker, 'utf8')
+          const anchor = '(allow file-read-metadata)'
+          if (source.split(anchor).length !== 2) throw new Error('Sandbox profile has changed.')
+          const root = '(allow file-read-data (literal "/System/Volumes/Preboot/Cryptexes/OS"))'
+          writeFileSync(broker, source.replace(anchor, anchor + '\n' + root))
+          JS
+          npx --no-install tsx --test electron/runtime/mac-python-broker.test.ts
       - name: Report native Python termination diagnostics
         if: failure()
         run: |
