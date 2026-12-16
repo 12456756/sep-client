@@ -92,39 +92,6 @@ jobs:
                 "$python" -I -S -B -X utf8 -
           )
           npx --no-install tsx --test electron/bootstrap/native-script-admission.test.ts electron/runtime/mac-python-broker.test.ts
-      - name: Compare exact loader directory permissions in CI only
-        if: failure()
-        run: |
-          export SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES="$RUNNER_TEMP/mac-native-python"
-          test -f "$SEP_MAC_NATIVE_PYTHON_TEST_RESOURCES/mac-native-python.tar.gz"
-          broker=electron/runtime/mac-python-broker.ts
-          git diff --exit-code -- "$broker"
-          trap 'git restore --worktree -- "$broker"' EXIT
-          patch_profile() {
-            git restore --worktree -- "$broker"
-            node --input-type=module - "$@" <<'JS'
-          import { readFileSync, writeFileSync } from 'node:fs'
-          const broker = 'electron/runtime/mac-python-broker.ts'
-          const source = readFileSync(broker, 'utf8')
-          const anchor = '(allow file-read-metadata)'
-          if (source.split(anchor).length !== 2) throw new Error('Sandbox profile has changed.')
-          const paths = process.argv.slice(2).map(path => '(literal ' + JSON.stringify(path) + ')')
-          writeFileSync(broker, source.replace(anchor, anchor + '\n(allow file-read-data ' + paths.join(' ') + ')'))
-          JS
-          }
-          echo '::group::Candidate A: root directory only'
-          patch_profile /
-          if npx --no-install tsx --test electron/runtime/mac-python-broker.test.ts; then
-            echo '::endgroup::'
-            echo 'Candidate A passed'
-            exit 0
-          fi
-          echo '::endgroup::'
-          echo '::group::Candidate B: root and Cryptex entry directories'
-          patch_profile / /System/Volumes/Preboot/Cryptexes/OS
-          npx --no-install tsx --test electron/runtime/mac-python-broker.test.ts
-          echo '::endgroup::'
-          echo 'Candidate B passed'
       - name: Report native Python termination diagnostics
         if: failure()
         run: |

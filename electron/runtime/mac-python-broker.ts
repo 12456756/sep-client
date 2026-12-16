@@ -9,11 +9,20 @@ import type { StagedScriptBroker } from './windows-script-broker'
 import * as lock from './mac-native-python.lock.json'
 
 const exec = promisify(execFile)
+// dyld opens the root directory before looking up the shared cache.
+// CPython's ctypes import uses uname(), which reads five specific sysctls.
 const profile = `
 (version 1)
 (deny default)
 (allow process-exec (literal (param "PYTHON")))
 (allow file-read-metadata)
+(allow file-read-data (literal "/"))
+(allow sysctl-read
+  (sysctl-name "kern.ostype")
+  (sysctl-name "kern.hostname")
+  (sysctl-name "kern.osrelease")
+  (sysctl-name "kern.version")
+  (sysctl-name "hw.machine"))
 (allow file-read* file-map-executable
   (subpath (param "RUNTIME"))
   (subpath "/usr/lib")

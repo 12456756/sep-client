@@ -48,6 +48,7 @@ test('native macOS Python can deliver a staged result but cannot access host dat
 import ctypes, os, socket, subprocess, sys, zlib
 from pathlib import Path
 assert sys.platform == 'darwin'
+assert os.uname().sysname == 'Darwin'
 def denied(action):
     try:
         action()
@@ -56,6 +57,7 @@ def denied(action):
     raise AssertionError('operation was not denied')
 outside = Path(${JSON.stringify(sentinel)})
 denied(outside.read_bytes)
+denied(lambda: Path('/private/etc/passwd').read_bytes())
 denied(lambda: outside.write_bytes(b'bad'))
 denied(lambda: Path('inputs/input.txt').write_bytes(b'bad'))
 denied(lambda: socket.socket().bind(('127.0.0.1', 0)))
