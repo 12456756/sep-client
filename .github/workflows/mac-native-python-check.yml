@@ -44,22 +44,31 @@ jobs:
           PY
           )
           # Unified logging may not persist denials at info/debug level.
-          predicate='(eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "Sandbox:") AND (eventMessage CONTAINS[c] "python3.12" OR eventMessage CONTAINS[c] "csep-mac-python-" OR process == "python3.12")'
+          predicate='(subsystem == "com.apple.sandbox.reporting" AND category == "violation") OR ((eventMessage CONTAINS[c] "deny" OR eventMessage CONTAINS[c] "Sandbox:") AND (eventMessage CONTAINS[c] "python3.12" OR eventMessage CONTAINS[c] "csep-mac-python-" OR process == "python3.12"))'
           start=$(date '+%Y-%m-%d %H:%M:%S')
           live_log=$(mktemp "$RUNNER_TEMP/python-sandbox-log.XXXXXX")
+          file_log=$(mktemp "$RUNNER_TEMP/python-file-log.XXXXXX")
           sudo -n /usr/bin/log stream --level debug --style compact --predicate "$predicate" >"$live_log" 2>&1 &
           log_pid=$!
+          sudo -n /usr/bin/fs_usage -w -f filesys -t 30 python3.12 >"$file_log" 2>&1 &
+          file_pid=$!
           report_denials() {
             local status=$?
             trap - EXIT
             sleep 2
-            sudo -n /bin/kill -TERM "$log_pid" 2>/dev/null || true
-            wait "$log_pid" 2>/dev/null || true
+            for pid in "$log_pid" "$file_pid"; do
+              sudo -n /bin/kill -TERM "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            done
             echo '::group::Live Python sandbox denials'
-            tail -n 80 "$live_log"
+            grep -Ei 'python3\.12|csep-mac-python-|^sudo:|^log:' "$live_log" | tail -n 80 || true
             echo '::endgroup::'
             echo '::group::Persisted Python sandbox denials'
-            sudo -n /usr/bin/log show --start "$start" --info --debug --style compact --predicate "$predicate" | tail -n 80 || true
+            sudo -n /usr/bin/log show --start "$start" --info --debug --style compact --predicate "$predicate" |
+              grep -Ei 'python3\.12|csep-mac-python-' | tail -n 80 || true
+            echo '::endgroup::'
+            echo '::group::Python filesystem permission errors'
+            grep -E '\[ *(1|13) *\]|^fs_usage:|^sudo:' "$file_log" | tail -n 60 || true
             echo '::endgroup::'
             exit "$status"
           }
